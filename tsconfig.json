@@ -8,6 +8,7 @@
     "exactOptionalPropertyTypes":false,
     "esModuleInterop":true,
     "skipLibCheck":true,
+    "types":["node"],
     "rootDir":".",
     "outDir":"dist",
     "declaration":true,
