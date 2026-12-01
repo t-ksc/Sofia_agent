@@ -5,7 +5,7 @@
   "license": "MIT",
   "type": "module",
   "bin": {
-    "sofia": "./dist/src/cli/index.js"
+    "sofia": "./dist/cli/index.js"
   },
   "scripts": {
     "license:check": "node scripts/check-license.mjs",
