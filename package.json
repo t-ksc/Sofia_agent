@@ -9,7 +9,7 @@
   },
   "scripts": {
     "license:check": "node scripts/check-license.mjs",
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && node scripts/check-build-paths.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node scripts/run-tests.mjs",
     "cli": "tsx src/cli/index.ts",
