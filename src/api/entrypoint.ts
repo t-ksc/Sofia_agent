@@ -10,6 +10,7 @@ import { FileChatMessageDeduplicator } from "../integrations/file-chat-deduplica
 import { createDiscordSharedChatHandler } from "../integrations/messaging/discord-shared-chat-handler.js";
 import { parseDiscordIdAllowlist } from "../integrations/messaging/discord-allowlist.js";
 import { createTelegramMessagingRuntime } from "../integrations/messaging/telegram-runtime.js";
+import { createSofiaGitHubAutonomyHost } from "../autonomy/sofia-github-autonomy-host.js";
 
 const processStartedAt = Date.now();
 const workspace = path.resolve(process.env.SOFIA_WORKSPACE ?? process.cwd());
@@ -21,6 +22,43 @@ const runStoreDirectory = path.resolve(
 );
 mkdirSync(runStoreDirectory, { recursive: true, mode: 0o700 });
 const deps = await createSofiaAgentDependenciesWithSessions(workspace);
+
+// Autonomous repository development is opt-in and fails closed. It never merges
+// or deploys; its only publication path is a verified GitHub Draft PR.
+const autonomyEnabled = process.env.SOFIA_AUTONOMY_ENABLED?.trim().toLowerCase() === "true";
+const autonomyToken = process.env.SOFIA_GITHUB_TOKEN?.trim();
+const autonomyRepository = process.env.SOFIA_AUTONOMY_REPOSITORY?.trim() || "t-ksc/Sofia_agent";
+const sandboxImage = process.env.SOFIA_SANDBOX_IMAGE?.trim() || "";
+if (autonomyEnabled) {
+  if (!autonomyToken) throw new Error("SOFIA_AUTONOMY_ENABLED requires SOFIA_GITHUB_TOKEN.");
+  if (!/^.+@sha256:[a-f0-9]{64}$/i.test(sandboxImage)) {
+    throw new Error("SOFIA_AUTONOMY_ENABLED requires SOFIA_SANDBOX_IMAGE pinned by SHA-256.");
+  }
+  if (!/^[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+$/.test(autonomyRepository)) {
+    throw new Error("SOFIA_AUTONOMY_REPOSITORY must use owner/repository form.");
+  }
+}
+const autonomyHost = autonomyEnabled ? createSofiaGitHubAutonomyHost({
+  github: {
+    repository: autonomyRepository,
+    token: autonomyToken!,
+    ...(process.env.SOFIA_AUTONOMY_BASE_BRANCH?.trim()
+      ? { baseBranch: process.env.SOFIA_AUTONOMY_BASE_BRANCH.trim() }
+      : {}),
+  },
+  policy: {
+    enabled: true,
+    requireDraftPullRequest: true,
+    allowMerge: false,
+    allowProductionDeploy: false,
+  },
+  workspace: {
+    workspace: {
+      commandTimeoutMs: Number(process.env.SOFIA_AUTONOMY_COMMAND_TIMEOUT_MS ?? 120_000),
+    },
+  },
+  runner: { pauseMs: 60_000 },
+}) : undefined;
 // Telegram is an optional, explicitly enabled bridge into the existing Sofia API/Core.
 const telegramRuntime = createTelegramMessagingRuntime(process.env, workspace);
 
