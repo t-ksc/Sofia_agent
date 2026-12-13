@@ -131,7 +131,8 @@ export async function createIsolatedGitWorkspace(
       if (!SAFE_COMMANDS.has(path.basename(command))) throw new Error("Command is not permitted in the isolated workspace.");
       const packageManager = path.basename(command);
       if (packageManager === "npm" || packageManager === "pnpm" || packageManager === "yarn") {
-        if (!new Set(["test", "run"]).has(args[0] ?? "")) throw new Error("Only test and approved run scripts are permitted.");
+        if (!new Set(["test", "run", "ci", "install"]).has(args[0] ?? "")) throw new Error("Only offline dependency preparation and approved verification scripts are permitted.");
+        if ((args[0] === "ci" || args[0] === "install") && !(args.includes("--offline") && args.includes("--ignore-scripts"))) throw new Error("Dependency preparation must be offline and lifecycle scripts disabled.");
         if (args[0] === "run" && !new Set(["test", "typecheck", "build", "lint"]).has(args[1] ?? "")) {
           throw new Error("Requested package script is not on the verification allowlist.");
         }
