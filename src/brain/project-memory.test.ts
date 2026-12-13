@@ -87,3 +87,24 @@ test("project memory ranks entries matching more query terms ahead of weaker mat
   assert.equal(results[0]?.id, "strong");
   assert.equal(results.some((entry) => entry.id === "weak"), true);
 });
+
+
+test("falls back to persistent TypeScript memory when optional Rust ranking is unavailable", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "sofia-memory-rust-fallback-"));
+  const store = new FileProjectMemoryStore("rust-fallback-project", root);
+  const previousEnabled = process.env.SOFIA_RUST_MEMORY_SEARCH_ENABLED;
+  const previousBinary = process.env.SOFIA_RUST_CORE_BINARY;
+  process.env.SOFIA_RUST_MEMORY_SEARCH_ENABLED = "true";
+  // The default executable is intentionally absent in this isolated test.
+  delete process.env.SOFIA_RUST_CORE_BINARY;
+  try {
+    await store.save(memoryEntryFromConvention("rust-fallback-project", "Run tests before every release"));
+    const results = await store.find("tests before every release");
+    assert.equal(results[0]?.content, "Run tests before every release");
+  } finally {
+    if (previousEnabled === undefined) delete process.env.SOFIA_RUST_MEMORY_SEARCH_ENABLED;
+    else process.env.SOFIA_RUST_MEMORY_SEARCH_ENABLED = previousEnabled;
+    if (previousBinary === undefined) delete process.env.SOFIA_RUST_CORE_BINARY;
+    else process.env.SOFIA_RUST_CORE_BINARY = previousBinary;
+  }
+});
