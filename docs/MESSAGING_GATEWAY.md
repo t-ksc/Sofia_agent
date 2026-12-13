@@ -26,9 +26,11 @@ The API entrypoint now wires the existing Telegram long-polling adapter into the
 - `TELEGRAM_BOT_TOKEN` — BotFather token, stored only as a server-side secret.
 - `TELEGRAM_ALLOWED_USER_IDS` — comma-separated immutable Telegram user IDs.
 - `TELEGRAM_ALLOWED_CHAT_IDS` — comma-separated chat IDs. Private chats usually use the same numeric ID as the user; group IDs may be negative.
+- `SOFIA_OWNER_TELEGRAM_USER_ID` — optional strict owner-only mode: the one numeric Telegram user ID that may receive private development reports.
+- `SOFIA_OWNER_TELEGRAM_CHAT_ID` — required with owner-only mode; must equal the owner's user ID, enforcing a private one-to-one chat (groups are rejected).
 - `SOFIA_API_BASE_URL` — optional HTTPS base URL for the existing Sofia API. Railway can fall back to `https://${RAILWAY_PUBLIC_DOMAIN}`; on Ubuntu, set the public HTTPS API URL explicitly.
 
-Both allowlists are required and checked together. Missing or malformed optional configuration disables Telegram without stopping the API. Ordinary text messages are dispatched as natural-language tasks without requiring `/run`; `/run <task>` remains supported, while other slash commands are ignored. This behavior uses the shared handler default (`naturalLanguageEnabled: true`). The bridge uses the existing Sofia API key server-side, existing command authorization, rate limiting, and message deduplication. Do not expose the bot token or API key in chat, source control, or logs.
+Both allowlists are required and checked together. For this owner's private reporting mode, set `SOFIA_OWNER_TELEGRAM_USER_ID` and `SOFIA_OWNER_TELEGRAM_CHAT_ID` to the same numeric ID, and set each allowlist to that single ID only. Sofia rejects group chats, mismatched IDs, and allowlists containing anyone else. In owner mode, accepted work generates a private start notice and the existing completion reporter sends the terminal result to that same private chat. Missing or malformed optional configuration disables Telegram without stopping the API. Ordinary text messages are dispatched as natural-language tasks without requiring `/run`; `/run <task>` remains supported, while other slash commands are ignored. This behavior uses the shared handler default (`naturalLanguageEnabled: true`). The bridge uses the existing Sofia API key server-side, existing command authorization, rate limiting, and message deduplication. Do not expose the bot token or API key in chat, source control, or logs.
 
 For first rollout, configure and verify this on `Sofia_API_Test` only. Do not enable Production until a real Telegram smoke test confirms an allowed user can submit a task and an unallowlisted user is denied. The file-based dedupe store is local to the service filesystem; use a shared atomic store before running multiple replicas or relying on cross-deployment deduplication.
 
@@ -75,3 +77,18 @@ The code outline above is not a claim that the repository's API server is alread
 - The Discord route is opt-in via `SofiaApiConfig.discordInteractionRoute`; the host deployment must still terminate TLS/serve the API over HTTPS. No live production credentials are configured here.
 - The related chat/idempotency base branch had a TypeScript narrowing error in `src/api/server.ts`; it was fixed with an explicit entry guard in the base PR. CI for this updated stack must still confirm the fix.
 - Attachment downloading, durable cross-host message deduplication, Redis integration testing against a live Redis service, provider registration, and end-to-end live tests remain follow-up work. `RedisMessagingRateLimiter` is included, but the application must supply and manage the Redis client/connection.
+
+
+## Owner-only development reporting
+
+To prepare the private owner report channel before connecting Telegram credentials, leave `SOFIA_MESSAGING_ENABLED` unset (or set it to `false`). The Telegram runtime does not construct a bot adapter or start polling in this state. The code and tests can be deployed without a bot token.
+
+When the owner later enables Telegram, set all of the following to the same private Telegram numeric user/chat ID:
+
+- `SOFIA_OWNER_TELEGRAM_USER_ID`
+- `SOFIA_OWNER_TELEGRAM_CHAT_ID`
+- The sole entry in `TELEGRAM_ALLOWED_USER_IDS`
+- The sole entry in `TELEGRAM_ALLOWED_CHAT_IDS`
+
+Owner-only mode rejects group/channel chats, mismatched IDs, and any allowlist with additional users or chats. The authenticated progress endpoint `GET /v1/agent/runs/:id/events?after=:cursor` returns a bounded event stream only to the API key that owns that run. The Telegram reporter polls this endpoint and batches real Agent/Brain events into private progress messages, then sends the final run outcome. Progress messages redact secrets and cap the amount of event text sent. No report is sent when Telegram is disabled.
+

@@ -40,6 +40,19 @@ export interface SofiaRunResponse {
   error?: string;
 }
 
+export interface SofiaRunProgressEvent {
+  index: number;
+  type: string;
+  message: string;
+  step?: number;
+}
+export interface SofiaRunProgress {
+  runId: string;
+  status: SofiaRunStatus;
+  next: number;
+  events: SofiaRunProgressEvent[];
+}
+
 export interface SofiaPollOptions {
   intervalMs?: number;
   maxIntervalMs?: number;
@@ -209,6 +222,13 @@ export class SofiaClient {
 
   async getRun(id: string, signal?: AbortSignal): Promise<SofiaRunResponse> {
     return this.request<SofiaRunResponse>(`/v1/agent/runs/${encodeURIComponent(id)}`, {
+      headers: { authorization: `Bearer ${this.options.apiKey}` },
+    }, signal);
+  }
+
+  async getRunEvents(id: string, after = 0, signal?: AbortSignal): Promise<SofiaRunProgress> {
+    if (!Number.isSafeInteger(after) || after < 0) throw new Error("Sofia event cursor must be a non-negative integer.");
+    return this.request<SofiaRunProgress>(`/v1/agent/runs/${encodeURIComponent(id)}/events?after=${after}`, {
       headers: { authorization: `Bearer ${this.options.apiKey}` },
     }, signal);
   }

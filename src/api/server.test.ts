@@ -77,6 +77,42 @@ test("API sessions are persisted and scoped to the authenticated API key", async
 });
 
 
+test("API exposes live run events only to the authenticated run owner", async () => {
+  const server = createSofiaApi({
+    provider: { generate: async () => ({ text: "Progress test completed." }) },
+    router: { select: () => route, markUnhealthy: () => undefined },
+    reviewer: { review: async () => ({ approved: true, reason: "verified" }) },
+  }, {
+    apiKeys: {
+      "owner-key": ["agent:run", "agent:read"],
+      "other-key": ["agent:run", "agent:read"],
+    },
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const baseUrl = "http://127.0.0.1:" + address.port;
+  try {
+    const started = await fetch(baseUrl + "/v1/agent/runs", {
+      method: "POST",
+      headers: { authorization: "Bearer owner-key", "content-type": "application/json" },
+      body: JSON.stringify({ task: "track this run", async: true }),
+    });
+    assert.equal(started.status, 202);
+    const { id } = await started.json() as { id: string };
+    const eventsUrl = baseUrl + "/v1/agent/runs/" + id + "/events?after=0";
+    const ownerResponse = await fetch(eventsUrl, { headers: { authorization: "Bearer owner-key" } });
+    assert.equal(ownerResponse.status, 200);
+    const payload = await ownerResponse.json() as { runId: string; status: string; events: Array<{ type: string }> };
+    assert.equal(payload.runId, id);
+    assert.ok(Array.isArray(payload.events));
+    const denied = await fetch(eventsUrl, { headers: { authorization: "Bearer other-key" } });
+    assert.equal(denied.status, 404);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});
+
 test("API lists configured models and honors an explicit model route", async () => {
   const routes: ModelRoute[] = [
     { id: "fast", model: "vendor/fast-model", capabilities: ["fast"], costWeight: 1, latencyWeight: 1, qualityWeight: 5, healthy: true },
