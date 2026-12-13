@@ -35,6 +35,9 @@ const sandboxImage = process.env.SOFIA_SANDBOX_IMAGE?.trim() || "";
 const autonomyCommandTimeout = Number(process.env.SOFIA_AUTONOMY_COMMAND_TIMEOUT_MS ?? 120_000);
 if (autonomyEnabled) {
   if (!autonomyToken) throw new Error("SOFIA_AUTONOMY_ENABLED requires SOFIA_GITHUB_TOKEN.");
+  if (process.env.SOFIA_SANDBOX_MODE?.trim().toLowerCase() !== "docker") {
+    throw new Error("SOFIA_AUTONOMY_ENABLED requires SOFIA_SANDBOX_MODE=docker; host command execution is prohibited.");
+  }
   if (!/^.+@sha256:[a-f0-9]{64}$/i.test(sandboxImage)) {
     throw new Error("SOFIA_AUTONOMY_ENABLED requires SOFIA_SANDBOX_IMAGE pinned by SHA-256.");
   }
