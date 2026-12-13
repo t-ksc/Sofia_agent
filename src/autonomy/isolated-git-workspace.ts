@@ -45,7 +45,7 @@ export interface IsolatedGitWorkspace {
 function safePath(value: string): boolean {
   if (!value || value.startsWith("/") || value.includes("\\") || /^[a-z]:/i.test(value)) return false;
   const parts = value.split("/");
-  return !parts.some(part => !part || part === "." || part === ".." || part.toLowerCase() === ".git" || part.toLowerCase() === "node_modules" || SECRET_PATH.test(part));
+  return !parts.some(part => !part || part === "." || part === ".." || [".git", "node_modules", ".sofia", "dist", ".next", "coverage"].includes(part.toLowerCase()) || SECRET_PATH.test(part));
 }
 function cleanEnvironment(): NodeJS.ProcessEnv {
   const blocked = /(?:TOKEN|SECRET|PASSWORD|PRIVATE.?KEY|API.?KEY|AUTHORIZATION|AWS_ACCESS_KEY|AWS_SECRET|NPM_TOKEN|COOKIE|CREDENTIAL)/i;
@@ -68,12 +68,12 @@ export async function createIsolatedGitWorkspace(
   options: IsolatedGitWorkspaceOptions,
 ): Promise<IsolatedGitWorkspace> {
   const [owner, name, ...extra] = options.repository.split("/");
-  if (!owner || !name || extra.length || !options.token.trim()) throw new Error("A valid GitHub repository and token are required.");
+  if (!owner || !name || extra.length || !/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(name) || owner === "." || owner === ".." || name === "." || name === ".." || !options.token.trim()) throw new Error("A valid GitHub repository and token are required.");
   if (!/^[a-f0-9]{40}$/i.test(snapshot.baseSha)) throw new Error("Workspace base commit SHA is invalid.");
-  if (!/^[a-zA-Z0-9._-]{1,80}$/.test(taskId)) throw new Error("Task ID contains unsupported characters.");
+  if (!/^[a-zA-Z0-9._-]{1,80}$/.test(taskId) || taskId.includes("..") || taskId.endsWith(".")) throw new Error("Task ID contains unsupported characters.");
 
   const prefix = options.branchPrefix ?? "sofia/autonomy";
-  if (!/^[a-zA-Z0-9._/-]{1,100}$/.test(prefix) || prefix.includes("..")) throw new Error("Workspace branch prefix is invalid.");
+  if (!/^[a-zA-Z0-9._/-]{1,100}$/.test(prefix) || prefix.includes("..") || prefix.startsWith("/") || prefix.endsWith("/") || prefix.includes("//")) throw new Error("Workspace branch prefix is invalid.");
   const branch = prefix.replace(/\/$/, "") + "/" + taskId.replace(/[^a-zA-Z0-9._-]/g, "-");
   const root = await mkdtemp(path.join(options.tempRoot ?? os.tmpdir(), "sofia-git-"));
   const timeout = options.commandTimeoutMs ?? 120_000;
@@ -90,7 +90,7 @@ export async function createIsolatedGitWorkspace(
       return { stdout: e.stdout ?? "", stderr: e.stderr ?? String(error), code: typeof e.code === "number" ? e.code : e.killed || e.signal ? 124 : 1 };
     }
   });
-  const auth = "Basic " + Buffer.from("x-access-token:" + options.token).toString("base64");
+  const auth = "Basic " + Buffer.from("x-access-token:" + options.token.trim()).toString("base64");
   const gitEnv = {
     ...cleanEnvironment(),
     GIT_CONFIG_COUNT: "1",
