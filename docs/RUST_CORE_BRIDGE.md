@@ -31,6 +31,13 @@ const rustCore = createRustCoreBridge({
 const validation = await rustCore.validate(request, abortSignal);
 const authorization = await rustCore.authorize(policyRequest, abortSignal);
 const analysis = await rustCore.analyze(sourceText, abortSignal);
+
+// Optional lexical ranking over caller-supplied memory candidates.
+const memory = await rustCore.memorySearch({
+  query: "deployment verification",
+  records: [{ id: "entry-1", text: "Verify CI before deployment", tags: ["release"] }],
+  limit: 12,
+});
 ```
 
 The adapter starts a fixed executable with a fixed command argument, never uses a
@@ -49,5 +56,15 @@ findings; an unavailable binary or malformed report does not bypass verification
 or prevent the standard review from running. The Rust bridge is not wired into
 the production ToolGateway or the persistent memory provider.
 
-The Rust memory index is currently in-process and not durable. Do not treat it
-as a replacement for the existing persistent project-memory store.
+## Optional Project Memory ranking
+
+Set `SOFIA_RUST_MEMORY_SEARCH_ENABLED=true` to let the existing
+`FileProjectMemoryStore` pass its already-filtered records to Rust's bounded
+`memory-search` command for lexical ranking. The TypeScript file store remains
+the source of truth: Rust returns IDs and scores only influence ordering; IDs are
+resolved back to the original stored entries before returning results.
+
+If the Rust executable is missing, the request is too large, or Rust returns an
+invalid response, Sofia falls back to the established TypeScript search. The
+Rust index is rebuilt for each query and is not durable. This feature is opt-in
+and does not change the persistent memory format or migrate stored data.
