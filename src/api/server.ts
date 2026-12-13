@@ -27,6 +27,7 @@ interface ActiveRun {
   idempotencyId?: string;
   requestFingerprint?: string;
   events: AgentEvent[];
+  eventOffset: number;
 }
 
 function headers(origin: string | undefined, config: SofiaApiConfig) {
@@ -181,6 +182,7 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
       ...(record.idempotencyId ? { idempotencyId: record.idempotencyId } : {}),
       ...(record.requestFingerprint ? { requestFingerprint: record.requestFingerprint } : {}),
       events: record.result?.events ?? [],
+      eventOffset: 0,
     };
     runs.set(run.id, run); if (interrupted) void persist(run).catch(() => undefined);
   }
@@ -235,7 +237,7 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
           onEvent: (event) => {
             countToolCall(run.ownerKeyId, run.controller, event);
             run.events.push(event);
-            if (run.events.length > 200) run.events.splice(0, run.events.length - 200);
+            if (run.events.length > 200) run.eventOffset += run.events.splice(0, run.events.length - 200).length;
             run.updatedAt = Date.now();
           },
         });
@@ -442,13 +444,14 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
         if (!run || run.ownerKeyId !== auth.keyId) return json(res, 404, { error: "run_not_found" }, origin, config);
         const rawAfter = Number(requestUrl.searchParams.get("after") ?? "0");
         const after = Number.isSafeInteger(rawAfter) && rawAfter >= 0 ? rawAfter : 0;
-        const events = run.events.slice(after).map((event, index) => ({
-          index: after + index,
+        const localOffset = Math.max(0, after - run.eventOffset);
+        const events = run.events.slice(localOffset).map((event, index) => ({
+          index: run.eventOffset + localOffset + index,
           type: event.type,
           message: event.message.slice(0, 500),
           ...(event.step !== undefined ? { step: event.step } : {}),
         }));
-        return json(res, 200, { runId: run.id, status: run.status, next: after + events.length, events }, origin, config);
+        return json(res, 200, { runId: run.id, status: run.status, next: run.eventOffset + run.events.length, events }, origin, config);
       }
 
       const id = pathId(req.url);
@@ -473,6 +476,7 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
             ...(stored.idempotencyId ? { idempotencyId: stored.idempotencyId } : {}),
             ...(stored.requestFingerprint ? { requestFingerprint: stored.requestFingerprint } : {}),
             events: stored.result?.events ?? [],
+            eventOffset: 0,
           };
           runs.set(id, run);
         }
@@ -505,7 +509,7 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
         const runId = randomUUID();
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), requestTimeoutMs);
-        const run: ActiveRun = { id: runId, status: "queued", controller, events: [], createdAt: Date.now(), updatedAt: Date.now(), ownerKeyId: auth.keyId, desktopCapabilities: desktopCapabilitiesFromScopes(auth.scopes) };
+        const run: ActiveRun = { id: runId, status: "queued", controller, events: [], eventOffset: 0, createdAt: Date.now(), updatedAt: Date.now(), ownerKeyId: auth.keyId, desktopCapabilities: desktopCapabilitiesFromScopes(auth.scopes) };
         runs.set(runId, run);
         void persist(run).catch(() => undefined);
         res.writeHead(200, {
@@ -611,6 +615,7 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
             status: "queued",
             controller: new AbortController(),
             events: [],
+            eventOffset: 0,
             createdAt: Date.now(),
             updatedAt: Date.now(),
             ownerKeyId: auth.keyId,
