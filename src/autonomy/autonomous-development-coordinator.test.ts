@@ -63,3 +63,28 @@ test("failed verification triggers repair until checks pass", async () => {
   assert.equal(published, true);
 });
 
+
+
+test("verification failure stops after the configured repair budget", async () => {
+  let repairs = 0;
+  let published = false;
+  const coordinator = new AutonomousDevelopmentCoordinator(adapters({
+    verify: async () => ({ passed: false, checks: [{ name: "test", exitCode: 1, summary: "still failing" }], evidenceIds: ["failure"] }),
+    repair: async (_plan, change) => { repairs += 1; return change; },
+    publishDraft: async () => { published = true; return { url: "https://github.com/owner/repo/pull/2", number: 2, draft: true }; },
+  }), policy);
+  const result = await coordinator.runOnce();
+  assert.equal(result.status, "blocked");
+  assert.equal(repairs, 1);
+  assert.equal(published, false);
+  assert.match(result.reason ?? "", /repair budget/);
+});
+
+test("coordinator blocks changes outside the task path allowlist", async () => {
+  const coordinator = new AutonomousDevelopmentCoordinator(adapters({
+    implement: async (_plan, snap) => ({ branch: "autonomy/task-1", baseSha: snap.baseSha, changedPaths: ["src/security/policy.ts"], diffStat: "1 file changed" }),
+  }), policy);
+  const result = await coordinator.runOnce();
+  assert.equal(result.status, "blocked");
+  assert.match(result.reason ?? "", /outside the task allowlist/);
+});
