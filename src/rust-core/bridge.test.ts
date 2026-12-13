@@ -12,6 +12,13 @@ test("rejects invalid timeout configuration", () => {
   );
 });
 
+test("rejects invalid input limit configuration", () => {
+  assert.throws(
+    () => new RustCoreBridge({ maxInputBytes: 0 }),
+    (error: unknown) => error instanceof RustCoreBridgeError && error.code === "INVALID_OPTIONS",
+  );
+});
+
 test("rejects invalid output limit configuration", () => {
   assert.throws(
     () => new RustCoreBridge({ maxOutputBytes: 0 }),
