@@ -1,0 +1,162 @@
+import { execFile } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import { createNodeWorkspaceRuntime } from "../platform/local-runtime.js";
+import type { WorkspaceRuntime } from "../platform/runtime.js";
+import type { RepositorySnapshot } from "./autonomous-development-coordinator.js";
+
+const execFileAsync = promisify(execFile);
+const SECRET_PATH = /^(?:\.env(?:\..*)?|id_(?:rsa|ed25519)|credentials(?:\.json)?|secrets?(?:\.json|\.ya?ml)?|.*\.(?:pem|key|p12|pfx))$/i;
+const SAFE_COMMANDS = new Set(["npm", "pnpm", "yarn", "node", "npx", "tsc"]);
+const SAFE_GIT = new Set(["init", "remote", "fetch", "checkout", "status", "diff", "add", "commit", "push", "rev-parse", "ls-files"]);
+
+export interface GitWorkspaceCommandResult {
+  stdout: string;
+  stderr: string;
+  code: number;
+}
+export interface IsolatedGitWorkspaceOptions {
+  repository: string;
+  token: string;
+  tempRoot?: string;
+  branchPrefix?: string;
+  commandTimeoutMs?: number;
+  maxOutputBytes?: number;
+  /** Test seam; production defaults to child_process.execFile (never a shell). */
+  execute?: (file: string, args: string[], options: { cwd: string; timeout: number; maxBuffer: number; env: NodeJS.ProcessEnv }) => Promise<GitWorkspaceCommandResult>;
+}
+export interface IsolatedGitWorkspace {
+  readonly root: string;
+  readonly branch: string;
+  readonly baseSha: string;
+  readonly runtime: WorkspaceRuntime;
+  run(command: string, args?: string[]): Promise<GitWorkspaceCommandResult>;
+  git(args: string[]): Promise<GitWorkspaceCommandResult>;
+  changedPaths(): Promise<string[]>;
+  diffStat(): Promise<string>;
+  push(): Promise<void>;
+  close(): Promise<void>;
+}
+
+function safePath(value: string): boolean {
+  if (!value || value.startsWith("/") || value.includes("\\") || /^[a-z]:/i.test(value)) return false;
+  const parts = value.split("/");
+  return !parts.some(part => !part || part === "." || part === ".." || part.toLowerCase() === ".git" || part.toLowerCase() === "node_modules" || SECRET_PATH.test(part));
+}
+function cleanEnvironment(): NodeJS.ProcessEnv {
+  const blocked = /(?:TOKEN|SECRET|PASSWORD|PRIVATE.?KEY|API.?KEY|AUTHORIZATION|AWS_ACCESS_KEY|AWS_SECRET|NPM_TOKEN|COOKIE|CREDENTIAL)/i;
+  return Object.fromEntries(Object.entries(process.env).filter(([key]) => !blocked.test(key)));
+}
+function assertSuccess(result: GitWorkspaceCommandResult, label: string): GitWorkspaceCommandResult {
+  if (result.code !== 0) throw new Error(label + " failed (exit " + result.code + "): " + result.stderr.slice(0, 1500));
+  return result;
+}
+
+/**
+ * Creates a disposable, per-task Git checkout. Git metadata is managed only by
+ * this adapter; Sofia's ordinary WorkspaceRuntime still cannot access .git.
+ * The access token is injected into Git's process environment, never its argv,
+ * remote URL, workspace files, or returned command output.
+ */
+export async function createIsolatedGitWorkspace(
+  snapshot: RepositorySnapshot,
+  taskId: string,
+  options: IsolatedGitWorkspaceOptions,
+): Promise<IsolatedGitWorkspace> {
+  const [owner, name, ...extra] = options.repository.split("/");
+  if (!owner || !name || extra.length || !options.token.trim()) throw new Error("A valid GitHub repository and token are required.");
+  if (!/^[a-f0-9]{40}$/i.test(snapshot.baseSha)) throw new Error("Workspace base commit SHA is invalid.");
+  if (!/^[a-zA-Z0-9._-]{1,80}$/.test(taskId)) throw new Error("Task ID contains unsupported characters.");
+
+  const prefix = options.branchPrefix ?? "sofia/autonomy";
+  if (!/^[a-zA-Z0-9._/-]{1,100}$/.test(prefix) || prefix.includes("..")) throw new Error("Workspace branch prefix is invalid.");
+  const branch = prefix.replace(/\/$/, "") + "/" + taskId.replace(/[^a-zA-Z0-9._-]/g, "-");
+  const root = await mkdtemp(path.join(options.tempRoot ?? os.tmpdir(), "sofia-git-"));
+  const timeout = options.commandTimeoutMs ?? 120_000;
+  const maxBuffer = options.maxOutputBytes ?? 8 * 1024 * 1024;
+  const execute = options.execute ?? (async (file, args, config) => {
+    try {
+      const result = await execFileAsync(file, args, {
+        cwd: config.cwd, timeout: config.timeout, maxBuffer: config.maxBuffer,
+        windowsHide: true, env: config.env,
+      });
+      return { stdout: result.stdout, stderr: result.stderr, code: 0 };
+    } catch (error) {
+      const e = error as { stdout?: string; stderr?: string; code?: number; killed?: boolean; signal?: string };
+      return { stdout: e.stdout ?? "", stderr: e.stderr ?? String(error), code: typeof e.code === "number" ? e.code : e.killed || e.signal ? 124 : 1 };
+    }
+  });
+  const auth = "Basic " + Buffer.from("x-access-token:" + options.token).toString("base64");
+  const gitEnv = {
+    ...cleanEnvironment(),
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
+    GIT_CONFIG_VALUE_0: "AUTHORIZATION: " + auth,
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_ASKPASS: "echo",
+  };
+  const invoke = async (file: string, args: string[], env = cleanEnvironment()) =>
+    execute(file, args, { cwd: root, timeout, maxBuffer, env });
+  const git = async (args: string[]) => {
+    if (!SAFE_GIT.has(args[0] ?? "")) throw new Error("Git command is not permitted in the isolated workspace.");
+    if (args.some(arg => arg.startsWith("--upload-pack") || arg.startsWith("--receive-pack") || arg === "--config-env")) {
+      throw new Error("Unsafe Git option rejected.");
+    }
+    const result = await invoke("git", args, gitEnv);
+    if (result.stderr.includes(options.token) || result.stdout.includes(options.token)) {
+      throw new Error("Git command output unexpectedly contained credential material.");
+    }
+    return result;
+  };
+  try {
+    assertSuccess(await git(["init", "--quiet"]), "git init");
+    assertSuccess(await git(["remote", "add", "origin", "https://github.com/" + owner + "/" + name + ".git"]), "git remote add");
+    assertSuccess(await git(["fetch", "--no-tags", "--depth=1", "origin", snapshot.baseSha]), "git fetch");
+    assertSuccess(await git(["checkout", "--quiet", "-b", branch, "FETCH_HEAD"]), "git checkout");
+  } catch (error) {
+    await rm(root, { recursive: true, force: true });
+    throw error;
+  }
+
+  let closed = false;
+  const ensureOpen = () => { if (closed) throw new Error("Isolated Git workspace is already closed."); };
+  return {
+    root, branch, baseSha: snapshot.baseSha,
+    runtime: createNodeWorkspaceRuntime(root),
+    async run(command, args = []) {
+      ensureOpen();
+      if (!SAFE_COMMANDS.has(path.basename(command))) throw new Error("Command is not permitted in the isolated workspace.");
+      if (args.some(arg => arg === "--eval" || arg === "-e" || arg.startsWith("--require"))) throw new Error("Dynamic Node execution flags are blocked.");
+      return invoke(command, args);
+    },
+    async git(args) { ensureOpen(); return git(args); },
+    async changedPaths() {
+      ensureOpen();
+      const result = assertSuccess(await git(["diff", "--name-only", snapshot.baseSha + "...HEAD"]), "git diff names");
+      const paths = result.stdout.split(/\r?\n/).filter(Boolean);
+      if (paths.some(value => !safePath(value))) throw new Error("Workspace diff contains a sensitive or unsafe path.");
+      return [...new Set(paths)].sort();
+    },
+    async diffStat() {
+      ensureOpen();
+      return assertSuccess(await git(["diff", "--stat", snapshot.baseSha + "...HEAD"]), "git diff stat").stdout;
+    },
+    async push() {
+      ensureOpen();
+      const paths = await this.changedPaths();
+      if (!paths.length) throw new Error("Refusing to push an empty workspace branch.");
+      assertSuccess(await git(["push", "--set-upstream", "origin", "HEAD:refs/heads/" + branch]), "git push");
+    },
+    async close() {
+      if (closed) return;
+      closed = true;
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}
+
+export function isSafeGitWorkspacePath(value: string): boolean {
+  return safePath(value);
+}
