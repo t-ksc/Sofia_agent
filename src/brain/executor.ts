@@ -1,4 +1,5 @@
 import { fenceUntrustedOutput } from "../security/untrusted.js";
+import { redactSecrets } from "../security/guard.js";
 import { randomUUID } from "node:crypto";
 
 import {
@@ -1288,7 +1289,9 @@ export class SofiaBrain {
           message: last.message,
           evidenceIds,
         });
-        learnedCandidate.verification = verification.map((item) => String(item.criterionId).slice(0, 200)).slice(0, 40);
+        learnedCandidate.verification = verification
+          .map((item) => String(redactSecrets(item.criterionId)).slice(0, 200))
+          .slice(0, 40);
         // Learning is opt-in: absence of an explicit host approval callback must fail closed.
         let mayActivate = false;
         if (this.dependencies.onSkillCandidate) {
