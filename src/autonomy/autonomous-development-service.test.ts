@@ -51,3 +51,23 @@ test("service rejects intervals outside safe bounds", () => {
   assert.throws(() => new AutonomousDevelopmentService(coordinator(), { enabled: true, intervalMs: 999 }), /intervalMs/);
   assert.throws(() => new AutonomousDevelopmentService(coordinator(), { enabled: true, intervalMs: 60_000, maxConsecutiveFailures: 0 }), /maxConsecutiveFailures/);
 });
+
+test("service isolates throwing error observers and pauses after the failure threshold", async () => {
+  let notified!: () => void;
+  const errorNotified = new Promise<void>(resolve => { notified = resolve; });
+  const service = new AutonomousDevelopmentService(coordinator(true), {
+    enabled: true,
+    intervalMs: 60_000,
+    maxConsecutiveFailures: 1,
+    onError: () => {
+      notified();
+      throw new Error("observer failed");
+    },
+  });
+  service.start();
+  await errorNotified;
+  await service.stop("test complete");
+  assert.equal(service.status().running, false);
+  assert.match(service.status().pauseReason ?? "", /consecutive service errors/);
+  assert.equal(service.status().consecutiveFailures, 1);
+});
