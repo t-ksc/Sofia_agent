@@ -80,7 +80,7 @@ const autonomyHost = autonomyEnabled ? createSofiaGitHubAutonomyHost({
       ...(input.reason ? ["Reason: " + input.reason.slice(0, 500)] : []),
       "Merge and production deploy remain disabled.",
     ];
-    const delivered = await telegramRuntime.sendPrivateReport({ userId: autonomyReportUserId, text: lines.join("\\n") });
+    const delivered = await telegramRuntime.sendPrivateReport({ userId: autonomyReportUserId, text: lines.join("\n") });
     if (!delivered) console.error("Sofia autonomy Telegram report was not delivered to the configured owner.");
   } } : {}),
 }) : undefined;
