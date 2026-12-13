@@ -10,12 +10,23 @@ export interface RunStore {
   delete(runId: string): Promise<void>;
 }
 
-// Serialize replacement of the same snapshot target across store instances. Windows does not
-// reliably allow concurrent rename-over-existing-target operations (EPERM).
-const saveQueues = new Map<string, Promise<void>>();
+// Serialize every operation for a snapshot target across store instances. This prevents
+// reads from observing an older snapshot while a save is pending and delete/save races.
+const operationQueues = new Map<string, Promise<void>>();
 
 function key(value: string): string {
   return createHash("sha256").update(value).digest("hex");
+}
+
+function serializeTarget<T>(target: string, action: () => Promise<T>): Promise<T> {
+  const previous = operationQueues.get(target) ?? Promise.resolve();
+  const operation = previous.catch(() => undefined).then(action);
+  const queueEntry = operation.then(() => undefined, () => undefined);
+  operationQueues.set(target, queueEntry);
+  void queueEntry.finally(() => {
+    if (operationQueues.get(target) === queueEntry) operationQueues.delete(target);
+  });
+  return operation;
 }
 
 export class FileRunStore implements RunStore {
@@ -31,12 +42,9 @@ export class FileRunStore implements RunStore {
 
   async save(snapshot: BrainRunSnapshot): Promise<void> {
     const target = this.file(snapshot.runId);
-    const previous = saveQueues.get(target) ?? Promise.resolve();
-    const operation = previous.catch(() => undefined).then(async () => {
+    await serializeTarget(target, async () => {
       await fs.mkdir(this.directory, { recursive: true, mode: 0o700 });
-      // Existing store directories may have been created with permissive defaults.
       await fs.chmod(this.directory, 0o700);
-      // Each write gets a unique temporary path, and replacement is serialized per target.
       const temporary = target + "." + randomUUID() + ".tmp";
       try {
         await fs.writeFile(temporary, JSON.stringify(snapshot), { encoding: "utf8", mode: 0o600 });
@@ -45,28 +53,26 @@ export class FileRunStore implements RunStore {
         await fs.rm(temporary, { force: true });
       }
     });
-    saveQueues.set(target, operation);
-    try {
-      await operation;
-    } finally {
-      if (saveQueues.get(target) === operation) saveQueues.delete(target);
-    }
   }
 
   async load(runId: string): Promise<BrainRunSnapshot | undefined> {
-    try {
-      return JSON.parse(await fs.readFile(this.file(runId), "utf8")) as BrainRunSnapshot;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-      throw error;
-    }
+    return serializeTarget(this.file(runId), async () => {
+      try {
+        return JSON.parse(await fs.readFile(this.file(runId), "utf8")) as BrainRunSnapshot;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+        throw error;
+      }
+    });
   }
 
   async delete(runId: string): Promise<void> {
-    try {
-      await fs.unlink(this.file(runId));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    }
+    await serializeTarget(this.file(runId), async () => {
+      try {
+        await fs.unlink(this.file(runId));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+    });
   }
 }
