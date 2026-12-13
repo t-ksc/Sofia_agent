@@ -28,13 +28,13 @@ const deps = await createSofiaAgentDependenciesWithSessions(workspace);
 const autonomyEnabled = process.env.SOFIA_AUTONOMY_ENABLED?.trim().toLowerCase() === "true";
 const autonomyToken = process.env.SOFIA_GITHUB_TOKEN?.trim();
 const autonomyRepository = process.env.SOFIA_AUTONOMY_REPOSITORY?.trim() || "t-ksc/Sofia_agent";
-const sandboxImage = process.env.SOFIA_SANDBOX_IMAGE?.trim() || "";
+const sandboxImage = process.env.SOFIA_SANDBOX_IMAGE?.trim() || "";\nconst autonomyCommandTimeout = Number(process.env.SOFIA_AUTONOMY_COMMAND_TIMEOUT_MS ?? 120_000);
 if (autonomyEnabled) {
   if (!autonomyToken) throw new Error("SOFIA_AUTONOMY_ENABLED requires SOFIA_GITHUB_TOKEN.");
   if (!/^.+@sha256:[a-f0-9]{64}$/i.test(sandboxImage)) {
     throw new Error("SOFIA_AUTONOMY_ENABLED requires SOFIA_SANDBOX_IMAGE pinned by SHA-256.");
   }
-  if (!/^[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+$/.test(autonomyRepository)) {
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(autonomyRepository)) {
     throw new Error("SOFIA_AUTONOMY_REPOSITORY must use owner/repository form.");
   }
 }
@@ -54,7 +54,7 @@ const autonomyHost = autonomyEnabled ? createSofiaGitHubAutonomyHost({
   },
   workspace: {
     workspace: {
-      commandTimeoutMs: Number(process.env.SOFIA_AUTONOMY_COMMAND_TIMEOUT_MS ?? 120_000),
+      commandTimeoutMs: autonomyCommandTimeout,
     },
   },
   runner: { pauseMs: 60_000 },
