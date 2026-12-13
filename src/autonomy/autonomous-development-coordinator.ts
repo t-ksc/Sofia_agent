@@ -201,7 +201,7 @@ export class AutonomousDevelopmentCoordinator {
 
 /** Reject traversal, absolute paths, Git internals, dependency trees and secret files. */
 function isSafeRepositoryPath(value: string): boolean {
-  if (!value.trim() || value.includes("\\\\") || value.startsWith("/") || /^[a-zA-Z]:/.test(value)) return false;
+  if (!value.trim() || value.includes("\\") || value.startsWith("/") || /^[a-zA-Z]:/.test(value)) return false;
   const segments = value.split("/");
   if (segments.some(segment => !segment || segment === "." || segment === ".." || segment.toLowerCase() === ".git" || segment.toLowerCase() === "node_modules")) return false;
   return !segments.some(segment => /^(?:\\.env(?:\\..*)?|id_(?:rsa|ed25519)|credentials(?:\\.json)?|secrets?(?:\\.json|\\.ya?ml)?|.*\\.(?:pem|key|p12|pfx))$/i.test(segment));
