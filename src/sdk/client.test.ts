@@ -25,6 +25,29 @@ test("mobile async start returns a durable run ID and sends async=true", async (
   assert.deepEqual(JSON.parse(String(request?.body)), { task: "inspect the project", async: true });
 });
 
+test("SDK reads owner-authenticated run progress events with a cursor", async () => {
+  let requestedUrl = "";
+  const client = new SofiaClient({
+    apiKey: "test-key",
+    baseUrl: "https://api.example.test",
+    fetchImpl: async (input, init) => {
+      requestedUrl = String(input);
+      assert.equal((init?.headers as Record<string, string>).authorization, "Bearer test-key");
+      return response(200, {
+        runId: "run-1",
+        status: "running",
+        next: 3,
+        events: [{ index: 2, type: "tool.completed", message: "Updated source", step: 2 }],
+      });
+    },
+  });
+  const progress = await client.getRunEvents("run-1", 2);
+  assert.match(requestedUrl, /\/v1\/agent\/runs\/run-1\/events\?after=2$/);
+  assert.equal(progress.events[0]?.type, "tool.completed");
+  assert.equal(progress.next, 3);
+  await assert.rejects(client.getRunEvents("run-1", -1), /non-negative integer/);
+});
+
 test("mobile polling retries transient server errors with bounded backoff", async () => {
   let calls = 0;
   const client = new SofiaClient({
