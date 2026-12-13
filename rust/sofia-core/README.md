@@ -10,6 +10,14 @@ existing TypeScript/Python implementation and its deployment path untouched.
 - Tool-name syntax checks and allowlist enforcement.
 - JSON stdin/stdout CLI contract, suitable for a future TypeScript subprocess bridge.
 
+## Memory retrieval module (experimental)
+
+`src/memory.rs` provides an in-process bounded lexical index with upsert/remove,
+IDF-weighted search, deterministic tie-breaking, and query/input limits. It uses
+caller-provided records only; it is not durable storage, semantic embedding search,
+or connected to Sofia's existing memory provider yet. Unit tests cover retrieval,
+replacement, deletion, stable ordering, tag search, and invalid bounds.
+
 ## Explicit non-goals (initial milestone)
 
 - Does not run tools or shell commands.
