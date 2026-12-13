@@ -101,30 +101,67 @@ interface RustAnalysisReport {
  * Rust findings are advisory only and never override trusted verification.
  * Enable with SOFIA_RUST_CORE_ENABLED=true after building the sofia-core binary.
  */
+export interface RustCodeAnalyzer {
+  analyze<T>(source: string, signal?: AbortSignal): Promise<{ result: T }>;
+}
+
+const MAX_RUST_DIAGNOSTICS = 500;
+const MAX_RUST_MESSAGE_LENGTH = 512;
+
+function isRustAnalysisReport(value: unknown, source: string): value is RustAnalysisReport {
+  if (!value || typeof value !== "object") return false;
+  const report = value as Partial<RustAnalysisReport>;
+  const sourceLines = source.length === 0 ? 0 : source.split("\\n").length;
+  if (
+    !Number.isSafeInteger(report.analyzed_lines) ||
+    (report.analyzed_lines as number) < 0 ||
+    (report.analyzed_lines as number) > sourceLines ||
+    !Number.isSafeInteger(report.diagnostic_count) ||
+    (report.diagnostic_count as number) < 0 ||
+    (report.diagnostic_count as number) > MAX_RUST_DIAGNOSTICS ||
+    typeof report.truncated !== "boolean" ||
+    !Array.isArray(report.diagnostics) ||
+    report.diagnostics.length > MAX_RUST_DIAGNOSTICS ||
+    (report.diagnostic_count as number) < report.diagnostics.length
+  ) return false;
+
+  return report.diagnostics.every((item) =>
+    Boolean(item) &&
+    Number.isSafeInteger(item.line) &&
+    item.line >= 1 &&
+    item.line <= (report.analyzed_lines as number) &&
+    typeof item.rule === "string" &&
+    /^[A-Z][A-Z0-9_-]{0,31}$/.test(item.rule) &&
+    (item.severity === "info" || item.severity === "warning" || item.severity === "high") &&
+    typeof item.message === "string" &&
+    item.message.length > 0 &&
+    item.message.length <= MAX_RUST_MESSAGE_LENGTH
+  );
+}
+
+/**
+ * Adds optional Rust heuristic diagnostics to the existing deterministic review.
+ * Rust findings are advisory only and never override trusted verification.
+ * Enable with SOFIA_RUST_CORE_ENABLED=true after building the sofia-core binary.
+ */
 export async function reviewCodeChangeWithRust(
   input: CodeReviewInput,
   signal?: AbortSignal,
+  analyzer: RustCodeAnalyzer = createRustCoreBridge(),
 ): Promise<CodeReviewResult> {
   const base = reviewCodeChange(input);
   if (process.env.SOFIA_RUST_CORE_ENABLED !== "true" || !input.diff) return base;
 
   try {
-    const response = await createRustCoreBridge().analyze<RustAnalysisReport>(
-      input.diff,
-      signal,
-    );
+    const response = await analyzer.analyze<RustAnalysisReport>(input.diff, signal);
     const report = response.result;
-    if (
-      !report ||
-      !Array.isArray(report.diagnostics) ||
-      !Number.isSafeInteger(report.diagnostic_count)
-    ) {
+    if (!isRustAnalysisReport(report, input.diff)) {
       return {
         ...base,
         findings: [...base.findings, {
           category: "coverage",
           severity: "warning",
-          message: "Rust Core returned an unexpected analysis report; standard review remains authoritative.",
+          message: "Rust Core returned an invalid or out-of-bounds analysis report; standard review remains authoritative.",
         }],
       };
     }
