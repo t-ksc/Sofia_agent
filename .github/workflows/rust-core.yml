@@ -12,6 +12,8 @@ on:
       - main
     paths:
       - "rust/sofia-core/**"
+      - "src/rust-core/**"
+      - "docs/RUST_CORE_BRIDGE.md"
       - ".github/workflows/rust-core.yml"
   workflow_dispatch:
 
