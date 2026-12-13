@@ -164,7 +164,7 @@ export function createTelegramMessagingRuntime(
     const allowedUsers = parseTelegramUserAllowlist(rawUsers);
     const allowedChats = parseTelegramChatAllowlist(rawChats);
     if (ownerModeRequested) {
-      if (!ownerUserId || !ownerChatId || !/^\\d{1,20}$/.test(ownerUserId) || ownerChatId !== ownerUserId) {
+      if (!ownerUserId || !ownerChatId || !/^\d{1,20}$/.test(ownerUserId) || ownerChatId !== ownerUserId) {
         throw new Error("Owner-only Telegram mode requires matching private user and chat IDs.");
       }
       if (allowedUsers.size !== 1 || !allowedUsers.has(ownerUserId) ||
