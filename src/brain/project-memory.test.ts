@@ -108,3 +108,21 @@ test("falls back to persistent TypeScript memory when optional Rust ranking is u
     else process.env.SOFIA_RUST_CORE_BINARY = previousBinary;
   }
 });
+
+
+test("project memory redacts secrets from metadata source as well as content", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "sofia-memory-redaction-"));
+  const store = new FileProjectMemoryStore("redaction-project", root);
+  const secret = "sk-12345678901234567890";
+  const now = new Date().toISOString();
+  await store.save({
+    id: "redaction-entry", project: "redaction-project", kind: "decision",
+    content: "A safe memory entry", source: "evidence " + secret,
+    confidence: 0.8, createdAt: now, updatedAt: now, uses: 0,
+  });
+  const names = await readdir(root);
+  const raw = await readFile(path.join(root, names[0]!), "utf8");
+  assert.equal(raw.includes(secret), false);
+  const entries = await store.list();
+  assert.equal(entries[0]?.source?.includes(secret), false);
+});
