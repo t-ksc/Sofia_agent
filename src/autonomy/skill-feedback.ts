@@ -80,11 +80,27 @@ export class SkillFeedbackLedger {
   async record(input: SkillFeedbackInput): Promise<{ recorded: boolean; feedback: SkillExecutionFeedback }> {
     if (!validInput(input)) throw new Error("Skill feedback is malformed or missing trusted evidence.");
     return this.store.transact(input.scope, (state) => {
-      const existingId = state.idempotency[input.idempotencyKey];
+      // Idempotency is scoped to the exact skill identity and candidate digest.
+      // A caller may legitimately reuse a request key for a different skill.
+      const idempotencyIndexKey = JSON.stringify([
+        input.idempotencyKey, input.skillName, input.skillVersion, input.candidateDigest,
+      ]);
+      const existingId = state.idempotency[idempotencyIndexKey];
       if (existingId) {
         const existing = state.entries.find((entry) => entry.id === existingId);
         if (!existing) throw new Error("Skill feedback idempotency index is inconsistent.");
         return { recorded: false, feedback: existing };
+      }
+      // Detect legacy raw-key entries and fail closed if they collide with a new identity.
+      const legacyId = state.idempotency[input.idempotencyKey];
+      if (legacyId) {
+        const legacy = state.entries.find((entry) => entry.id === legacyId);
+        if (!legacy) throw new Error("Skill feedback idempotency index is inconsistent.");
+        if (legacy.skillName === input.skillName && legacy.skillVersion === input.skillVersion &&
+            legacy.candidateDigest === input.candidateDigest) {
+          return { recorded: false, feedback: legacy };
+        }
+        throw new Error("Skill feedback idempotency key conflicts with a different skill identity.");
       }
       const id = createHash("sha256")
         .update([input.scope, input.idempotencyKey, input.skillName, input.skillVersion].join("\n"))
@@ -97,7 +113,7 @@ export class SkillFeedbackLedger {
         idempotencyKey: input.idempotencyKey,
       };
       state.entries.push(feedback);
-      state.idempotency[input.idempotencyKey] = id;
+      state.idempotency[idempotencyIndexKey] = id;
       return { recorded: true, feedback };
     });
   }
