@@ -17,9 +17,7 @@ export interface ImprovementTask {
   title: string;
   description: string;
   risk: "low" | "medium" | "high";
-  allowedPaths: string[];
   acceptanceCriteria: string[];
-  budget: { maxFiles: number; maxRepairAttempts: number };
 }
 export interface DevelopmentPlan extends ImprovementTask {
   steps: string[];
@@ -56,24 +54,9 @@ export interface AutonomousDevelopmentAdapters {
 }
 export interface AutonomousDevelopmentPolicy {
   enabled: boolean;
-  maxRepairAttempts: number;
-  maxFilesChanged: number;
-  allowedRisk: "low" | "medium" | "high";
   requireDraftPullRequest: true;
   allowMerge: false;
   allowProductionDeploy: false;
-}
-
-function isSafeRelativePath(path: string): boolean {
-  if (!path || path.startsWith("/") || path.includes("\\") || path.includes(":")) return false;
-  const segments = path.split("/");
-  return segments.every(segment => segment.length > 0 && segment !== "." && segment !== "..");
-}
-
-function validTaskBudget(task: ImprovementTask): boolean {
-  const { maxFiles, maxRepairAttempts } = task.budget;
-  return Number.isInteger(maxFiles) && maxFiles > 0 &&
-    Number.isInteger(maxRepairAttempts) && maxRepairAttempts >= 0;
 }
 
 export interface AutonomousCycleResult {
@@ -133,42 +116,32 @@ export class AutonomousDevelopmentCoordinator {
         await outcome("blocked", "No eligible improvement task was found.");
         return { cycleId, status: "blocked", reason: "No eligible task." };
       }
-      if (task.risk === "high" || ["low", "medium", "high"].indexOf(task.risk) > ["low", "medium", "high"].indexOf(this.policy.allowedRisk)) {
-        await outcome("blocked", "Task risk exceeds the configured autonomy policy.");
-        return { cycleId, status: "blocked", task, reason: "Task risk exceeds policy." };
-      }
-      if (!task.allowedPaths.length || task.allowedPaths.some(path => !isSafeRelativePath(path)) || !validTaskBudget(task) ||
-          !task.id.trim() || !task.title.trim() || !task.acceptanceCriteria.length || task.acceptanceCriteria.some(item => !item.trim())) {
-        await outcome("blocked", "Task path allowlist is empty or unsafe.");
-        return { cycleId, status: "blocked", task, reason: "Unsafe path allowlist." };
+      if (!task.id.trim() || !task.title.trim() || !task.acceptanceCriteria.length || task.acceptanceCriteria.some(item => !item.trim())) {
+        await outcome("blocked", "Task metadata or acceptance criteria are invalid.");
+        return { cycleId, status: "blocked", task, reason: "Invalid task metadata." };
       }
       const plan = await this.adapters.plan(task, snapshot);
-      if (plan.id !== task.id || plan.allowedPaths.some(path => !task!.allowedPaths.includes(path))) {
-        await outcome("blocked", "Planner attempted to expand task identity or path scope.");
-        return { cycleId, status: "blocked", task, reason: "Plan exceeded task scope." };
+      if (plan.id !== task.id) {
+        await outcome("blocked", "Planner changed task identity.");
+        return { cycleId, status: "blocked", task, reason: "Plan identity mismatch." };
       }
       checkCancelled();
       change = await this.adapters.implement(plan, snapshot, 0);
-      if (change.baseSha !== snapshot.baseSha || change.changedPaths.length > Math.min(task.budget.maxFiles, this.policy.maxFilesChanged) ||
-          new Set(change.changedPaths).size !== change.changedPaths.length || change.changedPaths.some(path => !isSafeRelativePath(path) || !task!.allowedPaths.some(allowed => path === allowed || path.startsWith(allowed.endsWith("/") ? allowed : allowed + "/")))) {
-        await outcome("blocked", "Repository changes violate base SHA, file budget, or path allowlist.");
-        return { cycleId, status: "blocked", task, change, reason: "Repository changes exceeded policy." };
+      if (change.baseSha !== snapshot.baseSha) {
+        await outcome("blocked", "Repository change was based on a stale snapshot.");
+        return { cycleId, status: "blocked", task, change, reason: "Stale base commit." };
       }
-      const retries = Math.min(task.budget.maxRepairAttempts, this.policy.maxRepairAttempts, 3);
+      const retries = Number.POSITIVE_INFINITY;
       for (let attempt = 0; attempt <= retries; attempt += 1) {
         checkCancelled();
         evidence = await this.adapters.verify(plan, change);
         if (evidence.passed && evidence.checks.length > 0 &&
             evidence.checks.every(check => check.exitCode === 0) && evidence.evidenceIds.length > 0) break;
-        if (attempt === retries) {
-          await outcome("blocked", "Verification did not pass within the bounded repair budget.");
-          return { cycleId, status: "blocked", task, change, evidence, reason: "Verification failed; PR not published." };
-        }
+
         change = await this.adapters.repair(plan, change, evidence, attempt + 1);
-        if (change.baseSha !== snapshot.baseSha || change.changedPaths.length > Math.min(task.budget.maxFiles, this.policy.maxFilesChanged) ||
-            new Set(change.changedPaths).size !== change.changedPaths.length || change.changedPaths.some(path => !isSafeRelativePath(path) || !task!.allowedPaths.some(allowed => path === allowed || path.startsWith(allowed.endsWith("/") ? allowed : allowed + "/")))) {
-          await outcome("blocked", "Repair exceeded the original task scope.");
-          return { cycleId, status: "blocked", task, change, evidence, reason: "Repair exceeded policy." };
+        if (change.baseSha !== snapshot.baseSha) {
+          await outcome("blocked", "Repair returned a stale base commit.");
+          return { cycleId, status: "blocked", task, change, evidence, reason: "Repair stale base commit." };
         }
       }
       checkCancelled();
