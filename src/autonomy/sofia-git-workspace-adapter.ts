@@ -103,7 +103,6 @@ export function createSofiaGitWorkspaceAdapters(options: SofiaGitWorkspaceAdapte
         throw new Error("Sofia Brain modified a file outside the task allowlist.");
       }
       await workspace.commit("Sofia: " + plan.title + (attempt ? " (repair " + attempt + ")" : ""));
-      await workspace.push();
       return {
         branch: workspace.branch,
         baseSha: workspace.baseSha,
@@ -153,11 +152,17 @@ export function createSofiaGitWorkspaceAdapters(options: SofiaGitWorkspaceAdapte
         ].join("\n")).digest("hex"));
         if (result.code !== 0) break;
       }
-      return {
-        passed: checks.length === verificationCommands.length && checks.every(check => check.exitCode === 0),
-        checks,
-        evidenceIds,
-      };
+      let passed = checks.length === verificationCommands.length && checks.every(check => check.exitCode === 0);
+      if (passed) {
+        try {
+          await workspace.push();
+        } catch (error) {
+          passed = false;
+          checks.push({ name: "publish-branch", exitCode: 1, summary: error instanceof Error ? error.message.slice(0, 1800) : String(error).slice(0, 1800) });
+          evidenceIds.push(createHash("sha256").update("push-failure:" + change.branch + ":" + String(error)).digest("hex"));
+        }
+      }
+      return { passed, checks, evidenceIds };
     },
     async repair(plan: DevelopmentPlan, change: RepositoryChange, evidence: VerificationEvidence, attempt: number): Promise<RepositoryChange> {
       const workspace = getSession(change.branch);
