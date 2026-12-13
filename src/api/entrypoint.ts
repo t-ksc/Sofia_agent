@@ -48,6 +48,10 @@ if (autonomyEnabled) {
     throw new Error("SOFIA_AUTONOMY_COMMAND_TIMEOUT_MS must be between 1000 and 600000.");
   }
 }
+// Telegram is an optional, explicitly enabled bridge into the existing Sofia API/Core.
+const telegramRuntime = createTelegramMessagingRuntime(process.env, workspace);
+const autonomyReportUserId = process.env.TELEGRAM_AUTONOMY_REPORT_USER_ID?.trim();
+
 const autonomyHost = autonomyEnabled ? createSofiaGitHubAutonomyHost({
   github: {
     repository: autonomyRepository,
@@ -84,9 +88,6 @@ const autonomyHost = autonomyEnabled ? createSofiaGitHubAutonomyHost({
     if (!delivered) console.error("Sofia autonomy Telegram report was not delivered to the configured owner.");
   } } : {}),
 }) : undefined;
-// Telegram is an optional, explicitly enabled bridge into the existing Sofia API/Core.
-const telegramRuntime = createTelegramMessagingRuntime(process.env, workspace);
-const autonomyReportUserId = process.env.TELEGRAM_AUTONOMY_REPORT_USER_ID?.trim();
 
 const discordPublicKey = process.env.DISCORD_PUBLIC_KEY?.trim();
 const discordBotToken = process.env.DISCORD_BOT_TOKEN?.trim();
