@@ -1,4 +1,6 @@
 import { mkdirSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import path from "node:path";
 import { createSofiaApi } from "./server.js";
 import { FileRunRecordStore } from "./run-record-store.js";
@@ -12,6 +14,7 @@ import { parseDiscordIdAllowlist } from "../integrations/messaging/discord-allow
 import { createTelegramMessagingRuntime } from "../integrations/messaging/telegram-runtime.js";
 import { createSofiaGitHubAutonomyHost } from "../autonomy/sofia-github-autonomy-host.js";
 
+const execFileAsync = promisify(execFile);
 const processStartedAt = Date.now();
 const workspace = path.resolve(process.env.SOFIA_WORKSPACE ?? process.cwd());
 const apiKey = process.env.SOFIA_API_KEY?.trim();
@@ -263,12 +266,17 @@ server.on("close", () => {
 server.listen(port, "0.0.0.0", () => {
   console.log("Sofia Agent API listening on port " + port);
   if (autonomyHost) {
-    void autonomyHost.start().then(() => {
+    void (async () => {
+      // Preflight the Docker daemon and immutable image before spending model
+      // budget or creating a task branch. The verifier uses --pull=never.
+      await execFileAsync("docker", ["info", "--format", "{{.ServerVersion}}"], { timeout: 5_000, maxBuffer: 64 * 1024 });
+      await execFileAsync("docker", ["image", "inspect", sandboxImage], { timeout: 5_000, maxBuffer: 64 * 1024 });
+      console.log("Sofia autonomous GitHub development enabled (verified Draft PR only).");
+      await autonomyHost.start();
       console.log("Sofia autonomous GitHub development stopped.");
-    }).catch((error) => {
-      console.error("Sofia autonomous development failed:", error instanceof Error ? error.name : "UnknownError");
+    })().catch((error) => {
+      console.error("Sofia autonomous development unavailable; no cycle was started:", error instanceof Error ? error.name : "UnknownError");
     });
-    console.log("Sofia autonomous GitHub development enabled (verified Draft PR only).");
   }
   void telegramRuntime?.start().catch((error) => {
     console.error("Telegram integration failed to start:", error instanceof Error ? error.name : "UnknownError");
