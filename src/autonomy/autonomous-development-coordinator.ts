@@ -19,7 +19,7 @@ export interface ImprovementTask {
   risk: "low" | "medium" | "high";
   allowedPaths: string[];
   acceptanceCriteria: string[];
-  budget: { maxFiles: number; maxRepairAttempts: number; timeoutMs: number };
+  budget: { maxFiles: number; maxRepairAttempts: number };
 }
 export interface DevelopmentPlan extends ImprovementTask {
   steps: string[];
@@ -64,26 +64,16 @@ export interface AutonomousDevelopmentPolicy {
   allowProductionDeploy: false;
 }
 
-const MAX_TASK_TIMEOUT_MS = 10 * 60 * 1000;
-
 function isSafeRelativePath(path: string): boolean {
   if (!path || path.startsWith("/") || path.includes("\\") || path.includes(":")) return false;
   const segments = path.split("/");
   return segments.every(segment => segment.length > 0 && segment !== "." && segment !== "..");
 }
 
-function withinTimeout<T>(operation: Promise<T>, timeoutMs: number, label: string): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(label + " exceeded task timeout.")), timeoutMs);
-    operation.then(resolve, reject).finally(() => clearTimeout(timer));
-  });
-}
-
 function validTaskBudget(task: ImprovementTask): boolean {
-  const { maxFiles, maxRepairAttempts, timeoutMs } = task.budget;
+  const { maxFiles, maxRepairAttempts } = task.budget;
   return Number.isInteger(maxFiles) && maxFiles > 0 &&
-    Number.isInteger(maxRepairAttempts) && maxRepairAttempts >= 0 &&
-    Number.isInteger(timeoutMs) && timeoutMs > 0 && timeoutMs <= MAX_TASK_TIMEOUT_MS;
+    Number.isInteger(maxRepairAttempts) && maxRepairAttempts >= 0;
 }
 
 export interface AutonomousCycleResult {
@@ -152,13 +142,13 @@ export class AutonomousDevelopmentCoordinator {
         await outcome("blocked", "Task path allowlist is empty or unsafe.");
         return { cycleId, status: "blocked", task, reason: "Unsafe path allowlist." };
       }
-      const plan = await withinTimeout(this.adapters.plan(task, snapshot), task.budget.timeoutMs, "Planning");
+      const plan = await this.adapters.plan(task, snapshot);
       if (plan.id !== task.id || plan.allowedPaths.some(path => !task!.allowedPaths.includes(path))) {
         await outcome("blocked", "Planner attempted to expand task identity or path scope.");
         return { cycleId, status: "blocked", task, reason: "Plan exceeded task scope." };
       }
       checkCancelled();
-      change = await withinTimeout(this.adapters.implement(plan, snapshot, 0), task.budget.timeoutMs, "Implementation");
+      change = await this.adapters.implement(plan, snapshot, 0);
       if (change.baseSha !== snapshot.baseSha || change.changedPaths.length > Math.min(task.budget.maxFiles, this.policy.maxFilesChanged) ||
           new Set(change.changedPaths).size !== change.changedPaths.length || change.changedPaths.some(path => !isSafeRelativePath(path) || !task!.allowedPaths.some(allowed => path === allowed || path.startsWith(allowed.endsWith("/") ? allowed : allowed + "/")))) {
         await outcome("blocked", "Repository changes violate base SHA, file budget, or path allowlist.");
@@ -167,14 +157,14 @@ export class AutonomousDevelopmentCoordinator {
       const retries = Math.min(task.budget.maxRepairAttempts, this.policy.maxRepairAttempts, 3);
       for (let attempt = 0; attempt <= retries; attempt += 1) {
         checkCancelled();
-        evidence = await withinTimeout(this.adapters.verify(plan, change), task.budget.timeoutMs, "Verification");
+        evidence = await this.adapters.verify(plan, change);
         if (evidence.passed && evidence.checks.length > 0 &&
             evidence.checks.every(check => check.exitCode === 0) && evidence.evidenceIds.length > 0) break;
         if (attempt === retries) {
           await outcome("blocked", "Verification did not pass within the bounded repair budget.");
           return { cycleId, status: "blocked", task, change, evidence, reason: "Verification failed; PR not published." };
         }
-        change = await withinTimeout(this.adapters.repair(plan, change, evidence, attempt + 1), task.budget.timeoutMs, "Repair");
+        change = await this.adapters.repair(plan, change, evidence, attempt + 1);
         if (change.baseSha !== snapshot.baseSha || change.changedPaths.length > Math.min(task.budget.maxFiles, this.policy.maxFilesChanged) ||
             new Set(change.changedPaths).size !== change.changedPaths.length || change.changedPaths.some(path => !isSafeRelativePath(path) || !task!.allowedPaths.some(allowed => path === allowed || path.startsWith(allowed.endsWith("/") ? allowed : allowed + "/")))) {
           await outcome("blocked", "Repair exceeded the original task scope.");
