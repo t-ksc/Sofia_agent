@@ -9,7 +9,7 @@ import type { WorkspaceRuntime } from "../platform/runtime.js";
 import type { RepositorySnapshot } from "./autonomous-development-coordinator.js";
 
 const execFileAsync = promisify(execFile);
-const SECRET_PATH = /^(?:\.env(?:\..*)?|id_(?:rsa|ed25519)|credentials(?:\.json)?|secrets?(?:\.json|\.ya?ml)?|.*\.(?:pem|key|p12|pfx))$/i;
+const SECRET_PATH = /^(?:\.env(?:\..*)?|\.npmrc|\.pypirc|\.netrc|\.git-credentials|id_(?:rsa|ed25519)|credentials(?:\.json)?|secrets?(?:\.json|\.ya?ml)?|.*\.(?:pem|key|p12|pfx))$/i;
 const SAFE_COMMANDS = new Set(["npm", "pnpm", "yarn", "tsc"]);
 const SAFE_GIT = new Set(["init", "remote", "fetch", "checkout", "status", "diff", "add", "commit", "push", "rev-parse", "ls-files", "config"]);
 
