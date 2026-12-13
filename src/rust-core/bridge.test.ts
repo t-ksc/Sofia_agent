@@ -99,3 +99,27 @@ test("preserves structured authorization denials returned with exit code one", a
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+
+test("invokes the bounded Rust memory-search command", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "sofia-rust-memory-bridge-"));
+  const executable = join(directory, "fake-sofia-core");
+  try {
+    await writeFile(
+      executable,
+      "#!/usr/bin/env node\\nlet input = ''; for await (const chunk of process.stdin) input += chunk; const request = JSON.parse(input); console.log(JSON.stringify({ hits: [{ id: request.records[0].id, score: 1 }] }));\\n",
+      "utf8",
+    );
+    await chmod(executable, 0o755);
+    const bridge = new RustCoreBridge({ binaryPath: executable });
+    const response = await bridge.memorySearch<{ hits: Array<{ id: string; score: number }> }>({
+      query: "project memory",
+      records: [{ id: "entry-1", text: "Sofia project memory", tags: ["project"] }],
+      limit: 5,
+    });
+    assert.equal(response.command, "memory-search");
+    assert.deepEqual(response.result.hits, [{ id: "entry-1", score: 1 }]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
