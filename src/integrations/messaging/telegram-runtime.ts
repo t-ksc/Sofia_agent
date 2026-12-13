@@ -214,7 +214,7 @@ export function createTelegramMessagingRuntime(
       stop: () => gateway.stop(),
       sendPrivateReport: async ({ userId, text }) => {
         const normalizedUserId = userId.trim();
-        if (!/^\\d{1,20}$/.test(normalizedUserId) ||
+        if (!/^\d{1,20}$/.test(normalizedUserId) ||
             !allowedUsers.has(normalizedUserId) || !allowedChats.has(normalizedUserId) ||
             typeof text !== "string" || !text.trim() || text.length > 20_000) return false;
         return gateway.send("telegram", {
