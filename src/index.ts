@@ -149,3 +149,5 @@ export type { GitHubAutonomousDevelopmentHostOptions } from "./autonomy/github-e
 
 export { createSofiaAutonomyPlanner } from "./autonomy/brain-planner.js";
 export type { SofiaAutonomyPlannerOptions } from "./autonomy/brain-planner.js";
+
+export type { BrainReasoner, PreparedInference } from "./brain/types.js";
