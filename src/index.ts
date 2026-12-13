@@ -137,3 +137,6 @@ export { ContinuousAutonomousCycleRunner } from "./autonomy/continuous-autonomou
 export type { AutonomousCycleExecutor, ContinuousCycleRunnerOptions } from "./autonomy/continuous-autonomous-cycle-runner.js";
 export { discoverRepositoryImprovementCandidates, chooseRepositoryImprovementTask } from "./autonomy/repository-task-discovery.js";
 export type { RepositoryImprovementCandidate } from "./autonomy/repository-task-discovery.js";
+
+export { AutonomousDevelopmentRuntime } from "./autonomy/autonomous-development-runtime.js";
+export type { AutonomousDevelopmentRuntimeOptions } from "./autonomy/autonomous-development-runtime.js";
