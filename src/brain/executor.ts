@@ -1233,7 +1233,11 @@ export class SofiaBrain {
       // Keep a compact, reusable workflow trace only when trusted verification
       // produced evidence. Never persist tool inputs or outputs, which may contain
       // user data or secrets; this memory is advisory context, not an executable skill.
-      const workflowEvidence = verification.flatMap((item) => item.evidenceIds).filter(Boolean).slice(0, 12);
+      const workflowEvidence = verification
+        .flatMap((item) => item.evidenceIds)
+        .filter(Boolean)
+        .slice(0, 12)
+        .map((id) => String(redactSecrets(id)).slice(0, 200));
       if (
         this.dependencies.projectMemory &&
         this.projectContext &&
@@ -1242,14 +1246,14 @@ export class SofiaBrain {
         workflowEvidence.length > 0
       ) {
         const workflowSteps = currentPlan.steps.slice(0, 12).map((step) => ({
-          tool: step.call.tool.slice(0, 160),
-          objective: step.objective.slice(0, 160),
+          tool: String(redactSecrets(step.call.tool)).slice(0, 160),
+          objective: String(redactSecrets(step.objective)).slice(0, 160),
         }));
-        const objective = understanding.objective.slice(0, 300);
+        const objective = String(redactSecrets(understanding.objective)).slice(0, 300);
         const content = [
           "Verified workflow pattern (advisory reference only)",
           "Objective: " + objective,
-          "Task type: " + (understanding.requiredCapabilities[0] ?? "general"),
+          "Task type: " + String(redactSecrets(understanding.requiredCapabilities[0] ?? "general")).slice(0, 120),
           "Successful steps:",
           ...workflowSteps.map((step, index) => (index + 1) + ". " + step.tool + ": " + step.objective),
           "Verification evidence: " + workflowEvidence.join(", "),
