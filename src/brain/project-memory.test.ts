@@ -148,3 +148,22 @@ test("persistent skill ledger sanitizes candidate data before caching and tolera
   assert.equal(cached.trigger.includes(secret), false);
   assert.equal(cached.evidenceIds.some((id) => id.includes(secret)), false);
 });
+
+test("persistent skill ledger validates disk-loaded candidates before caching", () => {
+  const now = new Date().toISOString();
+  const persisted = [
+    { name: "bad-enum", trigger: "trigger", category: "not-a-category", strategy: "fix-implementation", procedure: ["step"], verification: ["test"], evidenceIds: ["evidence"] },
+    { name: "bad-array", trigger: "trigger", category: "type_error", strategy: "fix-implementation", procedure: [42], verification: ["test"], evidenceIds: ["evidence"] },
+    { name: "valid", trigger: "trigger", category: "type_error", strategy: "fix-implementation", procedure: ["inspect"], verification: ["test"], evidenceIds: ["evidence"] },
+  ];
+  const store = {
+    async save() {}, async list() { return []; }, async find() { return []; },
+    readSync() { return persisted.map((candidate, index) => ({
+      id: String(index), project: "skill", kind: "repair" as const,
+      content: JSON.stringify(candidate), confidence: 0.8,
+      createdAt: now, updatedAt: now, uses: 0,
+    })); },
+  };
+  const ledger = new PersistentSkillLedger(store);
+  assert.deepEqual(ledger.list().map(candidate => candidate.name), ["valid"]);
+});
