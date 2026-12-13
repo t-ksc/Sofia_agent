@@ -128,3 +128,12 @@ export { RedisChatMessageDeduplicator, REDIS_CHAT_DEDUPE_CLAIM_SCRIPT, REDIS_CHA
 export type { RedisChatMessageDeduplicatorOptions } from "./integrations/redis-chat-deduplicator.js";
 export { FileUserMemoryStore, createUserMemoryEntry, explicitUserMemoryFromMessage } from "./brain/user-memory.js";
 export type { UserMemoryEntry, UserMemoryKind, UserMemoryStore } from "./brain/user-memory.js";
+
+
+// Autonomous repository development API.
+export { AutonomousDevelopmentCoordinator } from "./autonomy/autonomous-development-coordinator.js";
+export type { AutonomousDevelopmentAdapters, AutonomousDevelopmentPolicy, AutonomousCycleResult, AutonomousCycleStatus, RepositorySnapshot, ImprovementTask, DevelopmentPlan, RepositoryChange, VerificationEvidence, DraftPullRequest } from "./autonomy/autonomous-development-coordinator.js";
+export { ContinuousAutonomousCycleRunner } from "./autonomy/continuous-autonomous-cycle-runner.js";
+export type { AutonomousCycleExecutor, ContinuousCycleRunnerOptions } from "./autonomy/continuous-autonomous-cycle-runner.js";
+export { discoverRepositoryImprovementCandidates, chooseRepositoryImprovementTask } from "./autonomy/repository-task-discovery.js";
+export type { RepositoryImprovementCandidate } from "./autonomy/repository-task-discovery.js";
