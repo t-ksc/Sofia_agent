@@ -137,10 +137,44 @@ export class PersistentSkillLedger implements SkillLedger {
       : [];
   }
   record(candidate: LearnedSkillCandidate): void {
-    if (!this.cache.some(x=>x.name===candidate.name&&x.category===candidate.category&&x.trigger===candidate.trigger)) this.cache.push(candidate);
-    const now=new Date().toISOString();
-    const id=createHash("sha256").update(JSON.stringify({category:candidate.category,strategy:candidate.strategy,trigger:candidate.trigger,procedure:candidate.procedure})).digest("hex");
-    void this.store.save({id,project:"skill",kind:"repair",content:JSON.stringify(candidate),source:candidate.evidenceIds.join(","),confidence:0.8,createdAt:now,updatedAt:now,uses:0});
+    // Treat candidates entering the persistent ledger as untrusted runtime data.
+    // Normalize every free-form field before caching or writing it to disk.
+    const safeCandidate: LearnedSkillCandidate = {
+      name: String(redactSecrets(candidate.name)).slice(0, 120),
+      trigger: String(redactSecrets(candidate.trigger)).slice(0, 240),
+      category: candidate.category,
+      strategy: candidate.strategy,
+      procedure: Array.isArray(candidate.procedure)
+        ? candidate.procedure.slice(0, 20).map((step) => String(redactSecrets(step)).slice(0, 240))
+        : [],
+      verification: Array.isArray(candidate.verification)
+        ? candidate.verification.slice(0, 40).map((item) => String(redactSecrets(item)).slice(0, 200))
+        : [],
+      evidenceIds: Array.isArray(candidate.evidenceIds)
+        ? candidate.evidenceIds.slice(0, 40).map((id) => String(redactSecrets(id)).slice(0, 200))
+        : [],
+    };
+    if (!safeCandidate.name || !safeCandidate.trigger ||
+        safeCandidate.procedure.length === 0 || safeCandidate.verification.length === 0 ||
+        safeCandidate.evidenceIds.length === 0) return;
+    if (!this.cache.some((x) => x.name === safeCandidate.name &&
+        x.category === safeCandidate.category && x.trigger === safeCandidate.trigger)) {
+      this.cache.push(safeCandidate);
+    }
+    const now = new Date().toISOString();
+    const id = createHash("sha256").update(JSON.stringify({
+      category: safeCandidate.category,
+      strategy: safeCandidate.strategy,
+      trigger: safeCandidate.trigger,
+      procedure: safeCandidate.procedure,
+    })).digest("hex");
+    // Persistence is best-effort, but must not leak rejected writes as unhandled
+    // promise rejections into the agent runtime.
+    void this.store.save({
+      id, project: "skill", kind: "repair", content: JSON.stringify(safeCandidate),
+      source: safeCandidate.evidenceIds.join(","), confidence: 0.8,
+      createdAt: now, updatedAt: now, uses: 0,
+    }).catch(() => {});
   }
   list(): readonly LearnedSkillCandidate[] { return [...this.cache]; }
 }
