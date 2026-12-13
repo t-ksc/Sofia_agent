@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { access } from "node:fs/promises";
 import { createIsolatedGitWorkspace, isSafeGitWorkspacePath } from "./isolated-git-workspace.js";
 
 const snapshot = {
@@ -62,4 +63,20 @@ test("workspace path policy excludes traversal, secrets, dependencies and Git me
   for (const path of ["../secret", "/etc/passwd", ".git/config", "node_modules/pkg/index.js", ".env", "src/id_rsa", "src/key.pem", "src\\windows.ts"]) {
     assert.equal(isSafeGitWorkspacePath(path), false, path);
   }
+});
+
+
+test("withIsolatedGitWorkspace removes the checkout when the task fails", async () => {
+  let root = "";
+  await assert.rejects(() => import("./isolated-git-workspace.js").then(({ withIsolatedGitWorkspace }) =>
+    withIsolatedGitWorkspace(snapshot, "issue-19", {
+      repository: "acme/sofia",
+      token: "test",
+      execute: async () => ({ stdout: "", stderr: "", code: 0 }),
+    }, async workspace => {
+      root = workspace.root;
+      throw new Error("simulated implementation failure");
+    }),
+  ), /simulated implementation failure/);
+  await assert.rejects(() => access(root));
 });
