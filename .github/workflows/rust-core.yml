@@ -6,7 +6,9 @@ on:
       - "rust/sofia-core/**"
       - "src/rust-core/**"
       - "src/review/**"
-      - "src/brain/executor.ts"\n      - "src/brain/project-memory.ts"\n      - "src/brain/project-memory.test.ts"
+      - "src/brain/executor.ts"
+      - "src/brain/project-memory.ts"
+      - "src/brain/project-memory.test.ts"
       - "docs/RUST_CORE_BRIDGE.md"
       - ".github/workflows/rust-core.yml"
   push:
@@ -17,6 +19,8 @@ on:
       - "src/rust-core/**"
       - "src/review/**"
       - "src/brain/executor.ts"
+      - "src/brain/project-memory.ts"
+      - "src/brain/project-memory.test.ts"
       - "docs/RUST_CORE_BRIDGE.md"
       - ".github/workflows/rust-core.yml"
   workflow_dispatch:
