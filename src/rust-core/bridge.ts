@@ -33,6 +33,7 @@ export class RustCoreBridgeError extends Error {
       | "TIMEOUT"
       | "ABORTED"
       | "OUTPUT_LIMIT"
+      | "INPUT_LIMIT"
       | "INVALID_JSON"
       | "PROCESS_FAILED",
     options?: ErrorOptions,
@@ -67,7 +68,7 @@ function validateOptions(options: RustCoreBridgeOptions): Required<Pick<RustCore
   if (!Number.isSafeInteger(maxOutputBytes) || maxOutputBytes < 1 || maxOutputBytes > MAX_OUTPUT_BYTES) {
     throw new RustCoreBridgeError("maxOutputBytes must be between 1 and 4194304", "INVALID_OPTIONS");
   }
-  return { timeoutMs, maxOutputBytes };
+  return { timeoutMs, maxInputBytes, maxOutputBytes };
 }
 
 function terminate(child: ChildProcessWithoutNullStreams): void {
@@ -123,7 +124,7 @@ export class RustCoreBridge {
       return Promise.reject(new RustCoreBridgeError("Request must serialize to a JSON value", "INVALID_OPTIONS"));
     }
     if (Buffer.byteLength(serialized, "utf8") > this.maxInputBytes) {
-      return Promise.reject(new RustCoreBridgeError("Request exceeds configured input byte limit", "OUTPUT_LIMIT"));
+      return Promise.reject(new RustCoreBridgeError("Request exceeds configured input byte limit", "INPUT_LIMIT"));
     }
 
     return new Promise<RustCoreResponse<T>>((resolve, reject) => {
