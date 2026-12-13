@@ -54,7 +54,8 @@ the default path to enable it. The Brain continues to use the existing TypeScrip
 reviewer as the authority. Rust diagnostics are attached as non-blocking review
 findings; an unavailable binary or malformed report does not bypass verification
 or prevent the standard review from running. The Rust bridge is not wired into
-the production ToolGateway or the persistent memory provider.
+the production ToolGateway. Project Memory ranking is a separate opt-in path
+documented below.
 
 ## Optional Project Memory ranking
 
