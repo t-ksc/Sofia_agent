@@ -55,7 +55,7 @@ test("runtime rejects duplicate start", async () => {
   };
   const runtime = new AutonomousDevelopmentRuntime({
     adapters,
-    policy: { enabled: false, requireDraftPullRequest: true, allowMerge: false, allowProductionDeploy: false },
+    policy: { enabled: true, requireDraftPullRequest: true, allowMerge: false, allowProductionDeploy: false },\n    runner: { pauseMs: 50 },
   });
   const first = runtime.start();
   assert.throws(() => runtime.start(), /already started/);
