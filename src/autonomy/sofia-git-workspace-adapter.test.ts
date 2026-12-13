@@ -30,7 +30,7 @@ test("Sofia Brain executes inside a task checkout and leaves verification eviden
     token: "test-token",
     createDependencies: () => ({
       brainFactory: () => ({
-        async run(input) {
+        async run(input: import("../brain/types.js").BrainRunInput) {
           brainTask = input.task;
           return {
             completed: true,
