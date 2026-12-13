@@ -36,7 +36,7 @@ test("self-development cycle rolls back failed post-apply verification", async (
     verify: async () => ({ passed: false, evidence: [evidence("verify-fail")], detail: "regression" }),
     rollback: async () => { rollbackCalled = true; return [evidence("rollback-1")]; },
   }), new AbortController().signal);
-  assert.equal(result.stage, "rolling-back");
+  assert.equal(result.stage, "rolled-back");
   assert.equal(rollbackCalled, true);
   assert.equal(result.rollbackEvidence?.[0]?.id, "rollback-1");
 });
