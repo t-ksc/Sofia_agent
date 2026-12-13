@@ -1,3 +1,5 @@
+pub mod memory;
+
 //! Sofia Rust Core: deterministic validation for agent execution contracts.
 //!
 //! This crate is deliberately additive. It does not execute tools, access memory,
