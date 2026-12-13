@@ -71,3 +71,81 @@ test("Rust Core review integration preserves the standard reviewer when disabled
     else process.env.SOFIA_RUST_CORE_ENABLED = previous;
   }
 });
+
+
+test("Rust Core diagnostics are advisory and validated before being added", async () => {
+  const previous = process.env.SOFIA_RUST_CORE_ENABLED;
+  process.env.SOFIA_RUST_CORE_ENABLED = "true";
+  try {
+    const input = {
+      task: "Review the implementation",
+      changedFiles: ["src/feature.ts"],
+      verification,
+      diff: "const value = maybe.unwrap();",
+    };
+    const analyzer = {
+      async analyze<T>() {
+        return {
+          result: {
+            analyzed_lines: 1,
+            diagnostic_count: 1,
+            truncated: false,
+            diagnostics: [{
+              line: 1,
+              rule: "ERR001",
+              severity: "high",
+              message: "unwrap may panic",
+            }],
+          } as T,
+        };
+      },
+    };
+    const result = await reviewCodeChangeWithRust(input, undefined, analyzer);
+    assert.equal(result.approved, true);
+    assert.equal(result.findings.some((finding) =>
+      finding.evidence === "rust-core:ERR001:1" && finding.severity === "warning"
+    ), true);
+  } finally {
+    if (previous === undefined) delete process.env.SOFIA_RUST_CORE_ENABLED;
+    else process.env.SOFIA_RUST_CORE_ENABLED = previous;
+  }
+});
+
+test("Rust Core rejects out-of-range diagnostics without blocking standard review", async () => {
+  const previous = process.env.SOFIA_RUST_CORE_ENABLED;
+  process.env.SOFIA_RUST_CORE_ENABLED = "true";
+  try {
+    const input = {
+      task: "Review the implementation",
+      changedFiles: ["src/feature.ts"],
+      verification,
+      diff: "const value = 1;",
+    };
+    const analyzer = {
+      async analyze<T>() {
+        return {
+          result: {
+            analyzed_lines: 1,
+            diagnostic_count: 1,
+            truncated: false,
+            diagnostics: [{
+              line: 999,
+              rule: "ERR001",
+              severity: "high",
+              message: "invalid line",
+            }],
+          } as T,
+        };
+      },
+    };
+    const result = await reviewCodeChangeWithRust(input, undefined, analyzer);
+    assert.equal(result.approved, true);
+    assert.equal(result.findings.some((finding) =>
+      finding.message.includes("invalid or out-of-bounds")
+    ), true);
+    assert.equal(result.findings.some((finding) => finding.evidence === "rust-core:ERR001:999"), false);
+  } finally {
+    if (previous === undefined) delete process.env.SOFIA_RUST_CORE_ENABLED;
+    else process.env.SOFIA_RUST_CORE_ENABLED = previous;
+  }
+});
