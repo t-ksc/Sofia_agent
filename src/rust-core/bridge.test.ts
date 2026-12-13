@@ -64,7 +64,7 @@ test("spawns the configured executable and parses its JSON response", async () =
   try {
     await writeFile(
       executable,
-      "#!/usr/bin/env node\\nlet input = ''; for await (const chunk of process.stdin) input += chunk; console.log(JSON.stringify({ command: process.argv[2], input: JSON.parse(input) }));\\n",
+      "#!/usr/bin/env node\nlet input = ''; for await (const chunk of process.stdin) input += chunk; console.log(JSON.stringify({ command: process.argv[2], input: JSON.parse(input) }));\n",
       "utf8",
     );
     await chmod(executable, 0o755);
@@ -87,7 +87,7 @@ test("preserves structured authorization denials returned with exit code one", a
   try {
     await writeFile(
       executable,
-      "#!/usr/bin/env node\\nconsole.log(JSON.stringify({ decision: 'deny_capability' })); process.exitCode = 1;\\n",
+      "#!/usr/bin/env node\nconsole.log(JSON.stringify({ decision: 'deny_capability' })); process.exitCode = 1;\n",
       "utf8",
     );
     await chmod(executable, 0o755);
