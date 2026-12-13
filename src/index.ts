@@ -143,3 +143,6 @@ export type { AutonomousDevelopmentRuntimeOptions } from "./autonomy/autonomous-
 
 export { createGitHubAutonomousDevelopmentAdapters } from "./autonomy/github-adapters.js";
 export type { GitHubAutonomyAdapterOptions } from "./autonomy/github-adapters.js";
+
+export { createGitHubAutonomousDevelopmentHost } from "./autonomy/github-execution-host.js";
+export type { GitHubAutonomousDevelopmentHostOptions } from "./autonomy/github-execution-host.js";
