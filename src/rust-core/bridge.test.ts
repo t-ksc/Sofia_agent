@@ -36,7 +36,7 @@ test("rejects oversized JSON before starting Rust Core", async () => {
   });
   await assert.rejects(
     bridge.analyze("this source is larger than sixteen bytes"),
-    (error: unknown) => error instanceof RustCoreBridgeError && error.code === "OUTPUT_LIMIT",
+    (error: unknown) => error instanceof RustCoreBridgeError && error.code === "INPUT_LIMIT",
   );
 });
 
