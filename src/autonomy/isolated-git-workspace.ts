@@ -157,8 +157,16 @@ export async function createIsolatedGitWorkspace(
     async git(args) { ensureOpen(); return git(args); },
     async changedPaths() {
       ensureOpen();
-      const result = assertSuccess(await git(["diff", "--name-only", snapshot.baseSha + "...HEAD"]), "git diff names");
-      const paths = result.stdout.split(/\r?\n/).filter(Boolean);
+      const results = await Promise.all([
+        git(["diff", "--name-only", snapshot.baseSha + "...HEAD"]),
+        git(["diff", "--name-only"]),
+        git(["diff", "--cached", "--name-only"]),
+        git(["ls-files", "--others", "--exclude-standard"]),
+      ]);
+      const labels = ["committed diff", "working diff", "staged diff", "untracked files"];
+      const paths = results.flatMap((result, index) =>
+        assertSuccess(result, "git " + labels[index]).stdout.split(/\r?\n/).filter(Boolean),
+      );
       if (paths.some(value => !safePath(value))) throw new Error("Workspace diff contains a sensitive or unsafe path.");
       return [...new Set(paths)].sort();
     },
