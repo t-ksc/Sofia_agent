@@ -68,9 +68,25 @@ const autonomyHost = autonomyEnabled ? createSofiaGitHubAutonomyHost({
     },
   },
   runner: { pauseMs: 60_000 },
+  ...(autonomyReportUserId && telegramRuntime ? { recordOutcome: async (input) => {
+    const lines = [
+      "Sofia repository development: " + input.status.toUpperCase(),
+      "Task: " + input.taskId,
+      "Cycle: " + input.cycleId,
+      "Base: " + input.baseSha,
+      ...(input.branch ? ["Branch: " + input.branch] : []),
+      ...(input.pullRequest ? ["Draft PR: " + input.pullRequest.url] : []),
+      ...(input.evidence ? ["Checks: " + input.evidence.checks.filter(check => check.exitCode === 0).length + "/" + input.evidence.checks.length + " passed"] : []),
+      ...(input.reason ? ["Reason: " + input.reason.slice(0, 500)] : []),
+      "Merge and production deploy remain disabled.",
+    ];
+    const delivered = await telegramRuntime.sendPrivateReport({ userId: autonomyReportUserId, text: lines.join("\\n") });
+    if (!delivered) console.error("Sofia autonomy Telegram report was not delivered to the configured owner.");
+  } } : {}),
 }) : undefined;
 // Telegram is an optional, explicitly enabled bridge into the existing Sofia API/Core.
 const telegramRuntime = createTelegramMessagingRuntime(process.env, workspace);
+const autonomyReportUserId = process.env.TELEGRAM_AUTONOMY_REPORT_USER_ID?.trim();
 
 const discordPublicKey = process.env.DISCORD_PUBLIC_KEY?.trim();
 const discordBotToken = process.env.DISCORD_BOT_TOKEN?.trim();
