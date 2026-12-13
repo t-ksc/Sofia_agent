@@ -235,9 +235,9 @@ export function createTelegramMessagingRuntime(
           const taskSummary = String(redactSecrets(message.text)).replace(/[\r\n\t]+/g, " ").slice(0, 600).trim();
           void gateway?.send("telegram", {
             conversationId: ownerChatId,
-            text: "🛠️ Sofia เริ่มดำเนินงานแล้ว\\nRun ID: " + runId +
-              "\\nสถานะ: " + runStatus +
-              (taskSummary ? "\\nงาน: " + taskSummary : ""),
+            text: "🛠️ Sofia เริ่มดำเนินงานแล้ว\nRun ID: " + runId +
+              "\nสถานะ: " + runStatus +
+              (taskSummary ? "\nงาน: " + taskSummary : ""),
           }).catch(() => onWarning("Telegram owner development-start report delivery failed."));
         }
         // Poll in the background so one long task does not block incoming Telegram updates.
