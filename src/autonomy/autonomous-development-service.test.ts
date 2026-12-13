@@ -31,17 +31,19 @@ test("disabled service does not start a cycle", async () => {
 });
 
 test("enabled service executes one cycle and stops without rescheduling", async () => {
+  let service;
   const cycleDone = new Promise(resolve => {
-    const service = new AutonomousDevelopmentService(coordinator(false), {
-      enabled: true, intervalMs: 60_000, onCycle: async result => {
-        resolve(result);
-        await service.stop("test complete");
-      },
+    service = new AutonomousDevelopmentService(coordinator(false), {
+      enabled: true, intervalMs: 60_000, onCycle: result => resolve(result),
     });
     service.start();
   });
   const result = await cycleDone;
+  // Stop from the test's caller, not inside onCycle: stop awaits the active cycle.
+  await service.stop("test complete");
   assert.equal(result.status, "blocked"); // Coordinator policy disabled; no external adapters invoked.
+  assert.equal(service.status().stopped, true);
+  assert.equal(service.status().running, false);
 });
 
 test("service rejects intervals outside safe bounds", () => {
