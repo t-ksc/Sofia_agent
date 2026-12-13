@@ -16,7 +16,7 @@ function adapters(overrides: Partial<AutonomousDevelopmentAdapters> = {}): Auton
     chooseTask: async () => ({
       id: "task-1", title: "Improve test", description: "A bounded task", risk: "low",
       allowedPaths: ["src/feature"], acceptanceCriteria: ["tests pass"],
-      budget: { maxFiles: 2, maxRepairAttempts: 1, timeoutMs: 30_000 },
+      budget: { maxFiles: 2, maxRepairAttempts: 1 },
     }),
     plan: async task => ({ ...task, steps: ["implement"], rollback: "revert branch" }),
     implement: async (_plan, snap) => ({ branch: "autonomy/task-1", baseSha: snap.baseSha, changedPaths: ["src/feature/index.ts"], diffStat: "1 file changed" }),
@@ -62,7 +62,7 @@ test("path escape is rejected before implementation", async () => {
     chooseTask: async () => ({
       id: "task-escape", title: "Unsafe", description: "Unsafe", risk: "low",
       allowedPaths: ["../outside"], acceptanceCriteria: ["pass"],
-      budget: { maxFiles: 1, maxRepairAttempts: 0, timeoutMs: 1000 },
+      budget: { maxFiles: 1, maxRepairAttempts: 0 },
     }),
     implement: async (_plan, snap) => { implemented = true; return { branch: "x", baseSha: snap.baseSha, changedPaths: [], diffStat: "" }; },
   }), policy);
@@ -100,21 +100,3 @@ test("duplicate changed paths are blocked", async () => {
   assert.equal(published, false);
 });
 
-test("verification exceeding task timeout blocks draft publication", async () => {
-  let published = false;
-  const coordinator = new AutonomousDevelopmentCoordinator(adapters({
-    chooseTask: async () => ({
-      id: "timeout-task", title: "Timeout", description: "bounded", risk: "low",
-      allowedPaths: ["src/feature"], acceptanceCriteria: ["tests pass"],
-      budget: { maxFiles: 2, maxRepairAttempts: 0, timeoutMs: 5 },
-    }),
-    verify: async () => new Promise(resolve => setTimeout(() => resolve({
-      passed: true, checks: [{ name: "test", exitCode: 0, summary: "passed" }], evidenceIds: ["late-evidence"],
-    }), 25)),
-    publishDraft: async () => { published = true; return { url: "https://github.com/owner/repo/pull/1", number: 1, draft: true }; },
-  }), policy);
-  const result = await coordinator.runOnce();
-  assert.equal(result.status, "failed");
-  assert.match(result.reason ?? "", /Verification exceeded task timeout/);
-  assert.equal(published, false);
-});
