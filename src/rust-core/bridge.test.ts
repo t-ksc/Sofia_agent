@@ -107,7 +107,7 @@ test("invokes the bounded Rust memory-search command", async () => {
   try {
     await writeFile(
       executable,
-      "#!/usr/bin/env node\\nlet input = ''; for await (const chunk of process.stdin) input += chunk; const request = JSON.parse(input); console.log(JSON.stringify({ hits: [{ id: request.records[0].id, score: 1 }] }));\\n",
+      "#!/usr/bin/env node\nlet input = ''; for await (const chunk of process.stdin) input += chunk; const request = JSON.parse(input); console.log(JSON.stringify({ hits: [{ id: request.records[0].id, score: 1 }] }));\n",
       "utf8",
     );
     await chmod(executable, 0o755);
