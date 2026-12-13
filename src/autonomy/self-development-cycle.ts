@@ -120,7 +120,7 @@ export async function runSelfDevelopmentCycle<Candidate>(
       return { stage: "completed", finding, candidate, verificationEvidence, detail: verification.detail };
     }
 
-    const rollbackEvidence = await adapters.rollback(checkpointId, signal);
+    const rollbackEvidence = await adapters.rollback(checkpointId, new AbortController().signal);
     if (!hasTrustedEvidence(rollbackEvidence)) {
       return { stage: "failed", finding, candidate, verificationEvidence, rollbackEvidence,
         detail: "Post-apply verification failed and rollback evidence is invalid." };
