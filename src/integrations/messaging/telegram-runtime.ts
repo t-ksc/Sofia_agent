@@ -158,10 +158,17 @@ export function createTelegramMessagingRuntime(
   try {
     const allowedUsers = parseTelegramUserAllowlist(rawUsers);
     const allowedChats = parseTelegramChatAllowlist(rawChats);
+    // Owner-only reporting must map one Telegram user to that same private chat.
+    // This rejects multi-user allowlists and group/channel chat destinations.
+    if (allowedUsers.size !== 1 || allowedChats.size !== 1 ||
+        [...allowedUsers][0] !== [...allowedChats][0] || [...allowedChats][0]?.startsWith("-")) {
+      throw new Error("Telegram owner-only mode requires exactly one matching private user and chat ID.");
+    }
     const client = new SofiaClient({ apiKey, baseUrl });
     const accessPolicy = {
       isAllowed(input: { platform: "telegram" | "discord" | "slack"; senderId: string; conversationId: string }) {
         return input.platform === "telegram" &&
+          input.senderId === input.conversationId &&
           allowedUsers.has(input.senderId) &&
           allowedChats.has(input.conversationId);
       },
