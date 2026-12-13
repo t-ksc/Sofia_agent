@@ -77,7 +77,7 @@ export async function createIsolatedGitWorkspace(
   const root = await mkdtemp(path.join(options.tempRoot ?? os.tmpdir(), "sofia-git-"));
   const timeout = options.commandTimeoutMs ?? 120_000;
   const maxBuffer = options.maxOutputBytes ?? 8 * 1024 * 1024;
-  const execute = options.execute ?? (async (file, args, config) => {
+  const execute: NonNullable<IsolatedGitWorkspaceOptions["execute"]> = options.execute ?? (async (file: string, args: string[], config: { cwd: string; timeout: number; maxBuffer: number; env: NodeJS.ProcessEnv }) => {
     try {
       const result = await execFileAsync(file, args, {
         cwd: config.cwd, timeout: config.timeout, maxBuffer: config.maxBuffer,
