@@ -38,6 +38,10 @@ if (autonomyEnabled) {
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(autonomyRepository)) {
     throw new Error("SOFIA_AUTONOMY_REPOSITORY must use owner/repository form.");
   }
+  if (!Number.isSafeInteger(autonomyCommandTimeout) || autonomyCommandTimeout < 1_000 || autonomyCommandTimeout > 600_000) {
+    throw new Error("SOFIA_AUTONOMY_COMMAND_TIMEOUT_MS must be between 1000 and 600000.");
+  }
+  }
 }
 const autonomyHost = autonomyEnabled ? createSofiaGitHubAutonomyHost({
   github: {
