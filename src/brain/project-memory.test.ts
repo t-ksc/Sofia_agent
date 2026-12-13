@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, readdir, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { FileProjectMemoryStore, memoryEntryFromConvention, memoryEntryFromRepair } from "./project-memory.js";
+import { FileProjectMemoryStore, PersistentSkillLedger, memoryEntryFromConvention, memoryEntryFromRepair } from "./project-memory.js";
+import { buildSkillCandidate } from "./learning.js";
 
 test("project memory survives a new store instance", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "sofia-memory-test-"));
@@ -125,4 +126,25 @@ test("project memory redacts secrets from metadata source as well as content", a
   assert.equal(raw.includes(secret), false);
   const entries = await store.list();
   assert.equal(entries[0]?.source?.includes(secret), false);
+});
+
+
+test("persistent skill ledger sanitizes candidate data before caching and tolerates storage failure", () => {
+  const secret = "sk-12345678901234567890";
+  const ledger = new PersistentSkillLedger({
+    async save() { throw new Error("storage unavailable " + secret); },
+    async list() { return []; },
+    async find() { return []; },
+  });
+  const candidate = buildSkillCandidate({
+    category: "type_error",
+    strategy: "fix-implementation",
+    message: "Provider token " + secret,
+    evidenceIds: ["verify-" + secret],
+  });
+  ledger.record(candidate);
+  const cached = ledger.list()[0];
+  assert.ok(cached);
+  assert.equal(cached.trigger.includes(secret), false);
+  assert.equal(cached.evidenceIds.some((id) => id.includes(secret)), false);
 });
