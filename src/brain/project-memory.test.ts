@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, readdir, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { FileProjectMemoryStore, memoryEntryFromConvention, memoryEntryFromRepair } from "./project-memory.js";
+import { FileProjectMemoryStore, PersistentSkillLedger, memoryEntryFromConvention, memoryEntryFromRepair } from "./project-memory.js";
+import { buildSkillCandidate } from "./learning.js";
 
 test("project memory survives a new store instance", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "sofia-memory-test-"));
@@ -86,4 +87,83 @@ test("project memory ranks entries matching more query terms ahead of weaker mat
   const results = await store.find("build test typecheck");
   assert.equal(results[0]?.id, "strong");
   assert.equal(results.some((entry) => entry.id === "weak"), true);
+});
+
+
+test("falls back to persistent TypeScript memory when optional Rust ranking is unavailable", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "sofia-memory-rust-fallback-"));
+  const store = new FileProjectMemoryStore("rust-fallback-project", root);
+  const previousEnabled = process.env.SOFIA_RUST_MEMORY_SEARCH_ENABLED;
+  const previousBinary = process.env.SOFIA_RUST_CORE_BINARY;
+  process.env.SOFIA_RUST_MEMORY_SEARCH_ENABLED = "true";
+  // Pin a deliberately missing binary so the fallback test is deterministic.
+  process.env.SOFIA_RUST_CORE_BINARY = path.join(os.tmpdir(), "sofia-rust-core-not-built");
+  try {
+    await store.save(memoryEntryFromConvention("rust-fallback-project", "Run tests before every release"));
+    const results = await store.find("tests before every release");
+    assert.equal(results[0]?.content, "Run tests before every release");
+  } finally {
+    if (previousEnabled === undefined) delete process.env.SOFIA_RUST_MEMORY_SEARCH_ENABLED;
+    else process.env.SOFIA_RUST_MEMORY_SEARCH_ENABLED = previousEnabled;
+    if (previousBinary === undefined) delete process.env.SOFIA_RUST_CORE_BINARY;
+    else process.env.SOFIA_RUST_CORE_BINARY = previousBinary;
+  }
+});
+
+
+test("project memory redacts secrets from metadata source as well as content", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "sofia-memory-redaction-"));
+  const store = new FileProjectMemoryStore("redaction-project", root);
+  const secret = "sk-12345678901234567890";
+  const now = new Date().toISOString();
+  await store.save({
+    id: "redaction-entry", project: "redaction-project", kind: "decision",
+    content: "A safe memory entry", source: "evidence " + secret,
+    confidence: 0.8, createdAt: now, updatedAt: now, uses: 0,
+  });
+  const names = await readdir(root);
+  const raw = await readFile(path.join(root, names[0]!), "utf8");
+  assert.equal(raw.includes(secret), false);
+  const entries = await store.list();
+  assert.equal(entries[0]?.source?.includes(secret), false);
+});
+
+
+test("persistent skill ledger sanitizes candidate data before caching and tolerates storage failure", () => {
+  const secret = "sk-12345678901234567890";
+  const ledger = new PersistentSkillLedger({
+    async save() { throw new Error("storage unavailable " + secret); },
+    async list() { return []; },
+    async find() { return []; },
+  });
+  const candidate = buildSkillCandidate({
+    category: "type_error",
+    strategy: "fix-implementation",
+    message: "Provider token " + secret,
+    evidenceIds: ["verify-" + secret],
+  });
+  ledger.record(candidate);
+  const cached = ledger.list()[0];
+  assert.ok(cached);
+  assert.equal(cached.trigger.includes(secret), false);
+  assert.equal(cached.evidenceIds.some((id) => id.includes(secret)), false);
+});
+
+test("persistent skill ledger validates disk-loaded candidates before caching", () => {
+  const now = new Date().toISOString();
+  const persisted = [
+    { name: "bad-enum", trigger: "trigger", category: "not-a-category", strategy: "fix-implementation", procedure: ["step"], verification: ["test"], evidenceIds: ["evidence"] },
+    { name: "bad-array", trigger: "trigger", category: "type_error", strategy: "fix-implementation", procedure: [42], verification: ["test"], evidenceIds: ["evidence"] },
+    { name: "valid", trigger: "trigger", category: "type_error", strategy: "fix-implementation", procedure: ["inspect"], verification: ["test"], evidenceIds: ["evidence"] },
+  ];
+  const store = {
+    async save() {}, async list() { return []; }, async find() { return []; },
+    readSync() { return persisted.map((candidate, index) => ({
+      id: String(index), project: "skill", kind: "repair" as const,
+      content: JSON.stringify(candidate), confidence: 0.8,
+      createdAt: now, updatedAt: now, uses: 0,
+    })); },
+  };
+  const ledger = new PersistentSkillLedger(store);
+  assert.deepEqual(ledger.list().map(candidate => candidate.name), ["valid"]);
 });
