@@ -60,6 +60,22 @@ test("complete Telegram configuration constructs a runtime without starting netw
 });
 
 
+test("autonomy reports are rejected for users outside the explicit Telegram allowlist", async () => {
+  const runtime = createTelegramMessagingRuntime({
+    SOFIA_MESSAGING_ENABLED: "true",
+    TELEGRAM_BOT_TOKEN: "1234567890:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi",
+    TELEGRAM_ALLOWED_USER_IDS: "123",
+    TELEGRAM_ALLOWED_CHAT_IDS: "123",
+    SOFIA_API_KEY: "test-key",
+    SOFIA_API_BASE_URL: "https://sofia.example.invalid",
+  }, "/tmp/sofia-test", () => undefined);
+  assert.ok(runtime);
+  assert.equal(await runtime.sendPrivateReport({ userId: "456", text: "private report" }), false);
+  assert.equal(await runtime.sendPrivateReport({ userId: "-100123", text: "group report" }), false);
+  assert.equal(await runtime.sendPrivateReport({ userId: "123", text: "" }), false);
+  await runtime.stop();
+});
+
 test("Telegram run completion sends the real completed output to the originating chat", async () => {
   const sent: Array<{ conversationId: string; text: string }> = [];
   const warnings: string[] = [];

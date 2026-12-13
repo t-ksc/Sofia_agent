@@ -7,6 +7,7 @@ import type {
 import type {
   AutonomousDevelopmentPolicy,
   AutonomousCycleResult,
+  AutonomousDevelopmentAdapters,
 } from "./autonomous-development-coordinator.js";
 import {
   createSofiaGitWorkspaceAdapters,
@@ -19,6 +20,7 @@ export interface SofiaGitHubAutonomyHostOptions {
   policy: AutonomousDevelopmentPolicy;
   workspace?: Omit<SofiaGitWorkspaceAdapterOptions, "repository" | "token" | "recordOutcome">;
   runner?: import("./autonomous-development-runtime.js").AutonomousDevelopmentRuntimeOptions["runner"];
+  recordOutcome?: AutonomousDevelopmentAdapters["recordOutcome"];
 }
 
 /**
@@ -31,6 +33,7 @@ export function createSofiaGitHubAutonomyHost(options: SofiaGitHubAutonomyHostOp
     repository: options.github.repository,
     token: options.github.token,
     ...options.workspace,
+    ...(options.recordOutcome ? { recordOutcome: options.recordOutcome } : {}),
   });
   const plan = options.github.plan ?? (options.github.reasoner ? undefined : async (task: import("./autonomous-development-coordinator.js").ImprovementTask) => ({
     ...task,
