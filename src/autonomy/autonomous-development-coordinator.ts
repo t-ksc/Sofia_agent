@@ -25,12 +25,11 @@ export interface DevelopmentPlan extends ImprovementTask {
   steps: string[];
   rollback: string;
 }
-export interface WorkspaceChange {
+export interface RepositoryChange {
   branch: string;
   baseSha: string;
   changedPaths: string[];
   diffStat: string;
-  workspaceId: string;
 }
 export interface VerificationEvidence {
   passed: boolean;
@@ -46,10 +45,10 @@ export interface AutonomousDevelopmentAdapters {
   observe(): Promise<RepositorySnapshot>;
   chooseTask(snapshot: RepositorySnapshot): Promise<ImprovementTask | null>;
   plan(task: ImprovementTask, snapshot: RepositorySnapshot): Promise<DevelopmentPlan>;
-  implement(plan: DevelopmentPlan, snapshot: RepositorySnapshot, attempt: number): Promise<WorkspaceChange>;
-  verify(plan: DevelopmentPlan, change: WorkspaceChange): Promise<VerificationEvidence>;
-  repair(plan: DevelopmentPlan, change: WorkspaceChange, evidence: VerificationEvidence, attempt: number): Promise<WorkspaceChange>;
-  publishDraft(plan: DevelopmentPlan, change: WorkspaceChange, evidence: VerificationEvidence): Promise<DraftPullRequest>;
+  implement(plan: DevelopmentPlan, snapshot: RepositorySnapshot, attempt: number): Promise<RepositoryChange>;
+  verify(plan: DevelopmentPlan, change: RepositoryChange): Promise<VerificationEvidence>;
+  repair(plan: DevelopmentPlan, change: RepositoryChange, evidence: VerificationEvidence, attempt: number): Promise<RepositoryChange>;
+  publishDraft(plan: DevelopmentPlan, change: RepositoryChange, evidence: VerificationEvidence): Promise<DraftPullRequest>;
   recordOutcome(input: {
     cycleId: string; taskId: string; status: "completed" | "blocked" | "failed";
     baseSha: string; branch?: string; evidence?: VerificationEvidence; pullRequest?: DraftPullRequest; reason?: string;
@@ -68,16 +67,16 @@ export interface AutonomousCycleResult {
   cycleId: string;
   status: "completed" | "blocked" | "failed";
   task?: ImprovementTask;
-  change?: WorkspaceChange;
+  change?: RepositoryChange;
   evidence?: VerificationEvidence;
   pullRequest?: DraftPullRequest;
   reason?: string;
 }
 
 /**
- * Executes one bounded repository-improvement cycle via injected host adapters.
+ * Executes one bounded repository-improvement cycle via injected repository adapters.
  * It intentionally has no GitHub credentials, shell execution, merge, or deployment
- * capability. The host must provide sandboxed workspace and evidence-producing checks.
+ * capability. The host must provide isolated repository execution and evidence-producing checks.
  */
 export class AutonomousDevelopmentCoordinator {
   constructor(
@@ -89,7 +88,7 @@ export class AutonomousDevelopmentCoordinator {
     const cycleId = randomUUID();
     let snapshot: RepositorySnapshot | undefined;
     let task: ImprovementTask | undefined;
-    let change: WorkspaceChange | undefined;
+    let change: RepositoryChange | undefined;
     let evidence: VerificationEvidence | undefined;
     let pullRequest: DraftPullRequest | undefined;
     const checkCancelled = () => {
@@ -138,8 +137,8 @@ export class AutonomousDevelopmentCoordinator {
       change = await this.adapters.implement(plan, snapshot, 0);
       if (change.baseSha !== snapshot.baseSha || change.changedPaths.length > Math.min(task.budget.maxFiles, this.policy.maxFilesChanged) ||
           change.changedPaths.some(path => !task!.allowedPaths.some(allowed => path === allowed || path.startsWith(allowed.endsWith("/") ? allowed : allowed + "/")))) {
-        await outcome("blocked", "Workspace changes violate base SHA, file budget, or path allowlist.");
-        return { cycleId, status: "blocked", task, change, reason: "Workspace changes exceeded policy." };
+        await outcome("blocked", "Repository changes violate base SHA, file budget, or path allowlist.");
+        return { cycleId, status: "blocked", task, change, reason: "Repository changes exceeded policy." };
       }
       const retries = Math.min(task.budget.maxRepairAttempts, this.policy.maxRepairAttempts, 3);
       for (let attempt = 0; attempt <= retries; attempt += 1) {
