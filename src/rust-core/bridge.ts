@@ -186,11 +186,10 @@ export class RustCoreBridge {
           ));
           return;
         }
-        if (code !== 0) {
-          reject(new RustCoreBridgeError(
-            errorOutput || `Rust Core ${command} rejected the request (exit ${String(code)})`,
-            "PROCESS_FAILED",
-          ));
+        // Rust uses non-zero exit codes for policy denials and invalid plans.
+        // Preserve the structured JSON report so the caller can inspect the decision.
+        if (code === null) {
+          reject(new RustCoreBridgeError(errorOutput || "Rust Core exited without a status code", "PROCESS_FAILED"));
           return;
         }
         resolve({ command, result, exitCode: code });
