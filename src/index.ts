@@ -157,3 +157,6 @@ export type { IsolatedGitWorkspace, IsolatedGitWorkspaceOptions, GitWorkspaceCom
 
 export { createSofiaGitWorkspaceAdapters } from "./autonomy/sofia-git-workspace-adapter.js";
 export type { SofiaGitWorkspaceAdapterOptions } from "./autonomy/sofia-git-workspace-adapter.js";
+
+export { createSofiaGitHubAutonomyHost } from "./autonomy/sofia-github-autonomy-host.js";
+export type { SofiaGitHubAutonomyHostOptions } from "./autonomy/sofia-github-autonomy-host.js";
