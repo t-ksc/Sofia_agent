@@ -150,3 +150,23 @@ test("Telegram run completion records timeout and failed delivery separately", a
     "telegram_completion_delivery_failed run_id=run-timeout",
   ]);
 });
+
+
+test("Telegram owner-only mode rejects multiple users, group chats, and mismatched IDs", () => {
+  const base = {
+    SOFIA_MESSAGING_ENABLED: "true",
+    TELEGRAM_BOT_TOKEN: "1234567890:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi",
+    SOFIA_API_KEY: "test-key",
+    SOFIA_API_BASE_URL: "https://sofia.example.invalid",
+  };
+  for (const [users, chats] of [["123,456", "123"], ["123", "-100123"], ["123", "456"]] as const) {
+    const warnings: string[] = [];
+    const runtime = createTelegramMessagingRuntime({
+      ...base,
+      TELEGRAM_ALLOWED_USER_IDS: users,
+      TELEGRAM_ALLOWED_CHAT_IDS: chats,
+    }, "/tmp/sofia-test", (message) => warnings.push(message));
+    assert.equal(runtime, undefined);
+    assert.match(warnings[0] ?? "", /owner-only mode requires exactly one matching private user and chat ID/);
+  }
+});
