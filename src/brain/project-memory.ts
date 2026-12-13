@@ -4,7 +4,8 @@ import path from "node:path";
 import type { FailureCategory, Strategy } from "./types.js";
 import type { LearnedSkillCandidate, SkillLedger } from "./learning.js";
 import { containsPromptInjection, redactSecrets } from "../security/guard.js";
-import { sofiaStateDirectory } from "../platform/state-directory.js";\nimport { createRustCoreBridge } from "../rust-core/bridge.js";
+import { sofiaStateDirectory } from "../platform/state-directory.js";
+import { createRustCoreBridge } from "../rust-core/bridge.js";
 
 export interface ProjectMemoryEntry {
   id: string; project: string; kind: "convention" | "repair" | "decision"; content: string;
