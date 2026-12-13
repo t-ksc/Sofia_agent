@@ -5,7 +5,6 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeSet;
 
 pub const MAX_TOOL_NAME_BYTES: usize = 64;
 pub const MAX_TOOL_ARGUMENT_BYTES: usize = 64 * 1024;
@@ -52,6 +51,7 @@ pub enum AuthorizationDecision {
     DenyApprovalRequired,
     DenyInvalidName,
     DenyArgumentsTooLarge,
+    DenyTooManyCapabilities,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -73,6 +73,14 @@ pub fn authorize_tool_call(
         risk,
         reason: reason.to_string(),
     };
+
+    if context.granted_capabilities.len() > MAX_CAPABILITIES {
+        return deny(
+            AuthorizationDecision::DenyTooManyCapabilities,
+            "granted capability count exceeds the configured limit",
+            None,
+        );
+    }
 
     if !valid_identifier(&call.name, MAX_TOOL_NAME_BYTES) {
         return deny(
@@ -222,6 +230,16 @@ mod tests {
         invalid.name = "file.write; shell.exec".to_string();
         let report = authorize_tool_call(&invalid, &[policy()], &context(true));
         assert_eq!(report.decision, AuthorizationDecision::DenyInvalidName);
+    }
+
+    #[test]
+    fn denies_excessive_capabilities() {
+        let mut ctx = context(true);
+        ctx.granted_capabilities = (0..=MAX_CAPABILITIES)
+            .map(|index| format!("capability-{index}"))
+            .collect();
+        let report = authorize_tool_call(&call(), &[policy()], &ctx);
+        assert_eq!(report.decision, AuthorizationDecision::DenyTooManyCapabilities);
     }
 
     #[test]
