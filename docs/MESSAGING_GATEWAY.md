@@ -77,3 +77,18 @@ The code outline above is not a claim that the repository's API server is alread
 - The Discord route is opt-in via `SofiaApiConfig.discordInteractionRoute`; the host deployment must still terminate TLS/serve the API over HTTPS. No live production credentials are configured here.
 - The related chat/idempotency base branch had a TypeScript narrowing error in `src/api/server.ts`; it was fixed with an explicit entry guard in the base PR. CI for this updated stack must still confirm the fix.
 - Attachment downloading, durable cross-host message deduplication, Redis integration testing against a live Redis service, provider registration, and end-to-end live tests remain follow-up work. `RedisMessagingRateLimiter` is included, but the application must supply and manage the Redis client/connection.
+
+
+## Owner-only development reporting
+
+To prepare the private owner report channel before connecting Telegram credentials, leave `SOFIA_MESSAGING_ENABLED` unset (or set it to `false`). The Telegram runtime does not construct a bot adapter or start polling in this state. The code and tests can be deployed without a bot token.
+
+When the owner later enables Telegram, set all of the following to the same private Telegram numeric user/chat ID:
+
+- `SOFIA_OWNER_TELEGRAM_USER_ID`
+- `SOFIA_OWNER_TELEGRAM_CHAT_ID`
+- The sole entry in `TELEGRAM_ALLOWED_USER_IDS`
+- The sole entry in `TELEGRAM_ALLOWED_CHAT_IDS`
+
+Owner-only mode rejects group/channel chats, mismatched IDs, and any allowlist with additional users or chats. The authenticated progress endpoint `GET /v1/agent/runs/:id/events?after=:cursor` returns a bounded event stream only to the API key that owns that run. The Telegram reporter polls this endpoint and batches real Agent/Brain events into private progress messages, then sends the final run outcome. Progress messages redact secrets and cap the amount of event text sent. No report is sent when Telegram is disabled.
+
