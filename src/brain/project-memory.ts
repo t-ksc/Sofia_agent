@@ -4,7 +4,7 @@ import path from "node:path";
 import type { FailureCategory, Strategy } from "./types.js";
 import type { LearnedSkillCandidate, SkillLedger } from "./learning.js";
 import { containsPromptInjection, redactSecrets } from "../security/guard.js";
-import { sofiaStateDirectory } from "../platform/state-directory.js";
+import { sofiaStateDirectory } from "../platform/state-directory.js";\nimport { createRustCoreBridge } from "../rust-core/bridge.js";
 
 export interface ProjectMemoryEntry {
   id: string; project: string; kind: "convention" | "repair" | "decision"; content: string;
@@ -44,6 +44,43 @@ export class FileProjectMemoryStore implements ProjectMemoryStore {
   async find(query: string) {
     const terms = [...new Set(query.toLocaleLowerCase().match(/[\p{L}\p{N}_-]+/gu) ?? [])];
     if (terms.length === 0) return [];
+
+    // Rust is an optional ranking accelerator only. The persistent TypeScript
+    // store remains authoritative; every returned ID is resolved back to it.
+    if (process.env.SOFIA_RUST_MEMORY_SEARCH_ENABLED === "true") {
+      try {
+        const entries = await this.list();
+        const response = await createRustCoreBridge().memorySearch<{
+          hits: Array<{ id: string; score: number }>;
+        }>({
+          query,
+          records: entries.map((entry) => ({
+            id: entry.id,
+            text: entry.content,
+            tags: [entry.project, entry.kind],
+          })),
+          limit: 12,
+        });
+        const hits = response.result?.hits;
+        if (
+          Array.isArray(hits) &&
+          hits.length <= 12 &&
+          hits.every((hit) =>
+            hit &&
+            typeof hit.id === "string" &&
+            Number.isFinite(hit.score)
+          )
+        ) {
+          const byId = new Map(entries.map((entry) => [entry.id, entry]));
+          const ranked = hits
+            .map((hit) => byId.get(hit.id))
+            .filter((entry): entry is ProjectMemoryEntry => entry !== undefined);
+          if (ranked.length === hits.length) return ranked;
+        }
+      } catch {
+        // Fail open to the established TypeScript lexical search. Rust is advisory.
+      }
+    }
 
     const phrase = terms.join(" ");
     return (await this.list())
