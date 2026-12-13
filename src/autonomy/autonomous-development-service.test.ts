@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AutonomousDevelopmentCoordinator } from "./autonomous-development-coordinator.js";
+import { AutonomousDevelopmentCoordinator, type AutonomousCycleResult } from "./autonomous-development-coordinator.js";
 import { AutonomousDevelopmentService } from "./autonomous-development-service.js";
 
 function coordinator(enabled = false) {
@@ -31,8 +31,8 @@ test("disabled service does not start a cycle", async () => {
 });
 
 test("enabled service executes one cycle and stops without rescheduling", async () => {
-  let service;
-  const cycleDone = new Promise(resolve => {
+  let service: AutonomousDevelopmentService | undefined;
+  const cycleDone = new Promise<AutonomousCycleResult>(resolve => {
     service = new AutonomousDevelopmentService(coordinator(false), {
       enabled: true, intervalMs: 60_000, onCycle: result => resolve(result),
     });
@@ -40,6 +40,7 @@ test("enabled service executes one cycle and stops without rescheduling", async 
   });
   const result = await cycleDone;
   // Stop from the test's caller, not inside onCycle: stop awaits the active cycle.
+  assert.ok(service);
   await service.stop("test complete");
   assert.equal(result.status, "blocked"); // Coordinator policy disabled; no external adapters invoked.
   assert.equal(service.status().stopped, true);
