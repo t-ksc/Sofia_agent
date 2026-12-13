@@ -22,7 +22,7 @@ export interface AutonomousDevelopmentServiceStatus {
 
 /**
  * Lifecycle wrapper for the self-development coordinator.
- * It guarantees one cycle at a time per process, supports graceful cancellation,
+ * It guarantees one cycle at a time per process, supports cancellation requests,
  * and pauses after repeated execution errors instead of creating an endless retry storm.
  * A shared durable lease is still required when multiple service replicas are deployed.
  */
@@ -67,14 +67,16 @@ export class AutonomousDevelopmentService {
     void this.executeCycle();
   }
 
+  /**
+   * Requests shutdown and aborts active coordinator work.
+   * Does not await the active cycle: awaiting from onCycle would deadlock because
+   * the cycle cannot finish until its callback returns.
+   */
   async stop(reason = "Service shutdown"): Promise<void> {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
     this.controller?.abort(new Error(reason));
-    // executeCycle catches coordinator failures; waiting here ensures no in-flight
-    // callback continues past graceful shutdown.
-    while (this.running) await new Promise<void>(resolve => setTimeout(resolve, 10));
   }
 
   private scheduleNext(): void {
