@@ -11,6 +11,8 @@ import { redactSecrets } from "../../security/guard.js";
 export interface TelegramMessagingRuntime {
   start(): Promise<void>;
   stop(): Promise<void>;
+  /** Send a development report only to an allowlisted user in their own private chat. */
+  sendPrivateReport(input: { userId: string; text: string }): Promise<boolean>;
 }
 
 interface TelegramRunResult {
@@ -210,6 +212,16 @@ export function createTelegramMessagingRuntime(
     return {
       start: () => gateway.start(),
       stop: () => gateway.stop(),
+      sendPrivateReport: async ({ userId, text }) => {
+        const normalizedUserId = userId.trim();
+        if (!/^\\d{1,20}$/.test(normalizedUserId) ||
+            !allowedUsers.has(normalizedUserId) || !allowedChats.has(normalizedUserId) ||
+            typeof text !== "string" || !text.trim() || text.length > 20_000) return false;
+        return gateway.send("telegram", {
+          conversationId: normalizedUserId,
+          text: String(redactSecrets(text)).slice(0, 20_000),
+        });
+      },
     };
   } catch (error) {
     // Report only the static validation message from our own constructors. Never log
