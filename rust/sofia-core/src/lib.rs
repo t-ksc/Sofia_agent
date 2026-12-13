@@ -5,6 +5,7 @@
 //! contract that the existing runtime can call through a JSON-lines process bridge.
 
 pub mod code_analysis;
+pub mod tool_gateway;
 pub mod memory;
 
 use serde::{Deserialize, Serialize};
