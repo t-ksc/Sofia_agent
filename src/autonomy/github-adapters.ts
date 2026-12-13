@@ -20,7 +20,6 @@ export interface GitHubAutonomyAdapterOptions {
   token: string;
   /** Defaults to the repository's default branch. */
   baseBranch?: string;
-  /** Inject Sofia's planner and isolated workspace implementation. */
   /** Supply either an existing planner callback or Sofia Brain reasoner. */
   plan?(task: Task, snapshot: RepositorySnapshot): Promise<DevelopmentPlan>;
   reasoner?: BrainReasoner;
