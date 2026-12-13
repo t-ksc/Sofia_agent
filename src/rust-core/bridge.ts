@@ -51,6 +51,8 @@ const MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
 
 function resolveBinaryPath(explicit?: string): string {
   if (explicit?.trim()) return explicit;
+  const configured = process.env.SOFIA_RUST_CORE_BINARY;
+  if (configured?.trim()) return configured;
   const executable = process.platform === "win32" ? "sofia-core.exe" : "sofia-core";
   return join(process.cwd(), "rust", "sofia-core", "target", "release", executable);
 }
