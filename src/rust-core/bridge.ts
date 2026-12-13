@@ -10,6 +10,8 @@ export interface RustCoreBridgeOptions {
   cwd?: string;
   /** Hard wall-clock limit for one request. Defaults to 5 seconds. */
   timeoutMs?: number;
+  /** Maximum serialized JSON request bytes written to stdin. */
+  maxInputBytes?: number;
   /** Maximum stdout and stderr bytes accepted from the child. */
   maxOutputBytes?: number;
   /** Optional environment overrides. PATH is inherited when omitted. */
@@ -41,6 +43,7 @@ export class RustCoreBridgeError extends Error {
 }
 
 const DEFAULT_TIMEOUT_MS = 5_000;
+const DEFAULT_MAX_INPUT_BYTES = 1024 * 1024;
 const DEFAULT_MAX_OUTPUT_BYTES = 1024 * 1024;
 const MAX_TIMEOUT_MS = 60_000;
 const MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
@@ -51,11 +54,15 @@ function resolveBinaryPath(explicit?: string): string {
   return join(process.cwd(), "rust", "sofia-core", "target", "release", executable);
 }
 
-function validateOptions(options: RustCoreBridgeOptions): Required<Pick<RustCoreBridgeOptions, "timeoutMs" | "maxOutputBytes">> {
+function validateOptions(options: RustCoreBridgeOptions): Required<Pick<RustCoreBridgeOptions, "timeoutMs" | "maxInputBytes" | "maxOutputBytes">> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const maxInputBytes = options.maxInputBytes ?? DEFAULT_MAX_INPUT_BYTES;
   const maxOutputBytes = options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS) {
     throw new RustCoreBridgeError("timeoutMs must be between 1 and 60000", "INVALID_OPTIONS");
+  }
+  if (!Number.isSafeInteger(maxInputBytes) || maxInputBytes < 1 || maxInputBytes > MAX_OUTPUT_BYTES) {
+    throw new RustCoreBridgeError("maxInputBytes must be between 1 and 4194304", "INVALID_OPTIONS");
   }
   if (!Number.isSafeInteger(maxOutputBytes) || maxOutputBytes < 1 || maxOutputBytes > MAX_OUTPUT_BYTES) {
     throw new RustCoreBridgeError("maxOutputBytes must be between 1 and 4194304", "INVALID_OPTIONS");
@@ -75,12 +82,14 @@ function terminate(child: ChildProcessWithoutNullStreams): void {
 export class RustCoreBridge {
   private readonly binaryPath: string;
   private readonly timeoutMs: number;
+  private readonly maxInputBytes: number;
   private readonly maxOutputBytes: number;
 
   constructor(private readonly options: RustCoreBridgeOptions = {}) {
     const limits = validateOptions(options);
     this.binaryPath = resolveBinaryPath(options.binaryPath);
     this.timeoutMs = limits.timeoutMs;
+    this.maxInputBytes = limits.maxInputBytes;
     this.maxOutputBytes = limits.maxOutputBytes;
   }
 
@@ -113,8 +122,8 @@ export class RustCoreBridge {
     if (typeof serialized !== "string") {
       return Promise.reject(new RustCoreBridgeError("Request must serialize to a JSON value", "INVALID_OPTIONS"));
     }
-    if (Buffer.byteLength(serialized, "utf8") > this.maxOutputBytes) {
-      return Promise.reject(new RustCoreBridgeError("Request exceeds configured byte limit", "OUTPUT_LIMIT"));
+    if (Buffer.byteLength(serialized, "utf8") > this.maxInputBytes) {
+      return Promise.reject(new RustCoreBridgeError("Request exceeds configured input byte limit", "OUTPUT_LIMIT"));
     }
 
     return new Promise<RustCoreResponse<T>>((resolve, reject) => {
