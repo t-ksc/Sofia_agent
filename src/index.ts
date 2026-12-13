@@ -146,3 +146,6 @@ export type { GitHubAutonomyAdapterOptions } from "./autonomy/github-adapters.js
 
 export { createGitHubAutonomousDevelopmentHost } from "./autonomy/github-execution-host.js";
 export type { GitHubAutonomousDevelopmentHostOptions } from "./autonomy/github-execution-host.js";
+
+export { createSofiaAutonomyPlanner } from "./autonomy/brain-planner.js";
+export type { SofiaAutonomyPlannerOptions } from "./autonomy/brain-planner.js";
