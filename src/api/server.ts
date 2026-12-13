@@ -440,6 +440,9 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
 
       const eventsId = pathEventsId(requestUrl.pathname);
       if (eventsId && req.method === "GET") {
+        if (!auth.scopes.some((scope) => scope === "agent:read" || scope === "agent:run")) {
+          return json(res, 403, { error: "forbidden", requiredScope: "agent:read" }, origin, config);
+        }
         const run = runs.get(eventsId);
         if (!run || run.ownerKeyId !== auth.keyId) return json(res, 404, { error: "run_not_found" }, origin, config);
         const rawAfter = Number(requestUrl.searchParams.get("after") ?? "0");
