@@ -17,7 +17,7 @@ Set `SOFIA_SANDBOX_IMAGE` to the complete immutable digest returned by the final
 for example `registry.example/sofia-autonomy-sandbox@sha256:<64-hex-digest>`.
 Do not use a mutable tag in the runtime setting.
 
-The image contains the npm cache populated from the exact `package-lock.json`.
+The image includes Node.js, npm, Git, and the npm cache populated from the exact `package-lock.json`.
 The isolated verifier runs `npm ci --offline --ignore-scripts`, then typecheck,
 tests and build, inside a read-only, no-network, capability-dropped Docker container.
 The task checkout is mounted as the only writable project directory.
@@ -27,6 +27,7 @@ The task checkout is mounted as the only writable project directory.
 Required to enable the feature:
 
 - `SOFIA_AUTONOMY_ENABLED=true`
+- `SOFIA_SANDBOX_MODE=docker` (required so Brain tools never execute repository commands on the API host)
 - `SOFIA_GITHUB_TOKEN`: fine-grained token for the target repository
 - `SOFIA_SANDBOX_IMAGE`: immutable image reference pinned by SHA-256
 - A working Docker CLI and Docker daemon accessible to the Sofia API process
