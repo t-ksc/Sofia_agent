@@ -45,6 +45,8 @@ test("workspace blocks unapproved commands and unsafe task identity", async () =
   });
   try {
     await assert.rejects(() => workspace.run("bash", ["-c", "echo unsafe"]), /not permitted/);
+    await assert.rejects(() => workspace.run("npm", ["run", "postinstall"]), /not on the verification allowlist/);
+    await assert.rejects(() => workspace.run("npm", ["ci"]), /must be offline and lifecycle scripts disabled/);
     await assert.rejects(() => workspace.git(["config", "--global", "core.hooksPath", "/tmp"]), /not permitted/);
     assert.equal(calls, 4);
   } finally {
