@@ -23,6 +23,7 @@ import { createRustCoreBridge } from "./rust-core/index.js";
 
 const rustCore = createRustCoreBridge({
   timeoutMs: 5_000,
+  maxInputBytes: 1_048_576,
   maxOutputBytes: 1_048_576,
 });
 
