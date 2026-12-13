@@ -80,3 +80,27 @@ test("withIsolatedGitWorkspace removes the checkout when the task fails", async 
   ), /simulated implementation failure/);
   await assert.rejects(() => access(root));
 });
+
+
+test("workspace commits only staged safe paths and pushes the task branch", async () => {
+  const calls: string[][] = [];
+  const workspace = await createIsolatedGitWorkspace(snapshot, "issue-20", {
+    repository: "acme/sofia",
+    token: "test",
+    execute: async (_file, args) => {
+      calls.push(args);
+      if (args[0] === "diff" && args.includes("--cached")) return { stdout: "src/fix.ts\\n", stderr: "", code: 0 };
+      if (args[0] === "diff" && args.includes("--name-only")) return { stdout: "src/fix.ts\\n", stderr: "", code: 0 };
+      return { stdout: "", stderr: "", code: 0 };
+    },
+  });
+  try {
+    const committed = await workspace.commit("Fix a bounded issue");
+    assert.deepEqual(committed, ["src/fix.ts"]);
+    await workspace.push();
+    assert.ok(calls.some(args => args[0] === "commit" && args.includes("Fix a bounded issue")));
+    assert.ok(calls.some(args => args[0] === "push" && args.includes("HEAD:refs/heads/sofia/autonomy/issue-20")));
+  } finally {
+    await workspace.close();
+  }
+});
