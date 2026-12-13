@@ -7,6 +7,33 @@ import { containsPromptInjection, redactSecrets } from "../security/guard.js";
 import { sofiaStateDirectory } from "../platform/state-directory.js";
 import { createRustCoreBridge } from "../rust-core/bridge.js";
 
+const FAILURE_CATEGORIES = new Set<FailureCategory>(["syntax_error","type_error","runtime_error","dependency_error","permission_error","network_error","tool_error","wrong_assumption","incomplete_solution","environment_error","unknown"]);
+const STRATEGIES = new Set<Strategy>(["initial","inspect-evidence","fix-implementation","fix-environment","alternative-tool"]);
+
+function normalizeLearnedSkillCandidate(value: unknown): LearnedSkillCandidate | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const candidate = value as Record<string, unknown>;
+  if (typeof candidate.name !== "string" || typeof candidate.trigger !== "string" ||
+      typeof candidate.category !== "string" || !FAILURE_CATEGORIES.has(candidate.category as FailureCategory) ||
+      typeof candidate.strategy !== "string" || !STRATEGIES.has(candidate.strategy as Strategy) ||
+      !Array.isArray(candidate.procedure) || !Array.isArray(candidate.verification) ||
+      !Array.isArray(candidate.evidenceIds)) return undefined;
+  const strings = (items: unknown[], maxItems: number, maxLength: number): string[] | undefined => {
+    if (items.length === 0 || items.length > maxItems || items.some(item => typeof item !== "string")) return undefined;
+    const sanitized = items.map(item => String(redactSecrets(item)).slice(0, maxLength));
+    if (sanitized.some(item => !item.trim() || containsPromptInjection(item))) return undefined;
+    return sanitized;
+  };
+  const name = String(redactSecrets(candidate.name)).slice(0, 120);
+  const trigger = String(redactSecrets(candidate.trigger)).slice(0, 240);
+  const procedure = strings(candidate.procedure, 20, 240);
+  const verification = strings(candidate.verification, 40, 200);
+  const evidenceIds = strings(candidate.evidenceIds, 40, 200);
+  if (!name.trim() || !trigger.trim() || containsPromptInjection(name) || containsPromptInjection(trigger) ||
+      !procedure || !verification || !evidenceIds) return undefined;
+  return { name, trigger, category: candidate.category as FailureCategory, strategy: candidate.strategy as Strategy, procedure, verification, evidenceIds };
+}
+
 export interface ProjectMemoryEntry {
   id: string; project: string; kind: "convention" | "repair" | "decision"; content: string;
   source?: string; confidence: number; createdAt: string; updatedAt: string; uses: number;
@@ -132,7 +159,8 @@ export class PersistentSkillLedger implements SkillLedger {
   constructor(private readonly store: ProjectMemoryStore) {
     const syncStore = store as FileProjectMemoryStore;
     this.cache = typeof syncStore.readSync === "function"
-      ? syncStore.readSync().filter(e=>e.kind==="repair"&&e.project==="skill").map(e=>{try{return JSON.parse(e.content) as LearnedSkillCandidate}catch{return undefined}})
+      ? syncStore.readSync().filter(e=>e.kind==="repair"&&e.project==="skill")
+        .map(e=>{try{return normalizeLearnedSkillCandidate(JSON.parse(e.content))}catch{return undefined}})
         .filter((e):e is LearnedSkillCandidate=>Boolean(e))
       : [];
   }
