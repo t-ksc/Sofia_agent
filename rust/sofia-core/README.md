@@ -27,6 +27,15 @@ heuristic—not an AST/compiler analysis and not a security guarantee. It may pr
 false positives from comments/strings and miss obfuscated or indirect behavior.
 Source and line sizes and diagnostic count are bounded.
 
+## Tool authorization gateway (experimental)
+
+`src/tool_gateway.rs` implements a capability-based authorization gate for
+handoff to Sofia's existing executor. It checks tool registration, enabled state,
+granted capabilities, explicit approval requirements, identifier syntax, and
+serialized argument size. It returns a structured allow/deny decision and never
+executes the tool itself. The caller must enforce the decision and retain the
+existing audit and policy controls.
+
 ## Explicit non-goals (initial milestone)
 
 - Does not run tools or shell commands.
