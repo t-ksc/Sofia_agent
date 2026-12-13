@@ -9,7 +9,7 @@ import type { RepositorySnapshot } from "./autonomous-development-coordinator.js
 
 const execFileAsync = promisify(execFile);
 const SECRET_PATH = /^(?:\.env(?:\..*)?|id_(?:rsa|ed25519)|credentials(?:\.json)?|secrets?(?:\.json|\.ya?ml)?|.*\.(?:pem|key|p12|pfx))$/i;
-const SAFE_COMMANDS = new Set(["npm", "pnpm", "yarn", "node", "npx", "tsc"]);
+const SAFE_COMMANDS = new Set(["npm", "pnpm", "yarn", "tsc"]);
 const SAFE_GIT = new Set(["init", "remote", "fetch", "checkout", "status", "diff", "add", "commit", "push", "rev-parse", "ls-files"]);
 
 export interface GitWorkspaceCommandResult {
@@ -128,7 +128,15 @@ export async function createIsolatedGitWorkspace(
     async run(command, args = []) {
       ensureOpen();
       if (!SAFE_COMMANDS.has(path.basename(command))) throw new Error("Command is not permitted in the isolated workspace.");
-      if (args.some(arg => arg === "--eval" || arg === "-e" || arg.startsWith("--require"))) throw new Error("Dynamic Node execution flags are blocked.");
+      const packageManager = path.basename(command);
+      if (packageManager === "npm" || packageManager === "pnpm" || packageManager === "yarn") {
+        const allowed = new Set(["test", "run", "exec", "typecheck", "build", "lint"]);
+        if (!allowed.has(args[0] ?? "")) throw new Error("Only test, typecheck, build, and lint package-manager commands are permitted.");
+        if (args[0] === "run" && !new Set(["test", "typecheck", "build", "lint"]).has(args[1] ?? "")) throw new Error("Requested package script is not on the verification allowlist.");
+        if (args.some(arg => ["--ignore-scripts", "--offline"].includes(arg))) { /* explicit safe flags */ }
+      } else if (packageManager === "tsc" && !args.includes("--noEmit")) {
+        throw new Error("TypeScript compiler is permitted only in no-emit mode.");
+      }
       return invoke(command, args);
     },
     async git(args) { ensureOpen(); return git(args); },
