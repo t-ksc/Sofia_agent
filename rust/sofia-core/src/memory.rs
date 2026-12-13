@@ -104,7 +104,7 @@ impl MemoryIndex {
 
             for id in ids {
                 if let Some(record) = self.records.get(id) {
-                    let term_count = tokenize(&record.text).iter().filter(|token| *token == &term).count() as f64;
+                    let term_count = tokenize(&record.text).iter().chain(record.tags.iter().flat_map(|tag| tokenize(tag))).filter(|token| *token == &term).count() as f64;
                     let normalized_tf = term_count / (1.0 + term_count);
                     let entry = scores.entry(id.clone()).or_insert_with(|| (0.0, HashSet::new()));
                     entry.0 += idf * normalized_tf;
