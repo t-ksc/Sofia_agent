@@ -57,7 +57,7 @@ export interface AutonomousDevelopmentAdapters {
 }
 /** Reject path spellings that can escape or ambiguously cross platform boundaries. */
 function isSafeRelativePath(value: string): boolean {
-  if (!value.trim() || value.includes("\\\\") || value.startsWith("/") || /^[a-zA-Z]:/.test(value)) return false;
+  if (!value.trim() || value.includes(String.fromCharCode(92)) || value.startsWith("/") || /^[a-zA-Z]:/.test(value)) return false;
   const segments = value.split("/");
   return segments.every(segment => segment.length > 0 && segment !== "." && segment !== "..");
 }
