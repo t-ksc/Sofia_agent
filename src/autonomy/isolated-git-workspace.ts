@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { createNodeWorkspaceRuntime } from "../platform/local-runtime.js";
+import { ContainerSandbox } from "../sandbox.js";
 import type { WorkspaceRuntime } from "../platform/runtime.js";
 import type { RepositorySnapshot } from "./autonomous-development-coordinator.js";
 
@@ -130,14 +131,25 @@ export async function createIsolatedGitWorkspace(
       if (!SAFE_COMMANDS.has(path.basename(command))) throw new Error("Command is not permitted in the isolated workspace.");
       const packageManager = path.basename(command);
       if (packageManager === "npm" || packageManager === "pnpm" || packageManager === "yarn") {
-        const allowed = new Set(["test", "run", "exec", "typecheck", "build", "lint"]);
-        if (!allowed.has(args[0] ?? "")) throw new Error("Only test, typecheck, build, and lint package-manager commands are permitted.");
-        if (args[0] === "run" && !new Set(["test", "typecheck", "build", "lint"]).has(args[1] ?? "")) throw new Error("Requested package script is not on the verification allowlist.");
-        if (args.some(arg => ["--ignore-scripts", "--offline"].includes(arg))) { /* explicit safe flags */ }
+        if (!new Set(["test", "run"]).has(args[0] ?? "")) throw new Error("Only test and approved run scripts are permitted.");
+        if (args[0] === "run" && !new Set(["test", "typecheck", "build", "lint"]).has(args[1] ?? "")) {
+          throw new Error("Requested package script is not on the verification allowlist.");
+        }
       } else if (packageManager === "tsc" && !args.includes("--noEmit")) {
         throw new Error("TypeScript compiler is permitted only in no-emit mode.");
       }
-      return invoke(command, args);
+      const image = process.env.SOFIA_SANDBOX_IMAGE;
+      if (process.env.SOFIA_SANDBOX_MODE !== "docker" || !image) {
+        throw new Error("Verification requires SOFIA_SANDBOX_MODE=docker and a SHA-256-pinned SOFIA_SANDBOX_IMAGE.");
+      }
+      const sandbox = new ContainerSandbox({ image });
+      return sandbox.run(command, args, {
+        workspaceRoot: root,
+        cwd: ".",
+        timeoutMs: timeout,
+        maxOutputBytes: maxBuffer,
+        allowNetwork: false,
+      });
     },
     async git(args) { ensureOpen(); return git(args); },
     async changedPaths() {
