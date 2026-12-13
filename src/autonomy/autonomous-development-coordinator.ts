@@ -55,6 +55,13 @@ export interface AutonomousDevelopmentAdapters {
     baseSha: string; branch?: string; evidence?: VerificationEvidence; pullRequest?: DraftPullRequest; reason?: string;
   }): Promise<void>;
 }
+/** Reject path spellings that can escape or ambiguously cross platform boundaries. */
+function isSafeRelativePath(value: string): boolean {
+  if (!value.trim() || value.includes("\\\\") || value.startsWith("/") || /^[a-zA-Z]:/.test(value)) return false;
+  const segments = value.split("/");
+  return segments.every(segment => segment.length > 0 && segment !== "." && segment !== "..");
+}
+
 export interface AutonomousDevelopmentPolicy {
   enabled: boolean;
   maxRepairAttempts: number;
@@ -125,7 +132,7 @@ export class AutonomousDevelopmentCoordinator {
         await outcome("blocked", "Task risk exceeds the configured autonomy policy.");
         return { cycleId, status: "blocked", task, reason: "Task risk exceeds policy." };
       }
-      if (!task.allowedPaths.length || task.allowedPaths.some(path => path.startsWith("/") || path.split("/").includes(".."))) {
+      if (!task.allowedPaths.length || task.allowedPaths.some(path => !isSafeRelativePath(path))) {
         await outcome("blocked", "Task path allowlist is empty or unsafe.");
         return { cycleId, status: "blocked", task, reason: "Unsafe path allowlist." };
       }
@@ -137,7 +144,7 @@ export class AutonomousDevelopmentCoordinator {
       checkCancelled();
       change = await this.adapters.implement(plan, snapshot, 0);
       if (change.baseSha !== snapshot.baseSha || change.changedPaths.length > Math.min(task.budget.maxFiles, this.policy.maxFilesChanged) ||
-          change.changedPaths.some(path => !task!.allowedPaths.some(allowed => path === allowed || path.startsWith(allowed.endsWith("/") ? allowed : allowed + "/")))) {
+          change.changedPaths.some(path => !isSafeRelativePath(path) || !task!.allowedPaths.some(allowed => path === allowed || path.startsWith(allowed.endsWith("/") ? allowed : allowed + "/")))) {
         await outcome("blocked", "Workspace changes violate base SHA, file budget, or path allowlist.");
         return { cycleId, status: "blocked", task, change, reason: "Workspace changes exceeded policy." };
       }
@@ -153,7 +160,7 @@ export class AutonomousDevelopmentCoordinator {
         }
         change = await this.adapters.repair(plan, change, evidence, attempt + 1);
         if (change.baseSha !== snapshot.baseSha || change.changedPaths.length > Math.min(task.budget.maxFiles, this.policy.maxFilesChanged) ||
-            change.changedPaths.some(path => !task!.allowedPaths.some(allowed => path === allowed || path.startsWith(allowed.endsWith("/") ? allowed : allowed + "/")))) {
+            change.changedPaths.some(path => !isSafeRelativePath(path) || !task!.allowedPaths.some(allowed => path === allowed || path.startsWith(allowed.endsWith("/") ? allowed : allowed + "/")))) {
           await outcome("blocked", "Repair exceeded the original task scope.");
           return { cycleId, status: "blocked", task, change, evidence, reason: "Repair exceeded policy." };
         }
