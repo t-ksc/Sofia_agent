@@ -1,0 +1,33 @@
+name: Sofia Rust Core
+
+on:
+  pull_request:
+    paths:
+      - "rust/sofia-core/**"
+      - ".github/workflows/rust-core.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "rust/sofia-core/**"
+      - ".github/workflows/rust-core.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rust-core:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust/sofia-core
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
