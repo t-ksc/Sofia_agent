@@ -11,7 +11,7 @@ import type { RepositorySnapshot } from "./autonomous-development-coordinator.js
 const execFileAsync = promisify(execFile);
 const SECRET_PATH = /^(?:\.env(?:\..*)?|id_(?:rsa|ed25519)|credentials(?:\.json)?|secrets?(?:\.json|\.ya?ml)?|.*\.(?:pem|key|p12|pfx))$/i;
 const SAFE_COMMANDS = new Set(["npm", "pnpm", "yarn", "tsc"]);
-const SAFE_GIT = new Set(["init", "remote", "fetch", "checkout", "status", "diff", "add", "commit", "push", "rev-parse", "ls-files"]);
+const SAFE_GIT = new Set(["init", "remote", "fetch", "checkout", "status", "diff", "add", "commit", "push", "rev-parse", "ls-files", "config"]);
 
 export interface GitWorkspaceCommandResult {
   stdout: string;
@@ -37,6 +37,7 @@ export interface IsolatedGitWorkspace {
   git(args: string[]): Promise<GitWorkspaceCommandResult>;
   changedPaths(): Promise<string[]>;
   diffStat(): Promise<string>;
+  commit(message: string): Promise<string[]>;
   push(): Promise<void>;
   close(): Promise<void>;
 }
@@ -102,6 +103,7 @@ export async function createIsolatedGitWorkspace(
     execute(file, args, { cwd: root, timeout, maxBuffer, env });
   const git = async (args: string[]) => {
     if (!SAFE_GIT.has(args[0] ?? "")) throw new Error("Git command is not permitted in the isolated workspace.");
+    if (args[0] === "config" && !(args[1] === "--local" && ["user.name", "user.email"].includes(args[2] ?? ""))) throw new Error("Only local Git author identity configuration is permitted.");
     if (args.some(arg => arg.startsWith("--upload-pack") || arg.startsWith("--receive-pack") || arg === "--config-env")) {
       throw new Error("Unsafe Git option rejected.");
     }
@@ -163,6 +165,20 @@ export async function createIsolatedGitWorkspace(
     async diffStat() {
       ensureOpen();
       return assertSuccess(await git(["diff", "--stat", snapshot.baseSha + "...HEAD"]), "git diff stat").stdout;
+    },
+    async commit(message) {
+      ensureOpen();
+      const title = message.trim().replace(/[\\r\\n]+/g, " ").slice(0, 180);
+      if (!title) throw new Error("A non-empty commit message is required.");
+      assertSuccess(await git(["add", "--all"]), "git add");
+      const staged = assertSuccess(await git(["diff", "--cached", "--name-only"]), "git staged paths")
+        .stdout.split(/\\r?\\n/).filter(Boolean);
+      if (!staged.length) throw new Error("Refusing to create an empty workspace commit.");
+      if (staged.some(value => !safePath(value))) throw new Error("Staged changes contain a sensitive or unsafe path.");
+      assertSuccess(await git(["config", "--local", "user.name", "Sofia Agent"]), "git author name");
+      assertSuccess(await git(["config", "--local", "user.email", "sofia-agent[bot]@users.noreply.github.com"]), "git author email");
+      assertSuccess(await git(["commit", "-m", title]), "git commit");
+      return [...new Set(staged)].sort();
     },
     async push() {
       ensureOpen();
