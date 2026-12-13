@@ -7,7 +7,7 @@ import type {
 import type {
   AutonomousDevelopmentPolicy,
   AutonomousCycleResult,
-  type AutonomousDevelopmentAdapters,
+  AutonomousDevelopmentAdapters,
 } from "./autonomous-development-coordinator.js";
 import {
   createSofiaGitWorkspaceAdapters,
