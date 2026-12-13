@@ -1,6 +1,8 @@
 import {
   chooseRepositoryImprovementTask,
 } from "./repository-task-discovery.js";
+import type { BrainReasoner } from "../brain/types.js";
+import { createSofiaAutonomyPlanner } from "./brain-planner.js";
 import type {
   AutonomousDevelopmentAdapters,
   DevelopmentPlan,
@@ -19,7 +21,9 @@ export interface GitHubAutonomyAdapterOptions {
   /** Defaults to the repository's default branch. */
   baseBranch?: string;
   /** Inject Sofia's planner and isolated workspace implementation. */
-  plan(task: Task, snapshot: RepositorySnapshot): Promise<DevelopmentPlan>;
+  /** Supply either an existing planner callback or Sofia Brain reasoner. */
+  plan?(task: Task, snapshot: RepositorySnapshot): Promise<DevelopmentPlan>;
+  reasoner?: BrainReasoner;
   implement(plan: DevelopmentPlan, snapshot: RepositorySnapshot, attempt: number): Promise<RepositoryChange>;
   verify(plan: DevelopmentPlan, change: RepositoryChange): Promise<VerificationEvidence>;
   repair(plan: DevelopmentPlan, change: RepositoryChange, evidence: VerificationEvidence, attempt: number): Promise<RepositoryChange>;
@@ -66,6 +70,11 @@ export function createGitHubAutonomousDevelopmentAdapters(
   if (!owner || !name || extra.length || !options.token.trim()) {
     throw new Error("GitHub autonomy requires a valid owner/repository and token.");
   }
+  if (options.plan && options.reasoner) {
+    throw new Error("Configure either plan or reasoner, not both.");
+  }
+  const planTask = options.plan ?? (options.reasoner ? createSofiaAutonomyPlanner({ reasoner: options.reasoner }) : undefined);
+  if (!planTask) throw new Error("GitHub autonomy requires a plan callback or Sofia Brain reasoner.");
   const request = options.fetch ?? fetch;
   const api = async <T>(path: string, init: RequestInit = {}): Promise<T> => {
     const response = await request("https://api.github.com" + path, {
@@ -120,7 +129,7 @@ export function createGitHubAutonomousDevelopmentAdapters(
     async chooseTask(snapshot) {
       return chooseRepositoryImprovementTask(snapshot);
     },
-    plan: options.plan,
+    plan: (task, snapshot) => planTask(task, snapshot),
     implement: options.implement,
     verify: options.verify,
     repair: options.repair,
