@@ -18,12 +18,21 @@ caller-provided records only; it is not durable storage, semantic embedding sear
 or connected to Sofia's existing memory provider yet. Unit tests cover retrieval,
 replacement, deletion, stable ordering, tag search, and invalid bounds.
 
+## Code analysis module (experimental)
+
+`src/code_analysis.rs` scans source text for review signals including unsafe
+blocks, panic-prone calls, unfinished TODO/FIXME markers, and eval-like calls.
+The output includes rule IDs, severity, and line numbers. This is deliberately
+heuristic—not an AST/compiler analysis and not a security guarantee. It may produce
+false positives from comments/strings and miss obfuscated or indirect behavior.
+Source and line sizes and diagnostic count are bounded.
+
 ## Explicit non-goals (initial milestone)
 
 - Does not run tools or shell commands.
 - Does not connect to Sofia Brain, Memory, browser, or Railway.
 - Does not replace any existing TypeScript module.
-- Validation is not a sandbox and is not a guarantee that an allowlisted tool is safe.
+- Validation and heuristic analysis are not a sandbox or proof of safety.
 
 ## Build and test
 
