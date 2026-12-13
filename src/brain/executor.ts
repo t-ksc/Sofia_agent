@@ -19,7 +19,7 @@ import { ExecutionTrace, type ExecutionTraceEntry } from "./execution-trace.js";
 import type { BrainRunSnapshot } from "./run-state.js";
 import type { RepositoryMap } from "./repository-intelligence.js";
 import { compactRepositoryMap } from "./repository-intelligence.js";
-import { reviewCodeChange } from "../review/code-review.js";
+import { reviewCodeChangeWithRust } from "../review/code-review.js";
 import type { RunStore } from "./run-store.js";
 import type { ProjectMemoryEntry, ProjectMemoryStore } from "./project-memory.js";
 import type { EvolutionEngine } from "./evolution.js";
@@ -1087,7 +1087,7 @@ export class SofiaBrain {
               diffResult.ok && diffResult.data
                 ? JSON.stringify(diffResult.data)
                 : undefined;
-            const review = reviewCodeChange({
+            const review = await reviewCodeChangeWithRust({
               task: input.task,
               changedFiles,
               verification,
