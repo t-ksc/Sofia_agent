@@ -41,7 +41,6 @@ if (autonomyEnabled) {
   if (!Number.isSafeInteger(autonomyCommandTimeout) || autonomyCommandTimeout < 1_000 || autonomyCommandTimeout > 600_000) {
     throw new Error("SOFIA_AUTONOMY_COMMAND_TIMEOUT_MS must be between 1000 and 600000.");
   }
-  }
 }
 const autonomyHost = autonomyEnabled ? createSofiaGitHubAutonomyHost({
   github: {
