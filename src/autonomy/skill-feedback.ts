@@ -196,9 +196,24 @@ export async function proposeSkillImprovement(
     feedback: SkillFeedbackSummary;
   }) => Promise<{ candidate: LearnedSkillCandidate; rationale: string }>,
 ): Promise<SkillImprovementProposal | null> {
-  if (!current || !summary || summary.skillName !== current.name ||
-      summary.recommendation === "retain" || summary.recommendation === "insufficient-data" ||
-      summary.evidenceIds.length === 0 || digestSkillCandidate(current) !== summary.candidateDigest) {
+  // Treat the summary as untrusted input at this boundary. Only a coherent,
+  // digest-consistent review signal may trigger an improvement draft.
+  const summaryIsCoherent = Boolean(summary &&
+    Number.isSafeInteger(summary.total) && summary.total > 0 &&
+    Number.isSafeInteger(summary.succeeded) && summary.succeeded >= 0 &&
+    Number.isSafeInteger(summary.failed) && summary.failed >= 0 &&
+    Number.isSafeInteger(summary.aborted) && summary.aborted >= 0 &&
+    summary.succeeded + summary.failed + summary.aborted === summary.total &&
+    Number.isFinite(summary.successRate) &&
+    Math.abs(summary.successRate - summary.succeeded / summary.total) < 1e-9 &&
+    Number.isSafeInteger(summary.safetyIncidents) && summary.safetyIncidents >= 0 &&
+    /^[a-f0-9]{64}$/i.test(summary.candidateDigest) &&
+    summary.integrityValid === true &&
+    Array.isArray(summary.evidenceIds) && summary.evidenceIds.length > 0 &&
+    summary.evidenceIds.every((id) => typeof id === "string" && id.trim().length > 0));
+  if (!current || !summary || !summaryIsCoherent || summary.skillName !== current.name ||
+      summary.recommendation !== "review" || summary.safetyIncidents !== 0 ||
+      digestSkillCandidate(current) !== summary.candidateDigest) {
     return null;
   }
   const result = await propose({ current: structuredClone(current), feedback: structuredClone(summary) });
