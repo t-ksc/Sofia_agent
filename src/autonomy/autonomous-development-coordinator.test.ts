@@ -70,3 +70,28 @@ test("path escape is rejected before implementation", async () => {
   assert.equal(result.status, "blocked");
   assert.equal(implemented, false);
 });
+
+test("cross-platform unsafe task paths are rejected before implementation", async () => {
+  for (const unsafePath of ["src\\\\..\\\\secrets", "C:/secrets", "/etc/passwd", "src//file.ts", ""]) {
+    let implemented = false;
+    const coordinator = new AutonomousDevelopmentCoordinator(adapters({
+      chooseTask: async () => ({
+        id: "task-unsafe", title: "Unsafe", description: "Unsafe", risk: "low",
+        allowedPaths: [unsafePath], acceptanceCriteria: ["pass"],
+        budget: { maxFiles: 1, maxRepairAttempts: 0, timeoutMs: 1000 },
+      }),
+      implement: async (_plan, snap) => { implemented = true; return { branch: "x", baseSha: snap.baseSha, changedPaths: [], diffStat: "", workspaceId: "x" }; },
+    }), policy);
+    const result = await coordinator.runOnce();
+    assert.equal(result.status, "blocked", "path should be rejected: " + JSON.stringify(unsafePath));
+    assert.equal(implemented, false);
+  }
+});
+
+test("workspace changes with Windows path separators are rejected", async () => {
+  const coordinator = new AutonomousDevelopmentCoordinator(adapters({
+    implement: async (_plan, snap) => ({ branch: "x", baseSha: snap.baseSha, changedPaths: ["src\\\\feature\\\\index.ts"], diffStat: "", workspaceId: "x" }),
+  }), policy);
+  const result = await coordinator.runOnce();
+  assert.equal(result.status, "blocked");
+});
