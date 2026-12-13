@@ -28,7 +28,8 @@ const deps = await createSofiaAgentDependenciesWithSessions(workspace);
 const autonomyEnabled = process.env.SOFIA_AUTONOMY_ENABLED?.trim().toLowerCase() === "true";
 const autonomyToken = process.env.SOFIA_GITHUB_TOKEN?.trim();
 const autonomyRepository = process.env.SOFIA_AUTONOMY_REPOSITORY?.trim() || "t-ksc/Sofia_agent";
-const sandboxImage = process.env.SOFIA_SANDBOX_IMAGE?.trim() || "";\nconst autonomyCommandTimeout = Number(process.env.SOFIA_AUTONOMY_COMMAND_TIMEOUT_MS ?? 120_000);
+const sandboxImage = process.env.SOFIA_SANDBOX_IMAGE?.trim() || "";
+const autonomyCommandTimeout = Number(process.env.SOFIA_AUTONOMY_COMMAND_TIMEOUT_MS ?? 120_000);
 if (autonomyEnabled) {
   if (!autonomyToken) throw new Error("SOFIA_AUTONOMY_ENABLED requires SOFIA_GITHUB_TOKEN.");
   if (!/^.+@sha256:[a-f0-9]{64}$/i.test(sandboxImage)) {
@@ -252,11 +253,20 @@ const server = createSofiaApi(deps, {
 const port = Number(process.env.PORT ?? 3000);
 if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error("Invalid PORT.");
 server.on("close", () => {
+  void autonomyHost?.stop().catch(() => console.error("Autonomous development shutdown failed."));
   deps.closeSessionStore();
   void deps.closeBrowserProfiles?.().catch(() => console.error("Browser profile shutdown failed."));
 });
 server.listen(port, "0.0.0.0", () => {
   console.log("Sofia Agent API listening on port " + port);
+  if (autonomyHost) {
+    void autonomyHost.start().then(() => {
+      console.log("Sofia autonomous GitHub development stopped.");
+    }).catch((error) => {
+      console.error("Sofia autonomous development failed:", error instanceof Error ? error.name : "UnknownError");
+    });
+    console.log("Sofia autonomous GitHub development enabled (verified Draft PR only).");
+  }
   void telegramRuntime?.start().catch((error) => {
     console.error("Telegram integration failed to start:", error instanceof Error ? error.name : "UnknownError");
   });
@@ -264,6 +274,7 @@ server.listen(port, "0.0.0.0", () => {
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
     discordAbort.abort();
+    void autonomyHost?.stop().catch(() => console.error("Autonomous development shutdown failed."));
     if (typeof discordRecoveryTimer !== "undefined") clearInterval(discordRecoveryTimer);
     void discordTransport?.stop();
     void discordGatewayTransport?.stop();
