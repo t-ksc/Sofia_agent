@@ -93,8 +93,10 @@ test("falls back to persistent TypeScript memory when optional Rust ranking is u
   const root = await mkdtemp(path.join(os.tmpdir(), "sofia-memory-rust-fallback-"));
   const store = new FileProjectMemoryStore("rust-fallback-project", root);
   const previousEnabled = process.env.SOFIA_RUST_MEMORY_SEARCH_ENABLED;
+  const previousBinary = process.env.SOFIA_RUST_CORE_BINARY;
   process.env.SOFIA_RUST_MEMORY_SEARCH_ENABLED = "true";
-  // The default executable is intentionally absent in this isolated test.
+  // Pin a deliberately missing binary so the fallback test is deterministic.
+  process.env.SOFIA_RUST_CORE_BINARY = path.join(os.tmpdir(), "sofia-rust-core-not-built");
   try {
     await store.save(memoryEntryFromConvention("rust-fallback-project", "Run tests before every release"));
     const results = await store.find("tests before every release");
@@ -102,5 +104,7 @@ test("falls back to persistent TypeScript memory when optional Rust ranking is u
   } finally {
     if (previousEnabled === undefined) delete process.env.SOFIA_RUST_MEMORY_SEARCH_ENABLED;
     else process.env.SOFIA_RUST_MEMORY_SEARCH_ENABLED = previousEnabled;
+    if (previousBinary === undefined) delete process.env.SOFIA_RUST_CORE_BINARY;
+    else process.env.SOFIA_RUST_CORE_BINARY = previousBinary;
   }
 });
