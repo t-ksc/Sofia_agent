@@ -73,3 +73,38 @@ test("GitHub adapters reject draft publication without verification evidence", a
     { passed: false, checks: [], evidenceIds: [] },
   ), /requires passing/);
 });
+
+
+test("GitHub adapters can plan directly through Sofia BrainReasoner", async () => {
+  const adapters = createGitHubAutonomousDevelopmentAdapters({
+    repository: "acme/sofia",
+    token: "test-token",
+    fetch: async () => new Response("{}", { status: 200 }),
+    reasoner: {
+      async prepare(_request, options) {
+        return {
+          inputTokens: 12,
+          async invoke(args) {
+            args.signal.throwIfAborted();
+            return {
+              value: { steps: ["Inspect the failing check", "Implement the smallest fix"], rollback: "Revert the isolated branch" },
+              usage: { inputTokens: 12, outputTokens: 20 },
+            };
+          },
+        };
+      },
+      },
+  });
+  const task = { id: "issue-9", title: "Fix check", description: "Fix failing check", risk: "medium" as const, acceptanceCriteria: ["check passes"] };
+  const plan = await adapters.plan(task, {
+    repository: "acme/sofia",
+    baseBranch: "main",
+    baseSha: "b".repeat(40),
+    openPullRequestTitles: [],
+    failingChecks: [{ name: "typecheck" }],
+    issues: [],
+  });
+  assert.equal(plan.id, task.id);
+  assert.equal(plan.steps.length, 2);
+  assert.equal(plan.rollback, "Revert the isolated branch");
+});
