@@ -1,10 +1,11 @@
-pub mod memory;
-
 //! Sofia Rust Core: deterministic validation for agent execution contracts.
 //!
 //! This crate is deliberately additive. It does not execute tools, access memory,
 //! or change Sofia's existing TypeScript runtime. The API is designed as a narrow
 //! contract that the existing runtime can call through a JSON-lines process bridge.
+
+pub mod code_analysis;
+pub mod memory;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
