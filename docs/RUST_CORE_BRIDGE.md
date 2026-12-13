@@ -14,7 +14,8 @@ cargo build --release --manifest-path rust/sofia-core/Cargo.toml
 
 The default bridge path is
 `rust/sofia-core/target/release/sofia-core` (or `sofia-core.exe` on Windows).
-Set `binaryPath` to an absolute path when packaging the binary elsewhere.
+Set `binaryPath` or `SOFIA_RUST_CORE_BINARY` to an absolute path when packaging
+the binary elsewhere.
 
 ## TypeScript API
 
