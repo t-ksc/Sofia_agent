@@ -181,3 +181,18 @@ export async function createIsolatedGitWorkspace(
 export function isSafeGitWorkspacePath(value: string): boolean {
   return safePath(value);
 }
+
+/** Run one complete task against a disposable checkout and always remove it afterward. */
+export async function withIsolatedGitWorkspace<T>(
+  snapshot: RepositorySnapshot,
+  taskId: string,
+  options: IsolatedGitWorkspaceOptions,
+  operation: (workspace: IsolatedGitWorkspace) => Promise<T>,
+): Promise<T> {
+  const workspace = await createIsolatedGitWorkspace(snapshot, taskId, options);
+  try {
+    return await operation(workspace);
+  } finally {
+    await workspace.close();
+  }
+}
