@@ -19,7 +19,7 @@ function adapters(overrides: Partial<AutonomousDevelopmentAdapters> = {}): Auton
       budget: { maxFiles: 2, maxRepairAttempts: 1, timeoutMs: 30_000 },
     }),
     plan: async task => ({ ...task, steps: ["implement"], rollback: "revert branch" }),
-    implement: async (_plan, snap) => ({ branch: "autonomy/task-1", baseSha: snap.baseSha, changedPaths: ["src/feature/index.ts"], diffStat: "1 file changed", workspaceId: "workspace-1" }),
+    implement: async (_plan, snap) => ({ branch: "autonomy/task-1", baseSha: snap.baseSha, changedPaths: ["src/feature/index.ts"], diffStat: "1 file changed" }),
     verify: async () => ({ passed: true, checks: [{ name: "test", exitCode: 0, summary: "passed" }], evidenceIds: ["host-evidence-1"] }),
     repair: async (_plan, change) => change,
     publishDraft: async () => ({ url: "https://github.com/owner/repo/pull/1", number: 1, draft: true }),
@@ -64,7 +64,7 @@ test("path escape is rejected before implementation", async () => {
       allowedPaths: ["../outside"], acceptanceCriteria: ["pass"],
       budget: { maxFiles: 1, maxRepairAttempts: 0, timeoutMs: 1000 },
     }),
-    implement: async (_plan, snap) => { implemented = true; return { branch: "x", baseSha: snap.baseSha, changedPaths: [], diffStat: "", workspaceId: "x" }; },
+    implement: async (_plan, snap) => { implemented = true; return { branch: "x", baseSha: snap.baseSha, changedPaths: [], diffStat: "" }; },
   }), policy);
   const result = await coordinator.runOnce();
   assert.equal(result.status, "blocked");
