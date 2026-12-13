@@ -140,3 +140,6 @@ export type { RepositoryImprovementCandidate } from "./autonomy/repository-task-
 
 export { AutonomousDevelopmentRuntime } from "./autonomy/autonomous-development-runtime.js";
 export type { AutonomousDevelopmentRuntimeOptions } from "./autonomy/autonomous-development-runtime.js";
+
+export { createGitHubAutonomousDevelopmentAdapters } from "./autonomy/github-adapters.js";
+export type { GitHubAutonomyAdapterOptions } from "./autonomy/github-adapters.js";
