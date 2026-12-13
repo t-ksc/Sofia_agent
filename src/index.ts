@@ -146,3 +146,17 @@ export type { GitHubAutonomyAdapterOptions } from "./autonomy/github-adapters.js
 
 export { createGitHubAutonomousDevelopmentHost } from "./autonomy/github-execution-host.js";
 export type { GitHubAutonomousDevelopmentHostOptions } from "./autonomy/github-execution-host.js";
+
+export { createSofiaAutonomyPlanner } from "./autonomy/brain-planner.js";
+export type { SofiaAutonomyPlannerOptions } from "./autonomy/brain-planner.js";
+
+export type { BrainReasoner, PreparedInference } from "./brain/types.js";
+
+export { createIsolatedGitWorkspace, withIsolatedGitWorkspace, isSafeGitWorkspacePath } from "./autonomy/isolated-git-workspace.js";
+export type { IsolatedGitWorkspace, IsolatedGitWorkspaceOptions, GitWorkspaceCommandResult } from "./autonomy/isolated-git-workspace.js";
+
+export { createSofiaGitWorkspaceAdapters } from "./autonomy/sofia-git-workspace-adapter.js";
+export type { SofiaGitWorkspaceAdapterOptions } from "./autonomy/sofia-git-workspace-adapter.js";
+
+export { createSofiaGitHubAutonomyHost } from "./autonomy/sofia-github-autonomy-host.js";
+export type { SofiaGitHubAutonomyHostOptions } from "./autonomy/sofia-github-autonomy-host.js";

@@ -1,4 +1,6 @@
 import { mkdirSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import path from "node:path";
 import { createSofiaApi } from "./server.js";
 import { FileRunRecordStore } from "./run-record-store.js";
@@ -10,7 +12,9 @@ import { FileChatMessageDeduplicator } from "../integrations/file-chat-deduplica
 import { createDiscordSharedChatHandler } from "../integrations/messaging/discord-shared-chat-handler.js";
 import { parseDiscordIdAllowlist } from "../integrations/messaging/discord-allowlist.js";
 import { createTelegramMessagingRuntime } from "../integrations/messaging/telegram-runtime.js";
+import { createSofiaGitHubAutonomyHost } from "../autonomy/sofia-github-autonomy-host.js";
 
+const execFileAsync = promisify(execFile);
 const processStartedAt = Date.now();
 const workspace = path.resolve(process.env.SOFIA_WORKSPACE ?? process.cwd());
 const apiKey = process.env.SOFIA_API_KEY?.trim();
@@ -21,6 +25,50 @@ const runStoreDirectory = path.resolve(
 );
 mkdirSync(runStoreDirectory, { recursive: true, mode: 0o700 });
 const deps = await createSofiaAgentDependenciesWithSessions(workspace);
+
+// Autonomous repository development is opt-in and fails closed. It never merges
+// or deploys; its only publication path is a verified GitHub Draft PR.
+const autonomyEnabled = process.env.SOFIA_AUTONOMY_ENABLED?.trim().toLowerCase() === "true";
+const autonomyToken = process.env.SOFIA_GITHUB_TOKEN?.trim();
+const autonomyRepository = process.env.SOFIA_AUTONOMY_REPOSITORY?.trim() || "t-ksc/Sofia_agent";
+const sandboxImage = process.env.SOFIA_SANDBOX_IMAGE?.trim() || "";
+const autonomyCommandTimeout = Number(process.env.SOFIA_AUTONOMY_COMMAND_TIMEOUT_MS ?? 120_000);
+if (autonomyEnabled) {
+  if (!autonomyToken) throw new Error("SOFIA_AUTONOMY_ENABLED requires SOFIA_GITHUB_TOKEN.");
+  if (process.env.SOFIA_SANDBOX_MODE?.trim().toLowerCase() !== "docker") {
+    throw new Error("SOFIA_AUTONOMY_ENABLED requires SOFIA_SANDBOX_MODE=docker; host command execution is prohibited.");
+  }
+  if (!/^.+@sha256:[a-f0-9]{64}$/i.test(sandboxImage)) {
+    throw new Error("SOFIA_AUTONOMY_ENABLED requires SOFIA_SANDBOX_IMAGE pinned by SHA-256.");
+  }
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(autonomyRepository)) {
+    throw new Error("SOFIA_AUTONOMY_REPOSITORY must use owner/repository form.");
+  }
+  if (!Number.isSafeInteger(autonomyCommandTimeout) || autonomyCommandTimeout < 1_000 || autonomyCommandTimeout > 600_000) {
+    throw new Error("SOFIA_AUTONOMY_COMMAND_TIMEOUT_MS must be between 1000 and 600000.");
+  }
+}
+const autonomyHost = autonomyEnabled ? createSofiaGitHubAutonomyHost({
+  github: {
+    repository: autonomyRepository,
+    token: autonomyToken!,
+    ...(process.env.SOFIA_AUTONOMY_BASE_BRANCH?.trim()
+      ? { baseBranch: process.env.SOFIA_AUTONOMY_BASE_BRANCH.trim() }
+      : {}),
+  },
+  policy: {
+    enabled: true,
+    requireDraftPullRequest: true,
+    allowMerge: false,
+    allowProductionDeploy: false,
+  },
+  workspace: {
+    workspace: {
+      commandTimeoutMs: autonomyCommandTimeout,
+    },
+  },
+  runner: { pauseMs: 60_000 },
+}) : undefined;
 // Telegram is an optional, explicitly enabled bridge into the existing Sofia API/Core.
 const telegramRuntime = createTelegramMessagingRuntime(process.env, workspace);
 
@@ -214,11 +262,25 @@ const server = createSofiaApi(deps, {
 const port = Number(process.env.PORT ?? 3000);
 if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error("Invalid PORT.");
 server.on("close", () => {
+  void autonomyHost?.stop().catch(() => console.error("Autonomous development shutdown failed."));
   deps.closeSessionStore();
   void deps.closeBrowserProfiles?.().catch(() => console.error("Browser profile shutdown failed."));
 });
 server.listen(port, "0.0.0.0", () => {
   console.log("Sofia Agent API listening on port " + port);
+  if (autonomyHost) {
+    void (async () => {
+      // Preflight the Docker daemon and immutable image before spending model
+      // budget or creating a task branch. The verifier uses --pull=never.
+      await execFileAsync("docker", ["info", "--format", "{{.ServerVersion}}"], { timeout: 5_000, maxBuffer: 64 * 1024 });
+      await execFileAsync("docker", ["image", "inspect", sandboxImage], { timeout: 5_000, maxBuffer: 64 * 1024 });
+      console.log("Sofia autonomous GitHub development enabled (verified Draft PR only).");
+      await autonomyHost.start();
+      console.log("Sofia autonomous GitHub development stopped.");
+    })().catch((error) => {
+      console.error("Sofia autonomous development unavailable; no cycle was started:", error instanceof Error ? error.name : "UnknownError");
+    });
+  }
   void telegramRuntime?.start().catch((error) => {
     console.error("Telegram integration failed to start:", error instanceof Error ? error.name : "UnknownError");
   });
@@ -226,6 +288,7 @@ server.listen(port, "0.0.0.0", () => {
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
     discordAbort.abort();
+    void autonomyHost?.stop().catch(() => console.error("Autonomous development shutdown failed."));
     if (typeof discordRecoveryTimer !== "undefined") clearInterval(discordRecoveryTimer);
     void discordTransport?.stop();
     void discordGatewayTransport?.stop();
