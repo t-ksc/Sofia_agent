@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 
 export type RustCoreCommand = "validate" | "authorize" | "analyze";
 
@@ -136,7 +136,6 @@ export class RustCoreBridge {
       const stderr: Buffer[] = [];
       let outputBytes = 0;
       let settled = false;
-      let timedOut = false;
 
       const cleanup = () => {
         clearTimeout(timer);
@@ -151,7 +150,6 @@ export class RustCoreBridge {
       };
       const onAbort = () => fail(new RustCoreBridgeError("Rust Core request was aborted", "ABORTED"));
       const timer = setTimeout(() => {
-        timedOut = true;
         fail(new RustCoreBridgeError("Rust Core request timed out", "TIMEOUT"));
       }, this.timeoutMs);
       timer.unref();
@@ -182,7 +180,7 @@ export class RustCoreBridge {
           result = JSON.parse(output) as T;
         } catch (error) {
           reject(new RustCoreBridgeError(
-            errorOutput || (timedOut ? "Rust Core timed out" : "Rust Core returned invalid JSON"),
+            errorOutput || "Rust Core returned invalid JSON",
             "INVALID_JSON",
             { cause: error },
           ));
