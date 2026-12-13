@@ -12,7 +12,7 @@ import {
 import { runVerification } from "./verification.js";
 import { diagnosisFromFailure, failureEvidenceFromVerification, preferredStrategy } from "./failure-analysis.js";
 import { compactSkillContext, matchSkills } from "./skills.js";
-import type { LearnedSkillCandidate, SkillLedger } from "./learning.js";
+import { buildSkillCandidate, type LearnedSkillCandidate, type SkillLedger } from "./learning.js";
 import { compactProjectContext, type ProjectContext } from "./project-context.js";
 import { isSubagentToolAllowed, roleForTask, subagentToolCatalog, type SubagentRuntime, type SubagentResult } from "./subagents.js";
 import { ExecutionTrace, type ExecutionTraceEntry } from "./execution-trace.js";
@@ -1282,15 +1282,13 @@ export class SofiaBrain {
         const last = this.diagnoses[this.diagnoses.length - 1]!;
         const strategy = this.decisions[this.decisions.length - 1]?.strategy ?? "fix-implementation";
         const evidenceIds = verification.flatMap((item) => item.evidenceIds);
-        const learnedCandidate: LearnedSkillCandidate = {
-          name: "repair-" + last.category,
-          trigger: last.message.slice(0, 240),
+        const learnedCandidate = buildSkillCandidate({
           category: last.category,
           strategy,
-          procedure: ["inspect trusted failure evidence", "apply the successful repair strategy", "run the failing verification", "confirm full verification passes"],
-          verification: verification.map((item) => item.criterionId),
+          message: last.message,
           evidenceIds,
-        };
+        });
+        learnedCandidate.verification = verification.map((item) => String(item.criterionId).slice(0, 200)).slice(0, 40);
         // Learning is opt-in: absence of an explicit host approval callback must fail closed.
         let mayActivate = false;
         if (this.dependencies.onSkillCandidate) {
