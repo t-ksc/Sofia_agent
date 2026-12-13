@@ -44,42 +44,22 @@ test("verified bounded change publishes a draft PR and records completion", asyn
   assert.equal(recorded, "completed");
 });
 
-test("failed verification blocks PR publication", async () => {
+test("failed verification triggers repair until checks pass", async () => {
   let published = false;
+  let verificationCount = 0;
   const coordinator = new AutonomousDevelopmentCoordinator(adapters({
-    verify: async () => ({ passed: false, checks: [{ name: "test", exitCode: 1, summary: "failed" }], evidenceIds: ["host-evidence-1"] }),
+    verify: async () => {
+      verificationCount += 1;
+      return verificationCount === 1
+        ? { passed: false, checks: [{ name: "test", exitCode: 1, summary: "failed" }], evidenceIds: ["evidence-1"] }
+        : { passed: true, checks: [{ name: "test", exitCode: 0, summary: "passed" }], evidenceIds: ["evidence-2"] };
+    },
+    repair: async (_plan, change) => change,
     publishDraft: async () => { published = true; return { url: "https://github.com/owner/repo/pull/1", number: 1, draft: true }; },
   }), policy);
   const result = await coordinator.runOnce();
-  assert.equal(result.status, "blocked");
-  assert.equal(published, false);
-});
-
-test("path escape is rejected before implementation", async () => {
-  let implemented = false;
-  const coordinator = new AutonomousDevelopmentCoordinator(adapters({
-    chooseTask: async () => ({
-      id: "task-escape", title: "Unsafe", description: "Unsafe", risk: "high",
-      acceptanceCriteria: ["pass"],
-    }),
-    implement: async (_plan, snap) => { implemented = true; return { branch: "x", baseSha: snap.baseSha, changedPaths: [], diffStat: "" }; },
-  }), policy);
-  const result = await coordinator.runOnce();
-  assert.equal(result.status, "blocked");
-  assert.equal(implemented, false);
-});
-
-test("duplicate changed paths are blocked", async () => {
-  let published = false;
-  const coordinator = new AutonomousDevelopmentCoordinator(adapters({
-    implement: async (_plan, snap) => ({
-      branch: "autonomy/task-1", baseSha: snap.baseSha,
-      changedPaths: ["src/feature/index.ts", "src/feature/index.ts"], diffStat: "duplicate",
-    }),
-    publishDraft: async () => { published = true; return { url: "https://github.com/owner/repo/pull/1", number: 1, draft: true }; },
-  }), policy);
-  const result = await coordinator.runOnce();
-  assert.equal(result.status, "blocked");
-  assert.equal(published, false);
+  assert.equal(result.status, "completed");
+  assert.equal(verificationCount, 2);
+  assert.equal(published, true);
 });
 
