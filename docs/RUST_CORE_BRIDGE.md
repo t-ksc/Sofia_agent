@@ -41,11 +41,13 @@ structured outcomes; callers must inspect both the report and exitCode.
 
 ## Integration boundary
 
-This bridge is an explicit opt-in API. It is not wired into Brain's production
-ToolGateway or memory provider yet. Until a caller deliberately supplies the
-bridge and handles its structured result, Sofia's existing TypeScript execution
-path is unchanged. Keep existing TypeScript authorization and approval checks
-authoritative; Rust output is an additional policy signal, not a bypass.
+The bridge is integrated as an optional advisory pass in Brain code review. Set
+`SOFIA_RUST_CORE_ENABLED=true` and build/package the `sofia-core` executable at
+the default path to enable it. The Brain continues to use the existing TypeScript
+reviewer as the authority. Rust diagnostics are attached as non-blocking review
+findings; an unavailable binary or malformed report does not bypass verification
+or prevent the standard review from running. The Rust bridge is not wired into
+the production ToolGateway or the persistent memory provider.
 
 The Rust memory index is currently in-process and not durable. Do not treat it
 as a replacement for the existing persistent project-memory store.
