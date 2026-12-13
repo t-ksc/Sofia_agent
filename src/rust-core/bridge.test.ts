@@ -32,7 +32,7 @@ test("rejects an already-aborted request without spawning a process", async () =
 test("rejects oversized JSON before starting Rust Core", async () => {
   const bridge = new RustCoreBridge({
     binaryPath: "/does/not/need/to/exist",
-    maxOutputBytes: 16,
+    maxInputBytes: 16,
   });
   await assert.rejects(
     bridge.analyze("this source is larger than sixteen bytes"),
