@@ -60,7 +60,7 @@ test("workspace blocks unapproved commands and unsafe task identity", async () =
 
 test("workspace path policy excludes traversal, secrets, dependencies and Git metadata", () => {
   assert.equal(isSafeGitWorkspacePath("src/feature/index.ts"), true);
-  for (const path of ["../secret", "/etc/passwd", ".git/config", "node_modules/pkg/index.js", ".env", "src/id_rsa", "src/key.pem", "src\\windows.ts"]) {
+  for (const path of ["../secret", "/etc/passwd", ".git/config", "node_modules/pkg/index.js", ".env", "src/id_rsa", "src/key.pem", ".npmrc", ".sofia/evolution.json", "dist/index.js", "src\\windows.ts"]) {
     assert.equal(isSafeGitWorkspacePath(path), false, path);
   }
 });
