@@ -154,3 +154,6 @@ export type { BrainReasoner, PreparedInference } from "./brain/types.js";
 
 export { createIsolatedGitWorkspace, withIsolatedGitWorkspace, isSafeGitWorkspacePath } from "./autonomy/isolated-git-workspace.js";
 export type { IsolatedGitWorkspace, IsolatedGitWorkspaceOptions, GitWorkspaceCommandResult } from "./autonomy/isolated-git-workspace.js";
+
+export { createSofiaGitWorkspaceAdapters } from "./autonomy/sofia-git-workspace-adapter.js";
+export type { SofiaGitWorkspaceAdapterOptions } from "./autonomy/sofia-git-workspace-adapter.js";
