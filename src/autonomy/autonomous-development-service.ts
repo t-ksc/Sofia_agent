@@ -105,7 +105,12 @@ export class AutonomousDevelopmentService {
       await this.options.onCycle?.(result);
     } catch (error) {
       this.consecutiveFailures += 1;
-      // Observability callbacks must not escape the lifecycle loop and create an unhandled rejection.\n      try {\n        await this.options.onError?.(error);\n      } catch {\n        // Preserve the original cycle failure; callback failures are intentionally isolated.\n      }
+      // Observability callbacks must not escape the lifecycle loop and create an unhandled rejection.
+      try {
+        await this.options.onError?.(error);
+      } catch {
+        // Preserve the original cycle failure; callback failures are intentionally isolated.
+      }
       if (this.consecutiveFailures >= this.maxConsecutiveFailures) {
         this.pauseReason = "Paused after " + this.consecutiveFailures + " consecutive service errors.";
       }
