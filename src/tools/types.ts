@@ -12,8 +12,25 @@ export interface SofiaTool {
 export interface ToolRegistry { get(name: string): SofiaTool | undefined; list(): SofiaTool[]; }
 export class MapToolRegistry implements ToolRegistry {
   constructor(private readonly tools: SofiaTool[]) {}
-  get(name: string): SofiaTool | undefined { return this.tools.find(tool => tool.name === name); }
-  list(): SofiaTool[] { return [...this.tools]; }
+  get(name: string): SofiaTool | undefined {
+    const exact = this.tools.find((tool) => tool.name === name);
+    if (exact) return exact;
+    // Backward-compatible model/tool-call name used by earlier Sofia prompts.
+    if (name === "browser.navigate") return this.tools.find((tool) => tool.name === "browser.goto");
+    return undefined;
+  }
+  list(): SofiaTool[] {
+    const tools = [...this.tools];
+    const navigateAlias = this.tools.find((tool) => tool.name === "browser.goto");
+    if (navigateAlias && !tools.some((tool) => tool.name === "browser.navigate")) {
+      tools.push({
+        ...navigateAlias,
+        name: "browser.navigate",
+        description: "Compatibility alias for browser.goto. Navigate an existing browser page.",
+      });
+    }
+    return tools;
+  }
 }
 
 /** Validate untrusted model-produced arguments against the supported JSON Schema subset. */
