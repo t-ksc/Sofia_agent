@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { join } from "node:path";
 
-export type RustCoreCommand = "validate" | "authorize" | "analyze";
+export type RustCoreCommand = "validate" | "authorize" | "analyze" | "memory-search";
 
 export interface RustCoreBridgeOptions {
   /** Absolute path to a prebuilt sofia-core executable. */
@@ -102,7 +102,7 @@ export class RustCoreBridge {
     return this.invoke<T>("authorize", request, signal);
   }
 
-  analyze<T = unknown>(source: string, signal?: AbortSignal): Promise<RustCoreResponse<T>> {
+  memorySearch<T = unknown>(request: { query: string; records: Array<{ id: string; text: string; tags?: string[] }>; limit: number }, signal?: AbortSignal): Promise<RustCoreResponse<T>> {\n    return this.invoke<T>("memory-search", request, signal);\n  }\n\n  analyze<T = unknown>(source: string, signal?: AbortSignal): Promise<RustCoreResponse<T>> {
     if (typeof source !== "string") {
       return Promise.reject(new RustCoreBridgeError("source must be a string", "INVALID_OPTIONS"));
     }
