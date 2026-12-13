@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - "rust/sofia-core/**"
+      - "src/rust-core/**"
+      - "docs/RUST_CORE_BRIDGE.md"
       - ".github/workflows/rust-core.yml"
   push:
     branches:
@@ -31,3 +33,17 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+
+  typescript-bridge:
+    name: TypeScript bridge
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npx tsx --test src/rust-core/bridge.test.ts
