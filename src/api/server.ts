@@ -118,7 +118,7 @@ function integerSetting(
 }
 
 function pathEventsId(url: string): string | null {
-  const match = url.match(/^\\/v1\\/agent\\/runs\\/([^/?]+)\\/events$/);
+  const match = url.match(/^\/v1\/agent\/runs\/([^/?]+)\/events$/);
   return match?.[1] ?? null;
 }
 
