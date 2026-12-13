@@ -1,12 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createGitHubAutonomousDevelopmentHost } from "./github-execution-host.js";
+import type { ImprovementTask, DevelopmentPlan, RepositorySnapshot, RepositoryChange } from "./autonomous-development-coordinator.js";
 
 const callbacks = {
-  plan: async (task: Parameters<NonNullable<Parameters<typeof createGitHubAutonomousDevelopmentHost>[0]["github"]["plan"]>>[0]) => ({ ...task, steps: ["inspect"], rollback: "revert" }),
-  implement: async (_plan: unknown, snapshot: { baseSha: string }) => ({ branch: "sofia/change", baseSha: snapshot.baseSha, changedPaths: ["src/change.ts"], diffStat: "1 file changed" }),
+  plan: async (task: ImprovementTask, _snapshot: RepositorySnapshot): Promise<DevelopmentPlan> => ({ ...task, steps: ["inspect"], rollback: "revert" }),
+  implement: async (_plan: DevelopmentPlan, snapshot: RepositorySnapshot): Promise<RepositoryChange> => ({ branch: "sofia/change", baseSha: snapshot.baseSha, changedPaths: ["src/change.ts"], diffStat: "1 file changed" }),
   verify: async () => ({ passed: true, checks: [{ name: "test", exitCode: 0, summary: "passed" }], evidenceIds: ["test-run"] }),
-  repair: async (_plan: unknown, change: { branch: string; baseSha: string; changedPaths: string[]; diffStat: string }) => change,
+  repair: async (_plan: DevelopmentPlan, change: RepositoryChange) => change,
   recordOutcome: async () => undefined,
 };
 
