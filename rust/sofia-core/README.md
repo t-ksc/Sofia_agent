@@ -51,7 +51,9 @@ From this directory:
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
-cargo run --quiet < request.json
+cargo run --quiet -- validate < request.json
+cargo run --quiet -- authorize < authorization.json
+cargo run --quiet -- analyze < source.json
 ```
 
 ## Request shape
@@ -70,6 +72,12 @@ cargo run --quiet < request.json
 }
 ```
 
-The response is a JSON `ValidationReport`. Non-valid requests return a non-zero
-process exit code. The caller must still enforce Sofia's existing authorization,
-tool gateway, and execution policies.
+The default `validate` command preserves the original JSON request contract and
+returns a `ValidationReport`. The `authorize` command accepts an object with
+`call`, `policies`, and `context`; the `analyze` command accepts
+`{"source":"..."}`. All commands read bounded JSON from stdin and emit JSON to
+stdout. Denied/invalid requests return a non-zero exit code. The caller must still
+enforce Sofia's existing authorization, tool gateway, and execution policies.
+
+The Rust CLI is a local subprocess contract only. No TypeScript adapter is wired
+in yet, so Sofia's production execution path remains unchanged.
