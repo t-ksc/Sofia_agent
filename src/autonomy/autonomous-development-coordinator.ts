@@ -18,6 +18,10 @@ export interface ImprovementTask {
   description: string;
   risk: "low" | "medium" | "high";
   acceptanceCriteria: string[];
+  /** Optional path allowlist supplied by repository task discovery or the planner. */
+  allowedPaths?: string[];
+  /** Per-task execution budget; repair attempts default to three when omitted. */
+  budget?: { maxFiles?: number; maxRepairAttempts?: number };
 }
 export interface DevelopmentPlan extends ImprovementTask {
   steps: string[];
@@ -120,6 +124,16 @@ export class AutonomousDevelopmentCoordinator {
         await outcome("blocked", "Task metadata or acceptance criteria are invalid.");
         return { cycleId, status: "blocked", task, reason: "Invalid task metadata." };
       }
+      const maxFiles = task.budget?.maxFiles ?? 20;
+      const maxRepairAttempts = task.budget?.maxRepairAttempts ?? 3;
+      if (!Number.isSafeInteger(maxFiles) || maxFiles < 1 || !Number.isSafeInteger(maxRepairAttempts) || maxRepairAttempts < 0) {
+        await outcome("blocked", "Task execution budget is invalid.");
+        return { cycleId, status: "blocked", task, reason: "Invalid task execution budget." };
+      }
+      if (task.allowedPaths?.some(path => !isSafeRepositoryPath(path))) {
+        await outcome("blocked", "Task contains an unsafe allowed path.");
+        return { cycleId, status: "blocked", task, reason: "Unsafe task path allowlist." };
+      }
       const plan = await this.adapters.plan(task, snapshot);
       if (plan.id !== task.id) {
         await outcome("blocked", "Planner changed task identity.");
@@ -127,27 +141,42 @@ export class AutonomousDevelopmentCoordinator {
       }
       checkCancelled();
       change = await this.adapters.implement(plan, snapshot, 0);
+      const validateChange = (candidate: RepositoryChange): string | undefined => {
+        if (candidate.baseSha !== snapshot!.baseSha) return "Repository change was based on a stale snapshot.";
+        if (!candidate.branch.trim() || candidate.changedPaths.length === 0 || candidate.changedPaths.length > maxFiles) return "Repository change exceeded its file or branch budget.";
+        if (candidate.changedPaths.some(path => !isSafeRepositoryPath(path))) return "Repository change contains an unsafe path.";
+        if (task!.allowedPaths?.length && candidate.changedPaths.some(path => !task!.allowedPaths!.some(allowed => path === allowed || path.startsWith(allowed.replace(/\\/$/, "") + "/")))) return "Repository change modified a path outside the task allowlist.";
+        return undefined;
+      };
+      const initialChangeError = validateChange(change);
+      if (initialChangeError) {
+        await outcome("blocked", initialChangeError);
+        return { cycleId, status: "blocked", task, change, reason: initialChangeError };
+      }
       if (change.baseSha !== snapshot.baseSha) {
         await outcome("blocked", "Repository change was based on a stale snapshot.");
         return { cycleId, status: "blocked", task, change, reason: "Stale base commit." };
       }
-      const retries = Number.POSITIVE_INFINITY;
-      for (let attempt = 0; attempt <= retries; attempt += 1) {
+      let verified = false;
+      for (let attempt = 0; attempt <= maxRepairAttempts; attempt += 1) {
         checkCancelled();
         evidence = await this.adapters.verify(plan, change);
-        if (evidence.passed && evidence.checks.length > 0 &&
-            evidence.checks.every(check => check.exitCode === 0) && evidence.evidenceIds.length > 0) break;
-
+        verified = evidence.passed && evidence.checks.length > 0 &&
+          evidence.checks.every(check => check.exitCode === 0) && evidence.evidenceIds.length > 0;
+        if (verified) break;
+        if (attempt === maxRepairAttempts) break;
         change = await this.adapters.repair(plan, change, evidence, attempt + 1);
-        if (change.baseSha !== snapshot.baseSha) {
-          await outcome("blocked", "Repair returned a stale base commit.");
-          return { cycleId, status: "blocked", task, change, evidence, reason: "Repair stale base commit." };
+        const repairError = validateChange(change);
+        if (repairError) {
+          await outcome("blocked", repairError);
+          return { cycleId, status: "blocked", task, change, evidence, reason: repairError };
         }
       }
       checkCancelled();
-      if (!evidence?.passed || evidence.checks.some(check => check.exitCode !== 0) || evidence.evidenceIds.length === 0) {
-        await outcome("blocked", "Evidence was insufficient for publication.");
-        return { cycleId, status: "blocked", task, change, evidence, reason: "Evidence insufficient." };
+      if (!verified || !evidence?.passed || evidence.checks.some(check => check.exitCode !== 0) || evidence.evidenceIds.length === 0) {
+        const reason = "Verification did not pass within the task repair budget (" + maxRepairAttempts + " repairs).";
+        await outcome("blocked", reason);
+        return { cycleId, status: "blocked", task, change, evidence, reason };
       }
       pullRequest = await this.adapters.publishDraft(plan, change, evidence);
       if (!pullRequest.draft || !pullRequest.url.trim() || pullRequest.number < 1) {
@@ -168,4 +197,12 @@ export class AutonomousDevelopmentCoordinator {
         ...(evidence ? { evidence } : {}), reason: status + ": " + reason };
     }
   }
+}
+
+/** Reject traversal, absolute paths, Git internals, dependency trees and secret files. */
+function isSafeRepositoryPath(value: string): boolean {
+  if (!value.trim() || value.includes("\\\\") || value.startsWith("/") || /^[a-zA-Z]:/.test(value)) return false;
+  const segments = value.split("/");
+  if (segments.some(segment => !segment || segment === "." || segment === ".." || segment.toLowerCase() === ".git" || segment.toLowerCase() === "node_modules")) return false;
+  return !segments.some(segment => /^(?:\\.env(?:\\..*)?|id_(?:rsa|ed25519)|credentials(?:\\.json)?|secrets?(?:\\.json|\\.ya?ml)?|.*\\.(?:pem|key|p12|pfx))$/i.test(segment));
 }
