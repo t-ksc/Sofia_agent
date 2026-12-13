@@ -126,6 +126,8 @@ export interface TelegramMessagingEnvironment {
   SOFIA_API_BASE_URL?: string;
   RAILWAY_PUBLIC_DOMAIN?: string;
   SOFIA_CHAT_DEDUPE_DIR?: string;
+  SOFIA_OWNER_TELEGRAM_USER_ID?: string;
+  SOFIA_OWNER_TELEGRAM_CHAT_ID?: string;
 }
 
 /**
@@ -145,12 +147,15 @@ export function createTelegramMessagingRuntime(
   const token = env.TELEGRAM_BOT_TOKEN?.trim();
   const rawUsers = env.TELEGRAM_ALLOWED_USER_IDS?.trim();
   const rawChats = env.TELEGRAM_ALLOWED_CHAT_IDS?.trim();
+  const ownerUserId = env.SOFIA_OWNER_TELEGRAM_USER_ID?.trim();
+  const ownerChatId = env.SOFIA_OWNER_TELEGRAM_CHAT_ID?.trim();
+  const ownerModeRequested = ownerUserId !== undefined || ownerChatId !== undefined;
   const apiKey = env.SOFIA_API_KEY?.trim();
   const railwayDomain = env.RAILWAY_PUBLIC_DOMAIN?.trim();
   const baseUrl = env.SOFIA_API_BASE_URL?.trim() ||
     (railwayDomain ? "https://" + railwayDomain.replace(/^https?:\/\//i, "").replace(/\/$/, "") : "");
 
-  if (!token || !rawUsers || !rawChats || !apiKey || !baseUrl) {
+  if (!token || !rawUsers || !rawChats || !apiKey || !baseUrl || (ownerModeRequested && (!ownerUserId || !ownerChatId))) {
     onWarning("Telegram integration disabled: token, API connection, and explicit user/chat allowlists are required.");
     return undefined;
   }
@@ -158,6 +163,15 @@ export function createTelegramMessagingRuntime(
   try {
     const allowedUsers = parseTelegramUserAllowlist(rawUsers);
     const allowedChats = parseTelegramChatAllowlist(rawChats);
+    if (ownerModeRequested) {
+      if (!ownerUserId || !ownerChatId || !/^\\d{1,20}$/.test(ownerUserId) || ownerChatId !== ownerUserId) {
+        throw new Error("Owner-only Telegram mode requires matching private user and chat IDs.");
+      }
+      if (allowedUsers.size !== 1 || !allowedUsers.has(ownerUserId) ||
+          allowedChats.size !== 1 || !allowedChats.has(ownerChatId)) {
+        throw new Error("Owner-only Telegram mode requires both allowlists to contain only the owner ID.");
+      }
+    }
     const client = new SofiaClient({ apiKey, baseUrl });
     const accessPolicy = {
       isAllowed(input: { platform: "telegram" | "discord" | "slack"; senderId: string; conversationId: string }) {
@@ -173,6 +187,16 @@ export function createTelegramMessagingRuntime(
       client, accessPolicy, deduplicator, commandPrefix: "/run",
       onAccepted: ({ runId, runStatus, message }) => {
         onWarning("Telegram messaging event: telegram_run_accepted run_id=" + runId + " status=" + runStatus + ".");
+        if (ownerModeRequested && message.identity.userId === ownerUserId &&
+            message.identity.conversationId === ownerChatId) {
+          const taskSummary = String(redactSecrets(message.text)).replace(/[\\r\\n\\t]+/g, " ").slice(0, 600).trim();
+          void gateway?.send("telegram", {
+            conversationId: ownerChatId,
+            text: "🛠️ Sofia เริ่มดำเนินงานแล้ว\\nRun ID: " + runId +
+              "\\nสถานะ: " + runStatus +
+              (taskSummary ? "\\nงาน: " + taskSummary : ""),
+          }).catch(() => onWarning("Telegram owner development-start report delivery failed."));
+        }
         // Poll in the background so one long task does not block incoming Telegram updates.
         void reportTelegramRunCompletion({
           runId,
@@ -219,6 +243,8 @@ export function createTelegramMessagingRuntime(
       "TELEGRAM_ALLOWED_CHAT_IDS must be a comma-separated list of valid numeric IDs.",
       "TELEGRAM_ALLOWED_USER_IDS must not contain duplicate IDs.",
       "TELEGRAM_ALLOWED_CHAT_IDS must not contain duplicate IDs.",
+      "Owner-only Telegram mode requires matching private user and chat IDs.",
+      "Owner-only Telegram mode requires both allowlists to contain only the owner ID.",
       "Telegram bot token has an invalid format.",
       "Telegram poll timeout must be an integer between 1 and 50 seconds.",
     ].includes(error.message) ? error.message : "Telegram configuration validation failed; check required variable values and API URL format.";
