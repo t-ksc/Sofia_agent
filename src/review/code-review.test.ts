@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { reviewCodeChange } from "./code-review.js";
+import { reviewCodeChange, reviewCodeChangeWithRust } from "./code-review.js";
 
 const verification = [{
   criterionId: "typecheck",
@@ -50,4 +50,24 @@ test("code review rejects a coding task with no observed changes", () => {
   });
   assert.equal(result.approved, false);
   assert.equal(result.findings.some((item) => item.category === "scope"), true);
+});
+
+
+test("Rust Core review integration preserves the standard reviewer when disabled", async () => {
+  const previous = process.env.SOFIA_RUST_CORE_ENABLED;
+  process.env.SOFIA_RUST_CORE_ENABLED = "false";
+  try {
+    const input = {
+      task: "Implement the feature",
+      changedFiles: ["src/feature.ts"],
+      verification,
+      diff: "+export function feature() {}",
+    };
+    const standard = reviewCodeChange(input);
+    const integrated = await reviewCodeChangeWithRust(input);
+    assert.deepEqual(integrated, standard);
+  } finally {
+    if (previous === undefined) delete process.env.SOFIA_RUST_CORE_ENABLED;
+    else process.env.SOFIA_RUST_CORE_ENABLED = previous;
+  }
 });
