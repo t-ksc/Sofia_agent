@@ -4,6 +4,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sofia_core::{
     code_analysis::analyze_source,
+    memory::{MemoryIndex, MemoryRecord},
     tool_gateway::{authorize_tool_call, AuthorizationContext, AuthorizationDecision, ToolCall, ToolPolicy},
     ExecutionRequest,
 };
@@ -20,6 +21,13 @@ struct AuthorizationInput {
 #[derive(Deserialize)]
 struct AnalysisInput {
     source: String,
+}
+
+#[derive(Deserialize)]
+struct MemorySearchInput {
+    query: String,
+    records: Vec<MemoryRecord>,
+    limit: usize,
 }
 
 fn emit(value: Value, exit_code: i32) {
@@ -83,6 +91,26 @@ fn main() {
                 Err(error) => emit(json!({"error": error.to_string()}), 2),
             }
         }
-        _ => emit(json!({"error": "unknown command; use validate, authorize, or analyze"}), 2),
+        "memory-search" => {
+            let request: MemorySearchInput = match serde_json::from_str(&input) {
+                Ok(request) => request,
+                Err(error) => {
+                    emit(json!({"error": format!("invalid memory search JSON: {error}")}), 2);
+                    return;
+                }
+            };
+            let mut index = MemoryIndex::new();
+            for record in request.records {
+                if let Err(error) = index.upsert(record) {
+                    emit(json!({"error": error.message}), 2);
+                    return;
+                }
+            }
+            match index.search(&request.query, request.limit) {
+                Ok(hits) => emit(json!({"hits": hits}), 0),
+                Err(error) => emit(json!({"error": error.message}), 2),
+            }
+        }
+        _ => emit(json!({"error": "unknown command; use validate, authorize, analyze, or memory-search"}), 2),
     }
 }
