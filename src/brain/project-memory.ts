@@ -28,7 +28,13 @@ export class FileProjectMemoryStore implements ProjectMemoryStore {
   }
   async save(entry: ProjectMemoryEntry): Promise<void> {
     if (containsPromptInjection(entry.content)) throw new Error("Memory entry rejected by prompt-injection guard.");
-    const safeEntry = { ...entry, content: String(redactSecrets(entry.content)).slice(0, 4000) };
+    const safeEntry = {
+      ...entry,
+      content: String(redactSecrets(entry.content)).slice(0, 4000),
+      source: entry.source === undefined
+        ? undefined
+        : String(redactSecrets(entry.source)).slice(0, 500),
+    };
     const entries=await this.read(); const i=entries.findIndex(x=>x.id===safeEntry.id); if(i>=0) entries[i]=safeEntry; else entries.push(safeEntry);
     const directory = path.dirname(this.file);
     await fs.mkdir(directory, { recursive: true, mode: 0o700 });
