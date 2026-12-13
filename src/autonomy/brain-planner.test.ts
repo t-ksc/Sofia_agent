@@ -63,7 +63,7 @@ test("planner accepts fenced JSON but rejects malformed or oversized plans", asy
     },
   });
   const plan = await createSofiaAutonomyPlanner({
-    reasoner: makeReasoner('\\`\\`\\`json\\n{"steps":["Inspect"],"rollback":"Revert"}\\n\\`\\`\\`'),
+    reasoner: makeReasoner('\`\`\`json\\n{"steps":["Inspect"],"rollback":"Revert"}\\n\`\`\`'),
   })(task, snapshot);
   assert.deepEqual(plan.steps, ["Inspect"]);
   await assert.rejects(
