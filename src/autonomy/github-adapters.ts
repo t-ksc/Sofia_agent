@@ -1,6 +1,5 @@
 import {
   chooseRepositoryImprovementTask,
-  type ImprovementTask,
 } from "./repository-task-discovery.js";
 import type {
   AutonomousDevelopmentAdapters,
@@ -86,11 +85,13 @@ export function createGitHubAutonomousDevelopmentAdapters(
     return (body ? JSON.parse(body) : undefined) as T;
   };
   const root = "/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(name);
+  let observedBaseBranch = options.baseBranch;
 
   return {
     async observe(): Promise<RepositorySnapshot> {
       const repository = await api<GitHubRepository>(root);
       const baseBranch = options.baseBranch ?? repository.default_branch;
+      observedBaseBranch = baseBranch;
       const [branch, pulls, issues] = await Promise.all([
         api<{ commit: { sha: string } }>(root + "/branches/" + encodeURIComponent(baseBranch)),
         api<GitHubPullRequest[]>(root + "/pulls?state=open&per_page=100"),
@@ -136,7 +137,7 @@ export function createGitHubAutonomousDevelopmentAdapters(
         body: JSON.stringify({
           title: plan.title,
           head: change.branch,
-          base: options.baseBranch,
+          base: observedBaseBranch ?? options.baseBranch,
           body: [
             "## Sofia autonomous development proposal",
             "",
