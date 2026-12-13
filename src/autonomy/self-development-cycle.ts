@@ -14,6 +14,7 @@ export type SelfDevelopmentStage =
   | "applying"
   | "verifying"
   | "rolling-back"
+  | "rolled-back"
   | "completed"
   | "rejected"
   | "failed";
@@ -125,13 +126,13 @@ export async function runSelfDevelopmentCycle<Candidate>(
       return { stage: "failed", finding, candidate, verificationEvidence, rollbackEvidence,
         detail: "Post-apply verification failed and rollback evidence is invalid." };
     }
-    return { stage: "rolling-back", finding, candidate, verificationEvidence, rollbackEvidence,
+    return { stage: "rolled-back", finding, candidate, verificationEvidence, rollbackEvidence,
       detail: "Post-apply verification failed; rollback completed with host evidence." };
   } catch (error) {
     if (checkpointId) {
       try {
-        const rollbackEvidence = await adapters.rollback(checkpointId, signal);
-        return { stage: hasTrustedEvidence(rollbackEvidence) ? "rolling-back" : "failed",
+        const rollbackEvidence = await adapters.rollback(checkpointId, new AbortController().signal);
+        return { stage: hasTrustedEvidence(rollbackEvidence) ? "rolled-back" : "failed",
           finding: finding ?? undefined, candidate, verificationEvidence, rollbackEvidence,
           detail: error instanceof Error ? error.message : "Cycle failed; rollback attempted." };
       } catch {
