@@ -23,12 +23,17 @@ export interface AutonomousDevelopmentRuntimeOptions {
 export class AutonomousDevelopmentRuntime {
   private readonly coordinator: AutonomousDevelopmentCoordinator;
   private readonly runner: ContinuousAutonomousCycleRunner;
+  private readonly policy: AutonomousDevelopmentPolicy;
   private controller?: AbortController;
   private completion?: Promise<void>;
 
   constructor(options: AutonomousDevelopmentRuntimeOptions) {
+    this.policy = options.policy;
     this.coordinator = new AutonomousDevelopmentCoordinator(options.adapters, options.policy);
-    this.runner = new ContinuousAutonomousCycleRunner(this.coordinator, options.runner);
+    this.runner = new ContinuousAutonomousCycleRunner(this.coordinator, {
+      pauseMs: options.runner?.pauseMs ?? 1_000,
+      ...options.runner,
+    });
   }
 
   get active(): boolean {
@@ -37,6 +42,7 @@ export class AutonomousDevelopmentRuntime {
 
   start(): Promise<void> {
     if (this.completion) throw new Error("Autonomous development runtime is already started.");
+    if (!this.policy.enabled) throw new Error("Autonomous development runtime is disabled by policy.");
     const controller = new AbortController();
     this.controller = controller;
     this.completion = this.runner.run(controller.signal).finally(() => {
