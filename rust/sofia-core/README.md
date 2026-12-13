@@ -8,14 +8,18 @@ existing TypeScript/Python implementation and its deployment path untouched.
 - Deterministic validation of agent execution requests.
 - Bounded step count, timeout, objective size, and JSON argument payload.
 - Tool-name syntax checks and allowlist enforcement.
-- JSON stdin/stdout CLI contract, suitable for a future TypeScript subprocess bridge.
+- Bounded JSON stdin/stdout CLI commands for validation, authorization, source analysis, and memory search.
+- TypeScript subprocess bridge with time, input/output, and cancellation limits.
 
 ## Memory retrieval module (experimental)
 
 `src/memory.rs` provides an in-process bounded lexical index with upsert/remove,
 IDF-weighted search, deterministic tie-breaking, and query/input limits. It uses
-caller-provided records only; it is not durable storage, semantic embedding search,
-or connected to Sofia's existing memory provider yet. Unit tests cover retrieval,
+caller-provided records only; it is not durable storage or semantic embedding
+search. Sofia's existing TypeScript Project Memory can optionally send its
+filtered records to the `memory-search` command for ranking; TypeScript remains
+the persistent source of truth and falls back to its own search if Rust is
+unavailable. Unit tests cover retrieval,
 replacement, deletion, stable ordering, tag search, and invalid bounds.
 
 ## Code analysis module (experimental)
@@ -39,7 +43,7 @@ existing audit and policy controls.
 ## Explicit non-goals (initial milestone)
 
 - Does not run tools or shell commands.
-- Does not connect to Sofia Brain, Memory, browser, or Railway.
+- Does not execute tools or replace the TypeScript Brain, persistent memory store, browser, or Railway runtime.
 - Does not replace any existing TypeScript module.
 - Validation and heuristic analysis are not a sandbox or proof of safety.
 
@@ -54,6 +58,7 @@ cargo test
 cargo run --quiet -- validate < request.json
 cargo run --quiet -- authorize < authorization.json
 cargo run --quiet -- analyze < source.json
+cargo run --quiet -- memory-search < memory-search.json
 ```
 
 ## Request shape
@@ -79,5 +84,6 @@ returns a `ValidationReport`. The `authorize` command accepts an object with
 stdout. Denied/invalid requests return a non-zero exit code. The caller must still
 enforce Sofia's existing authorization, tool gateway, and execution policies.
 
-The Rust CLI is a local subprocess contract only. No TypeScript adapter is wired
-in yet, so Sofia's production execution path remains unchanged.
+The TypeScript bridge is used only for opt-in advisory review and optional memory
+ranking. Rust does not execute tools, and the established TypeScript runtime and
+persistent memory store remain authoritative.
