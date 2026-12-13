@@ -9,6 +9,7 @@ import { idempotencyFingerprint } from "./idempotency.js";
 import { handleDiscordInteractionHttpRequest } from "../integrations/messaging/discord-http-route.js";
 import { validateAgentRunInput } from "./validation.js";
 import type { RunRecord } from "./run-record-store.js";
+import type { AgentEvent } from "../agent/types.js";
 import { CronScheduler, type CronScheduleInput } from "../brain/cron-scheduler.js";
 import { createUserMemoryEntry, type UserMemoryKind } from "../brain/user-memory.js";
 
@@ -25,6 +26,7 @@ interface ActiveRun {
   /** Hashed owner-scoped idempotency key; raw client key is never persisted. */
   idempotencyId?: string;
   requestFingerprint?: string;
+  events: AgentEvent[];
 }
 
 function headers(origin: string | undefined, config: SofiaApiConfig) {
@@ -115,6 +117,11 @@ function integerSetting(
   return resolved;
 }
 
+function pathEventsId(url: string): string | null {
+  const match = url.match(/^\\/v1\\/agent\\/runs\\/([^/?]+)\\/events$/);
+  return match?.[1] ?? null;
+}
+
 function pathId(url: string): string | null {
   const match = url.match(/^\/v1\/agent\/runs\/([^/?]+)$/);
   return match?.[1] ?? null;
@@ -173,6 +180,7 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
       desktopCapabilities: record.desktopCapabilities as DesktopCapability[],
       ...(record.idempotencyId ? { idempotencyId: record.idempotencyId } : {}),
       ...(record.requestFingerprint ? { requestFingerprint: record.requestFingerprint } : {}),
+      events: record.result?.events ?? [],
     };
     runs.set(run.id, run); if (interrupted) void persist(run).catch(() => undefined);
   }
@@ -224,7 +232,12 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
           ...(input.maxSteps ? { maxSteps: input.maxSteps } : {}),
           ...(input.acceptanceCriteria?.length ? { acceptanceCriteria: normalizeAcceptanceCriteria(input.acceptanceCriteria) } : {}),
           signal: run.controller.signal,
-          onEvent: (event) => { countToolCall(run.ownerKeyId, run.controller, event); },
+          onEvent: (event) => {
+            countToolCall(run.ownerKeyId, run.controller, event);
+            run.events.push(event);
+            if (run.events.length > 200) run.events.splice(0, run.events.length - 200);
+            run.updatedAt = Date.now();
+          },
         });
         if (run.controller.signal.aborted) {
           run.status = "cancelled";
@@ -423,6 +436,21 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
         return json(res, 200, { events }, origin, config);
       }
 
+      const eventsId = pathEventsId(requestUrl.pathname);
+      if (eventsId && req.method === "GET") {
+        const run = runs.get(eventsId);
+        if (!run || run.ownerKeyId !== auth.keyId) return json(res, 404, { error: "run_not_found" }, origin, config);
+        const rawAfter = Number(requestUrl.searchParams.get("after") ?? "0");
+        const after = Number.isSafeInteger(rawAfter) && rawAfter >= 0 ? rawAfter : 0;
+        const events = run.events.slice(after).map((event, index) => ({
+          index: after + index,
+          type: event.type,
+          message: event.message.slice(0, 500),
+          ...(event.step !== undefined ? { step: event.step } : {}),
+        }));
+        return json(res, 200, { runId: run.id, status: run.status, next: after + events.length, events }, origin, config);
+      }
+
       const id = pathId(req.url);
       if (id && req.method === "GET") {
         let run = runs.get(id);
@@ -444,6 +472,7 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
             desktopCapabilities: stored.desktopCapabilities as DesktopCapability[],
             ...(stored.idempotencyId ? { idempotencyId: stored.idempotencyId } : {}),
             ...(stored.requestFingerprint ? { requestFingerprint: stored.requestFingerprint } : {}),
+            events: stored.result?.events ?? [],
           };
           runs.set(id, run);
         }
