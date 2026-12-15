@@ -17,22 +17,43 @@ export interface SkillLedger {
   list(): readonly LearnedSkillCandidate[];
 }
 
+function cloneCandidate(candidate: LearnedSkillCandidate): LearnedSkillCandidate {
+  return {
+    name: candidate.name,
+    trigger: candidate.trigger,
+    category: candidate.category,
+    strategy: candidate.strategy,
+    procedure: [...candidate.procedure],
+    verification: [...candidate.verification],
+    evidenceIds: [...candidate.evidenceIds],
+  };
+}
+
+/** In-memory ledger with content-based identity and defensive copies at its boundary. */
 export class InMemorySkillLedger implements SkillLedger {
   private readonly entries = new Map<string, LearnedSkillCandidate>();
 
   record(candidate: LearnedSkillCandidate): void {
-    const key = createHash("sha256")
-      .update(JSON.stringify({
-        name: candidate.name,
-        category: candidate.category,
-        procedure: candidate.procedure,
-      }))
-      .digest("hex");
-    if (!this.entries.has(key)) this.entries.set(key, candidate);
+    if (!candidate || typeof candidate !== "object") {
+      throw new Error("Learned skill candidate must be an object.");
+    }
+    const snapshot = cloneCandidate(candidate);
+    const canonical = JSON.stringify({
+      name: snapshot.name,
+      trigger: snapshot.trigger,
+      category: snapshot.category,
+      strategy: snapshot.strategy,
+      procedure: snapshot.procedure,
+      verification: snapshot.verification,
+      evidenceIds: snapshot.evidenceIds,
+    });
+    const key = createHash("sha256").update(canonical, "utf8").digest("hex");
+    if (!this.entries.has(key)) this.entries.set(key, snapshot);
   }
 
   list(): readonly LearnedSkillCandidate[] {
-    return [...this.entries.values()];
+    // A readonly array alone does not protect nested mutable fields; return snapshots.
+    return [...this.entries.values()].map(cloneCandidate);
   }
 }
 
