@@ -34,7 +34,7 @@ test("FileRunStore serializes concurrent writes across store instances", async (
 
     assert.ok(loaded);
     assert.match(loaded.checkpointId, /^checkpoint-(?:[0-9]|1[0-9])$/);
-    assert.equal(loaded.runId, snapshot.runId);
+    assert.equal(loaded.runId, snapshot.runId);\n\n    // A delete queued after a save must not race with the rename and resurrect the run.\n    await Promise.all([\n      stores[1]!.save({ ...snapshot, checkpointId: "checkpoint-final" }),\n      stores[2]!.delete(snapshot.runId),\n    ]);\n    assert.equal(await stores[0]!.load(snapshot.runId), undefined);
 
     if (process.platform !== "win32") {
       const privateDirectory = path.join(root, createHash("sha256").update("test").digest("hex"));
