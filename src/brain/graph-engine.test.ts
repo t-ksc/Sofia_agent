@@ -52,6 +52,12 @@ test("skips checkpointed nodes and rejects a completed node absent from the grap
     signal: new AbortController().signal,
     execute: async () => {},
   }), /not present/);
+  await assert.rejects(executeGraph({
+    nodes,
+    completedNodeIds: new Set(["edit"]),
+    signal: new AbortController().signal,
+    execute: async () => {},
+  }), /incomplete dependency/);
 });
 
 test("checkpoints a completed side effect before honoring cancellation", async () => {
