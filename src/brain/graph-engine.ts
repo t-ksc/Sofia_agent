@@ -51,8 +51,9 @@ export function orderGraph<T extends GraphNodeLike>(nodes: readonly T[]): T[] {
 /**
  * Executes a validated DAG sequentially through the caller's existing execution
  * gateway. Completed nodes are skipped on resume. A successful side effect is
- * marked complete and checkpointed before cancellation is observed, preventing
- * an already-applied action from being blindly replayed after a restart.
+ * marked complete and passed to the checkpoint callback before cancellation is
+ * observed. Durability depends on the host checkpoint implementation; callers
+ * must not assume persistence succeeded unless that implementation confirms it.
  */
 export async function executeGraph<T extends GraphNodeLike>(
   options: GraphExecutionOptions<T>,
@@ -62,6 +63,12 @@ export async function executeGraph<T extends GraphNodeLike>(
   const known = new Set(options.nodes.map((node) => node.id));
   for (const id of completed) {
     if (!known.has(id)) throw new Error("Completed graph node is not present in this plan: " + id);
+    const node = ordered.find((candidate) => candidate.id === id)!;
+    for (const dependency of node.dependencies) {
+      if (!completed.has(dependency)) {
+        throw new Error("Completed graph node has an incomplete dependency: " + id + " -> " + dependency);
+      }
+    }
   }
 
   for (const node of ordered) {
