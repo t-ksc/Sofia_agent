@@ -10,6 +10,7 @@ import {
 } from "./planner.js";
 
 import { runVerification } from "./verification.js";
+import { executeGraph } from "./graph-engine.js";
 import { diagnosisFromFailure, failureEvidenceFromVerification, preferredStrategy } from "./failure-analysis.js";
 import { compactSkillContext, matchSkills } from "./skills.js";
 import type { LearnedSkillCandidate, SkillLedger } from "./learning.js";
@@ -1014,30 +1015,18 @@ export class SofiaBrain {
         this.signal.throwIfAborted();
 
         this.move("executing");
-        const ordered = topologicalOrder(currentPlan);
-
-        const done = new Set<string>();
-
         try {
-          for (const step of ordered) {
-            if (completedStepIds.has(step.id)) {
-              done.add(step.id);
-              continue;
-            }
-
-            for (const dependency of step.dependencies) {
-              if (!done.has(dependency)) {
-                throw new Stop(
-                  `Dependency was not executed: ${dependency}`,
-                );
-              }
-            }
-
-            await this.executeStep(step, input.principalId);
-            done.add(step.id);
-            completedStepIds.add(step.id);
-            await checkpointState(currentPlan);
-          }
+          await executeGraph({
+            nodes: currentPlan.steps,
+            completedNodeIds: completedStepIds,
+            signal: this.signal,
+            execute: async (step) => {
+              // All side effects remain inside Brain.executeStep -> ToolGateway.
+              await this.executeStep(step, input.principalId);
+              completedStepIds.add(step.id);
+            },
+            checkpoint: async () => checkpointState(currentPlan),
+          });
 
           this.move("observing");
 
