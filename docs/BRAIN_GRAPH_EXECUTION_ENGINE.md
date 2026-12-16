@@ -10,7 +10,7 @@ This change extracts the Brain's existing dependency-aware plan execution into a
 2. `SofiaBrain.validatePlan` continues to validate the plan against the existing tool registry and policy.
 3. `executeGraph` validates graph identity, dependency references, duplicate edges, and cycles before invoking any node.
 4. Nodes execute sequentially in stable topological order through the existing `SofiaBrain.executeStep` path. No graph node can call a tool implementation directly.
-5. After a successful node, the Brain records its ID and persists the existing run snapshot before cancellation is observed. This reduces the risk of replaying an already-completed side effect after cancellation/restart.
+5. After a successful node, the Brain records its ID and invokes the existing run-snapshot checkpoint path before cancellation is observed. The current snapshot persistence path is best-effort and may swallow storage errors; therefore this milestone does not claim exactly-once side-effect recovery. A durable operation ledger and explicit idempotency/reconciliation policy remain required before automatic restart replay is considered safe.
 6. The existing Brain coding loop remains responsible for verification, diagnosis, bounded replanning, and recovery.
 
 ## Resume semantics
@@ -22,7 +22,7 @@ The existing `completedStepIds` set is supplied to the graph executor. Completed
 - All side effects remain routed through `executeStep` and the existing ToolGateway, approval, policy, and sandbox controls.
 - Graph execution is sequential in this milestone; parallel execution is intentionally not enabled.
 - A failed node is not marked complete.
-- A successful node is checkpointed before an abort is surfaced, so the next resume can avoid blindly repeating it.
+- A successful node is passed to the host checkpoint callback before an abort is surfaced. The current host snapshot writer is best-effort, so this is not an exactly-once guarantee.
 - Graph validation occurs before any node side effect.
 - The graph engine does not grant capabilities, bypass approvals, or make model output trusted.
 
