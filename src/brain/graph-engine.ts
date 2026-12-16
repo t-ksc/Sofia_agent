@@ -1,5 +1,3 @@
-import type { GraphNode } from "./graph-types.js";
-
 export interface GraphNodeLike {
   id: string;
   dependencies: readonly string[];
