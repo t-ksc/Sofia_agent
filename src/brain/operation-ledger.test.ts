@@ -85,3 +85,48 @@ test("operation ledger rejects tampered and incomplete records", async () => {
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+
+test("uncertain operations require explicit reconciliation before terminal resolution", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "sofia-operation-ledger-"));
+  try {
+    const ledger = new FileOperationLedger("reconcile", root);
+    const base = {
+      runId: "run-reconcile", operationId: "op-reconcile",
+      stepId: "step-write", tool: "workspace.write_file",
+    };
+    await ledger.append({ ...base, status: "intent" });
+    await ledger.append({ ...base, status: "started" });
+    await ledger.append({ ...base, status: "uncertain" });
+    await assert.rejects(
+      () => ledger.append({ ...base, status: "succeeded" }),
+      /Invalid operation ledger transition/,
+    );
+    await assert.rejects(
+      () => ledger.append({ ...base, status: "reconciled" }),
+      /requires an explicit resolution/,
+    );
+    const resolved = await ledger.append({
+      ...base, status: "reconciled", resolution: "confirmed_not_applied",
+    });
+    assert.equal(resolved.resolution, "confirmed_not_applied");
+    assert.deepEqual((await ledger.read(base.runId)).map((record) => record.status), [
+      "intent", "started", "uncertain", "reconciled",
+    ]);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("operation ledger rejects invalid lifecycle transitions", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "sofia-operation-ledger-"));
+  try {
+    const ledger = new FileOperationLedger("invalid-transition", root);
+    await assert.rejects(() => ledger.append({
+      runId: "run-invalid", operationId: "op-invalid",
+      stepId: "step-invalid", tool: "workspace.write_file", status: "succeeded",
+    }), /Invalid operation ledger transition/);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
