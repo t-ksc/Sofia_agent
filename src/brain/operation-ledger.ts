@@ -28,6 +28,33 @@ export interface OperationLedger {
   read(runId: string): Promise<OperationLedgerRecord[]>;
 }
 
+export interface OperationReconciliationView {
+  operationId: string;
+  stepId: string;
+  tool: string;
+  status: OperationStatus;
+  requiresReconciliation: boolean;
+  allowedResolutions: readonly OperationResolution[];
+}
+
+/** Returns the latest state of each operation without changing or replaying anything. */
+export function inspectOperationLedger(
+  records: readonly OperationLedgerRecord[],
+): OperationReconciliationView[] {
+  const latest = new Map<string, OperationLedgerRecord>();
+  for (const record of records) latest.set(record.operationId, record);
+  return [...latest.values()].map((record) => ({
+    operationId: record.operationId,
+    stepId: record.stepId,
+    tool: record.tool,
+    status: record.status,
+    requiresReconciliation: record.status === "uncertain",
+    allowedResolutions: record.status === "uncertain"
+      ? ["confirmed_applied", "confirmed_not_applied"] as const
+      : [],
+  }));
+}
+
 const queues = new Map<string, Promise<void>>();
 const GENESIS: string | null = null;
 
@@ -161,6 +188,7 @@ export class FileOperationLedger implements OperationLedger {
         reconciled: ["uncertain"],
       };
       if (
+        !Object.prototype.hasOwnProperty.call(allowed, parsed.status) ||
         parsed.sequence !== index + 1 ||
         parsed.runId !== runId ||
         parsed.previousHash !== previousHash ||
