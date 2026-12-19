@@ -1043,9 +1043,19 @@ export class SofiaBrain {
               await this.executeStep(step, input.principalId);
             },
             checkpoint: async (_step, completedIds, inFlight) => {
+              const previousCompleted = completedStepIds;
+              const previousInFlight = inFlightStepIds;
               completedStepIds = new Set(completedIds);
               inFlightStepIds = new Set(inFlight);
-              await checkpointState(currentPlan);
+              try {
+                await checkpointState(currentPlan);
+              } catch (error) {
+                // Keep the last known durable state in memory. In particular, do
+                // not clear an in-flight marker when its completion checkpoint failed.
+                completedStepIds = previousCompleted;
+                inFlightStepIds = previousInFlight;
+                throw error;
+              }
             },
           });
 
