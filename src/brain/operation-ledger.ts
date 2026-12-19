@@ -110,7 +110,7 @@ export class FileOperationLedger implements OperationLedger {
       const operationRecords = existing.filter((record) => record.operationId === event.operationId);
       const previousStatus = operationRecords.at(-1)?.status;
       const allowed: Record<OperationStatus, readonly OperationStatus[]> = {
-        intent: [],
+        intent: ["intent"],
         started: ["intent"],
         succeeded: ["started"],
         failed: ["started"],
@@ -180,7 +180,7 @@ export class FileOperationLedger implements OperationLedger {
       const { hash, ...core } = parsed;
       const previousStatus = latestByOperation.get(parsed.operationId);
       const allowed: Record<OperationStatus, readonly OperationStatus[]> = {
-        intent: [],
+        intent: ["intent"],
         started: ["intent"],
         succeeded: ["started"],
         failed: ["started"],
