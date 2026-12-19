@@ -3,9 +3,9 @@ import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import type { AgentRunStatus } from "./types.js";
-import type { AgentResult } from "../agent/types.js";
+import type { AgentEvent, AgentResult } from "../agent/types.js";
 
-export interface RunRecord { id:string; status:AgentRunStatus; result?:AgentResult; error?:string; createdAt:number; updatedAt:number; ownerKeyId:string; desktopCapabilities:string[]; /** SHA-256 of owner-scoped idempotency key; never store the raw key. */ idempotencyId?:string; requestFingerprint?:string; }
+export interface RunRecord { id:string; status:AgentRunStatus; result?:AgentResult; error?:string; createdAt:number; updatedAt:number; ownerKeyId:string; desktopCapabilities:string[]; /** SHA-256 of owner-scoped idempotency key; never store the raw key. */ idempotencyId?:string; requestFingerprint?:string; events?:AgentEvent[]; eventOffset?:number; }
 export interface RunRecordStore { save(record:RunRecord):Promise<void>; remove(id:string):Promise<void>; loadAllSync():RunRecord[]; load?(id:string):RunRecord|undefined; }
 const SAFE_ID=/^[A-Za-z0-9-]{8,64}$/;
 const STATUSES=new Set(["queued","running","completed","failed","cancelled"]);
@@ -31,6 +31,8 @@ function validRecord(value:unknown,filename:string):value is RunRecord {
  if(r.requestFingerprint!==undefined&&(typeof r.requestFingerprint!=="string"||!/^[a-f0-9]{64}$/.test(r.requestFingerprint)))return false;
  if((r.idempotencyId===undefined)!==(r.requestFingerprint===undefined))return false;
  if(r.result!==undefined&&!validResult(r.result))return false;
+ if(r.events!==undefined&&(!Array.isArray(r.events)||r.events.length>200||!r.events.every((event)=>!!event&&typeof event==="object"&&!Array.isArray(event)&&typeof event.type==="string"&&EVENT_TYPES.has(event.type)&&typeof event.message==="string"&&event.message.length<=20_000&&(event.step===undefined||Number.isSafeInteger(event.step))&&(event.metadata===undefined||(!!event.metadata&&typeof event.metadata==="object"&&!Array.isArray(event.metadata))))))return false;
+ if(r.eventOffset!==undefined&&(!Number.isSafeInteger(r.eventOffset)||r.eventOffset<0))return false;
  if(r.status==="completed"&&r.result===undefined)return false;
  if(r.status==="failed"&&r.error===undefined)return false;
  return true;
