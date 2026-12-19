@@ -97,6 +97,8 @@ interface Dependencies {
   subagents?: SubagentRuntime;
   onRunSnapshot?: (snapshot: BrainRunSnapshot) => void | Promise<void>;
   runStore?: RunStore;
+  /** Fail closed when durable run snapshots are required but no persistence sink is configured. */
+  requireDurableRunSnapshots?: boolean;
   projectMemory?: ProjectMemoryStore;
   evolution?: EvolutionEngine;
   /** Run-scoped resources (browser contexts, proxies) are always disposed after terminal completion. */
@@ -329,7 +331,14 @@ export class SofiaBrain {
       return;
     }
 
-    await this.dependencies.runStore?.save(snapshot);
+    if (this.dependencies.runStore) {
+      await this.dependencies.runStore.save(snapshot);
+      return;
+    }
+
+    if (this.dependencies.requireDurableRunSnapshots) {
+      throw new Error("Durable run snapshot persistence is required but no durable snapshot sink is configured");
+    }
   }
 
   private move(next: BrainState): void {
