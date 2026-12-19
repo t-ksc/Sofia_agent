@@ -153,3 +153,22 @@ test("reconciliation inspection exposes uncertain operations without replaying t
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test("operation ledger permits a repeated intent when dispatch never began", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "sofia-operation-ledger-"));
+  try {
+    const ledger = new FileOperationLedger("repeat-intent", root);
+    const base = {
+      runId: "run-repeat", operationId: "op-repeat",
+      stepId: "step-repeat", tool: "workspace.write_file",
+    };
+    await ledger.append({ ...base, status: "intent" });
+    await ledger.append({ ...base, status: "intent" });
+    await ledger.append({ ...base, status: "started" });
+    assert.deepEqual((await ledger.read(base.runId)).map((record) => record.status), [
+      "intent", "intent", "started",
+    ]);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
