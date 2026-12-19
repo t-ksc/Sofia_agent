@@ -3,7 +3,8 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { sofiaStateDirectory } from "../platform/state-directory.js";
 
-export type OperationStatus = "intent" | "started" | "succeeded" | "failed" | "uncertain";
+export type OperationStatus = "intent" | "started" | "succeeded" | "failed" | "uncertain" | "reconciled";
+export type OperationResolution = "confirmed_applied" | "confirmed_not_applied";
 
 export interface OperationLedgerEvent {
   runId: string;
@@ -12,9 +13,11 @@ export interface OperationLedgerEvent {
   tool: string;
   status: OperationStatus;
   timestamp?: string;
+  resolution?: OperationResolution;
 }
 
-export interface OperationLedgerRecord extends Required<OperationLedgerEvent> {
+export interface OperationLedgerRecord extends Required<Omit<OperationLedgerEvent, "resolution">> {
+  resolution?: OperationResolution;
   sequence: number;
   previousHash: string | null;
   hash: string;
@@ -77,6 +80,25 @@ export class FileOperationLedger implements OperationLedger {
       await fs.mkdir(this.directory, { recursive: true, mode: 0o700 });
       await fs.chmod(this.directory, 0o700);
       const existing = await this.readUnlocked(event.runId);
+      const operationRecords = existing.filter((record) => record.operationId === event.operationId);
+      const previousStatus = operationRecords.at(-1)?.status;
+      const allowed: Record<OperationStatus, readonly OperationStatus[]> = {
+        intent: [],
+        started: ["intent"],
+        succeeded: ["started"],
+        failed: ["started"],
+        uncertain: ["started"],
+        reconciled: ["uncertain"],
+      };
+      if (!allowed[event.status].includes(previousStatus as OperationStatus)) {
+        throw new Error("Invalid operation ledger transition: " + String(previousStatus) + " -> " + event.status);
+      }
+      if (event.status === "reconciled" && !event.resolution) {
+        throw new Error("Operation reconciliation requires an explicit resolution");
+      }
+      if (event.status !== "reconciled" && event.resolution) {
+        throw new Error("Resolution is only valid for reconciled operations");
+      }
       const previousHash = existing.at(-1)?.hash ?? GENESIS;
       const core = {
         runId: event.runId,
@@ -84,6 +106,7 @@ export class FileOperationLedger implements OperationLedger {
         stepId: event.stepId,
         tool: event.tool,
         status: event.status,
+        ...(event.resolution ? { resolution: event.resolution } : {}),
         timestamp: event.timestamp ?? new Date().toISOString(),
         sequence: existing.length + 1,
         previousHash,
