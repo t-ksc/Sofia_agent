@@ -6,9 +6,13 @@ export interface GraphNodeLike {
 export interface GraphExecutionOptions<T extends GraphNodeLike> {
   nodes: readonly T[];
   completedNodeIds?: ReadonlySet<string>;
+  /** Nodes whose side effects may have started but were not durably marked complete. */
+  inFlightNodeIds?: ReadonlySet<string>;
   signal: AbortSignal;
+  /** Persist an in-flight marker before invoking the node side effect. */
+  beforeExecute?(node: T, inFlightNodeIds: ReadonlySet<string>, completedNodeIds: ReadonlySet<string>): Promise<void>;
   execute(node: T): Promise<void>;
-  checkpoint?(node: T, completedNodeIds: ReadonlySet<string>): Promise<void>;
+  checkpoint?(node: T, completedNodeIds: ReadonlySet<string>, inFlightNodeIds: ReadonlySet<string>): Promise<void>;
 }
 
 /** Stable, deterministic topological ordering. Rejects malformed DAGs before side effects. */
@@ -60,6 +64,7 @@ export async function executeGraph<T extends GraphNodeLike>(
 ): Promise<Set<string>> {
   const ordered = orderGraph(options.nodes);
   const completed = new Set(options.completedNodeIds ?? []);
+  const inFlight = new Set(options.inFlightNodeIds ?? []);
   const known = new Set(options.nodes.map((node) => node.id));
   for (const id of completed) {
     if (!known.has(id)) throw new Error("Completed graph node is not present in this plan: " + id);
@@ -70,6 +75,10 @@ export async function executeGraph<T extends GraphNodeLike>(
       }
     }
   }
+  for (const id of inFlight) {
+    if (!known.has(id)) throw new Error("In-flight graph node is not present in this plan: " + id);
+    throw new Error("Graph node has an uncertain in-flight outcome and requires reconciliation before resume: " + id);
+  }
 
   for (const node of ordered) {
     if (completed.has(node.id)) continue;
@@ -79,9 +88,14 @@ export async function executeGraph<T extends GraphNodeLike>(
         throw new Error("Graph dependency was not completed: " + dependency);
       }
     }
+    const nextInFlight = new Set(inFlight);
+    nextInFlight.add(node.id);
+    await options.beforeExecute?.(node, nextInFlight, new Set(completed));
+    inFlight.add(node.id);
     await options.execute(node);
     completed.add(node.id);
-    await options.checkpoint?.(node, new Set(completed));
+    inFlight.delete(node.id);
+    await options.checkpoint?.(node, new Set(completed), new Set(inFlight));
     options.signal.throwIfAborted();
   }
   return completed;
