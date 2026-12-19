@@ -6,7 +6,7 @@ state, while the ledger records the lifecycle of each tool side effect.
 
 ## Lifecycle
 
-Each operation uses a stable `operationId` within a run and follows these transitions:
+Each operation uses a stable `operationId` within one plan attempt. Replanned steps receive a new operation ID so a later attempt cannot overwrite the prior attempt's uncertain history. Each operation follows these transitions:
 
 ```text
 intent -> started -> succeeded
