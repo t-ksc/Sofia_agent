@@ -66,11 +66,31 @@ export interface SelfDevelopmentAdapters<Candidate> {
   rollback(checkpointId: string, signal: AbortSignal): Promise<SelfDevelopmentEvidence[]>;
 }
 
-function hasTrustedEvidence(evidence: readonly SelfDevelopmentEvidence[]): boolean {
-  return evidence.length > 0 && evidence.every((item) =>
-    item && item.source === "host" && typeof item.id === "string" &&
-    item.id.trim().length > 0 && typeof item.summary === "string" &&
-    item.summary.trim().length > 0);
+function hasTrustedEvidence(evidence: unknown): evidence is SelfDevelopmentEvidence[] {
+  return Array.isArray(evidence) && evidence.length > 0 && evidence.every((item: unknown) => {
+    if (!item || typeof item !== "object") return false;
+    const value = item as Partial<SelfDevelopmentEvidence>;
+    return value.source === "host" && typeof value.id === "string" &&
+      value.id.trim().length > 0 && typeof value.summary === "string" &&
+      value.summary.trim().length > 0;
+  });
+}
+
+function isValidFinding(value: unknown): value is SelfDevelopmentFinding {
+  if (!value || typeof value !== "object") return false;
+  const finding = value as Partial<SelfDevelopmentFinding>;
+  return typeof finding.objective === "string" && finding.objective.trim().length > 0 &&
+    (finding.severity === "low" || finding.severity === "medium" || finding.severity === "high") &&
+    hasTrustedEvidence(finding.evidence);
+}
+
+function isValidCandidate<Candidate>(value: unknown): value is SelfDevelopmentCandidate<Candidate> {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Partial<SelfDevelopmentCandidate<Candidate>>;
+  return typeof candidate.rationale === "string" && candidate.rationale.trim().length > 0 &&
+    Array.isArray(candidate.evidenceIds) && candidate.evidenceIds.length > 0 &&
+    candidate.evidenceIds.every((id) => typeof id === "string" && id.trim().length > 0) &&
+    Object.prototype.hasOwnProperty.call(candidate, "candidate");
 }
 
 /**
@@ -92,12 +112,12 @@ export async function runSelfDevelopmentCycle<Candidate>(
     if (!finding) {
       return { stage: "completed", verificationEvidence, detail: "No actionable finding." };
     }
-    if (!finding.objective.trim() || !hasTrustedEvidence(finding.evidence)) {
+    if (!isValidFinding(finding)) {
       return { stage: "rejected", finding, verificationEvidence, detail: "Finding lacks trusted host evidence." };
     }
 
     candidate = await adapters.propose(finding, signal);
-    if (!candidate.rationale.trim() || candidate.evidenceIds.length === 0 ||
+    if (!isValidCandidate<Candidate>(candidate) ||
         !candidate.evidenceIds.every((id) => finding!.evidence.some((e) => e.id === id))) {
       return { stage: "rejected", finding, candidate, verificationEvidence, detail: "Proposal is not grounded in finding evidence." };
     }
@@ -111,13 +131,13 @@ export async function runSelfDevelopmentCycle<Candidate>(
     const applied = await adapters.apply(candidate, signal);
     checkpointId = applied.checkpointId;
     verificationEvidence.push(...applied.evidence);
-    if (!checkpointId.trim() || !hasTrustedEvidence(applied.evidence)) {
+    if (typeof checkpointId !== "string" || !checkpointId.trim() || !hasTrustedEvidence(applied.evidence)) {
       throw new Error("Apply adapter did not return a valid checkpoint and trusted evidence.");
     }
 
     const verification = await adapters.verify(checkpointId, signal);
     verificationEvidence.push(...verification.evidence);
-    if (verification.passed && hasTrustedEvidence(verification.evidence)) {
+    if (verification && verification.passed === true && hasTrustedEvidence(verification.evidence)) {
       return { stage: "completed", finding, candidate, verificationEvidence, detail: verification.detail };
     }
 
