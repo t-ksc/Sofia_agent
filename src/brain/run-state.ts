@@ -23,6 +23,8 @@ export interface BrainRunSnapshot {
   plan: ExecutionPlan;
   acceptanceCriteria: AcceptanceCriterion[];
   completedStepIds: string[];
+  /** Persisted before a tool side effect; non-empty values require manual reconciliation after interruption. */
+  inFlightStepIds?: string[];
   checkpointId: string;
   baselineSnapshotId?: string;
   usage: BrainRunUsageSnapshot;
