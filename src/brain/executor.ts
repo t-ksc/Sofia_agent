@@ -10,6 +10,7 @@ import {
 } from "./planner.js";
 
 import { runVerification } from "./verification.js";
+import { executeGraph } from "./graph-engine.js";
 import { diagnosisFromFailure, failureEvidenceFromVerification, preferredStrategy } from "./failure-analysis.js";
 import { compactSkillContext, matchSkills } from "./skills.js";
 import type { LearnedSkillCandidate, SkillLedger } from "./learning.js";
@@ -314,12 +315,21 @@ export class SofiaBrain {
   private async saveRunSnapshot(snapshot: BrainRunSnapshot): Promise<void> {
     this.latestRunSnapshot = snapshot;
     this.emit({ type: "brain.run.checkpointed" });
-    try {
-      await this.dependencies.runStore?.save(snapshot);
-      await this.dependencies.onRunSnapshot?.(snapshot);
-    } catch {
-      // Persistence must never alter execution semantics.
+
+    // The job callback is the primary durable boundary when present: it can
+    // persist an embedded fallback snapshot even if the dedicated RunStore fails.
+    // Never proceed with a side effect when every configured durable sink failed.
+    if (this.dependencies.onRunSnapshot) {
+      await this.dependencies.onRunSnapshot(snapshot);
+      try {
+        await this.dependencies.runStore?.save(snapshot);
+      } catch {
+        // The primary callback has already confirmed its durable job-state write.
+      }
+      return;
     }
+
+    await this.dependencies.runStore?.save(snapshot);
   }
 
   private move(next: BrainState): void {
@@ -913,6 +923,7 @@ export class SofiaBrain {
     const resumed = input.resume;
     let understanding: TaskUnderstanding | undefined;
     let completedStepIds = new Set<string>();
+    let inFlightStepIds = new Set<string>();
 
     const checkpointState = async (plan: ExecutionPlan | undefined): Promise<void> => {
       if (!plan || !checkpointId || !understanding) return;
@@ -924,6 +935,7 @@ export class SofiaBrain {
         plan,
         acceptanceCriteria: input.acceptanceCriteria ?? [],
         completedStepIds: [...completedStepIds],
+        inFlightStepIds: [...inFlightStepIds],
         checkpointId,
         baselineSnapshotId: baselineId,
         usage: { ...this.usage },
@@ -946,6 +958,7 @@ export class SofiaBrain {
         checkpointId = resumed.checkpointId;
         baselineId = resumed.baselineSnapshotId;
         completedStepIds = new Set(resumed.completedStepIds);
+        inFlightStepIds = new Set(resumed.inFlightStepIds ?? []);
         this.observations = [...resumed.observations];
         this.diagnoses.push(...resumed.diagnoses);
         this.decisions.push(...resumed.decisions);
@@ -1014,30 +1027,37 @@ export class SofiaBrain {
         this.signal.throwIfAborted();
 
         this.move("executing");
-        const ordered = topologicalOrder(currentPlan);
-
-        const done = new Set<string>();
-
         try {
-          for (const step of ordered) {
-            if (completedStepIds.has(step.id)) {
-              done.add(step.id);
-              continue;
-            }
-
-            for (const dependency of step.dependencies) {
-              if (!done.has(dependency)) {
-                throw new Stop(
-                  `Dependency was not executed: ${dependency}`,
-                );
+          await executeGraph({
+            nodes: currentPlan.steps,
+            completedNodeIds: completedStepIds,
+            inFlightNodeIds: inFlightStepIds,
+            signal: this.signal,
+            beforeExecute: async (_step, inFlight) => {
+              inFlightStepIds = new Set(inFlight);
+              // Persist the intent before the tool can produce a side effect.
+              await checkpointState(currentPlan);
+            },
+            execute: async (step) => {
+              // All side effects remain inside Brain.executeStep -> ToolGateway.
+              await this.executeStep(step, input.principalId);
+            },
+            checkpoint: async (_step, completedIds, inFlight) => {
+              const previousCompleted = completedStepIds;
+              const previousInFlight = inFlightStepIds;
+              completedStepIds = new Set(completedIds);
+              inFlightStepIds = new Set(inFlight);
+              try {
+                await checkpointState(currentPlan);
+              } catch (error) {
+                // Keep the last known durable state in memory. In particular, do
+                // not clear an in-flight marker when its completion checkpoint failed.
+                completedStepIds = previousCompleted;
+                inFlightStepIds = previousInFlight;
+                throw error;
               }
-            }
-
-            await this.executeStep(step, input.principalId);
-            done.add(step.id);
-            completedStepIds.add(step.id);
-            await checkpointState(currentPlan);
-          }
+            },
+          });
 
           this.move("observing");
 
@@ -1122,6 +1142,13 @@ export class SofiaBrain {
         } catch (error) {
           if (this.signal.aborted) throw error;
           if (error instanceof Stop) throw error;
+          if (inFlightStepIds.size > 0) {
+            throw new Stop(
+              "A tool step may have started but its outcome was not durably confirmed (" +
+              [...inFlightStepIds].join(", ") +
+              "). Automatic retry is blocked; reconcile the external side effect before resuming.",
+            );
+          }
 
           this.move("diagnosing");
           const diagnosis = this.diagnose(error);
