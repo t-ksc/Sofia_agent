@@ -6,6 +6,7 @@ import { InMemorySkillLedger } from "./learning.js";
 import type { BrainReasoner, ToolGateway, ToolResult } from "./types.js";
 import type { SubagentRuntime } from "./subagents.js";
 import type { ProjectMemoryEntry, ProjectMemoryStore } from "./project-memory.js";
+import type { BrainRunSnapshot } from "./run-state.js";
 
 const plan = {
   strategy: "initial",
@@ -1001,4 +1002,64 @@ test("explicit Thai file-edit requests stay on the action path even if the model
   assert.ok(phases.includes("plan"));
   assert.ok(!phases.includes("respond"));
   assert.ok(report.usage.toolCalls > 0);
+});
+
+
+test("Brain durably records in-flight intent before tool side effects and clears it after completion", async () => {
+  const tools = makeTools();
+  let latestSnapshot: BrainRunSnapshot | undefined;
+  const originalExecute = tools.execute.bind(tools);
+  tools.execute = async (call, context) => {
+    if (call.tool === "workspace.write_file") {
+      assert.ok(latestSnapshot?.inFlightStepIds?.includes("write"), "write intent must be durable before tool execution");
+      assert.ok(!latestSnapshot?.completedStepIds.includes("write"));
+    }
+    return originalExecute(call, context);
+  };
+  const brain = createSofiaBrain({
+    dependencies: {
+      reasoner: makeReasoner(),
+      tools,
+      allowShell: false,
+      allowNetwork: false,
+      onRunSnapshot(snapshot) { latestSnapshot = snapshot; },
+    },
+    limits: { maxSteps: 4, maxToolCalls: 10, maxReplans: 1, maxModelCalls: 4, maxTokens: 1000, maxContextTokens: 500, maxOutputTokens: 100, timeoutMs: 5000 },
+  });
+  const report = await brain.run({
+    task: "Create hello.txt",
+    acceptanceCriteria: [{
+      id: "file-exists",
+      description: "hello.txt exists",
+      probe: { tool: "workspace.list_files", input: { path: "." } },
+      evaluate(data) { return { passed: Array.isArray(data) && data.includes("hello.txt"), detail: "hello.txt exists" }; },
+    }],
+  });
+  assert.equal(report.completed, true, report.summary);
+  assert.ok(latestSnapshot?.completedStepIds.includes("write"));
+  assert.deepEqual(latestSnapshot?.inFlightStepIds, []);
+});
+
+test("Brain fails closed without executing tools when durable snapshot persistence fails", async () => {
+  const tools = makeTools();
+  let toolExecutions = 0;
+  const originalExecute = tools.execute.bind(tools);
+  tools.execute = async (call, context) => {
+    toolExecutions += 1;
+    return originalExecute(call, context);
+  };
+  const brain = createSofiaBrain({
+    dependencies: {
+      reasoner: makeReasoner(),
+      tools,
+      allowShell: false,
+      allowNetwork: false,
+      onRunSnapshot() { throw new Error("durable snapshot store unavailable"); },
+    },
+    limits: { maxSteps: 4, maxToolCalls: 10, maxReplans: 1, maxModelCalls: 4, maxTokens: 1000, maxContextTokens: 500, maxOutputTokens: 100, timeoutMs: 5000 },
+  });
+  const report = await brain.run({ task: "Create hello.txt" });
+  assert.equal(report.completed, false);
+  assert.equal(toolExecutions, 0, "no side-effect tool may run before a durable snapshot is confirmed");
+  assert.match(report.summary, /durable snapshot store unavailable/);
 });
