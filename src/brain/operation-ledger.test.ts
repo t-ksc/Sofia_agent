@@ -4,7 +4,7 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { FileOperationLedger } from "./operation-ledger.js";
+import { FileOperationLedger, inspectOperationLedger } from "./operation-ledger.js";
 
 test("operation ledger appends ordered hash-chained events without storing payloads", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "sofia-operation-ledger-"));
@@ -126,6 +126,29 @@ test("operation ledger rejects invalid lifecycle transitions", async () => {
       runId: "run-invalid", operationId: "op-invalid",
       stepId: "step-invalid", tool: "workspace.write_file", status: "succeeded",
     }), /Invalid operation ledger transition/);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("reconciliation inspection exposes uncertain operations without replaying them", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "sofia-operation-ledger-"));
+  try {
+    const ledger = new FileOperationLedger("inspect", root);
+    const base = {
+      runId: "run-inspect", operationId: "op-inspect",
+      stepId: "step-inspect", tool: "workspace.write_file",
+    };
+    await ledger.append({ ...base, status: "intent" });
+    await ledger.append({ ...base, status: "started" });
+    await ledger.append({ ...base, status: "uncertain" });
+    const view = inspectOperationLedger(await ledger.read(base.runId));
+    assert.equal(view.length, 1);
+    assert.equal(view[0]?.requiresReconciliation, true);
+    assert.deepEqual(view[0]?.allowedResolutions, [
+      "confirmed_applied", "confirmed_not_applied",
+    ]);
+    assert.equal((await ledger.read(base.runId)).length, 3);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
