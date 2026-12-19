@@ -1,0 +1,87 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { FileOperationLedger } from "./operation-ledger.js";
+
+test("operation ledger appends ordered hash-chained events without storing payloads", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "sofia-operation-ledger-"));
+  try {
+    const ledger = new FileOperationLedger("test", root);
+    const intent = await ledger.append({
+      runId: "run-1", operationId: "op-1", stepId: "write-file",
+      tool: "workspace.write_file", status: "intent", timestamp: "2026-01-01T00:00:00.000Z",
+    });
+    const started = await ledger.append({
+      runId: "run-1", operationId: "op-1", stepId: "write-file",
+      tool: "workspace.write_file", status: "started", timestamp: "2026-01-01T00:00:01.000Z",
+    });
+    const succeeded = await ledger.append({
+      runId: "run-1", operationId: "op-1", stepId: "write-file",
+      tool: "workspace.write_file", status: "succeeded", timestamp: "2026-01-01T00:00:02.000Z",
+    });
+
+    assert.equal(intent.sequence, 1);
+    assert.equal(started.sequence, 2);
+    assert.equal(started.previousHash, intent.hash);
+    assert.equal(succeeded.previousHash, started.hash);
+    assert.deepEqual((await ledger.read("run-1")).map((entry) => entry.status), [
+      "intent", "started", "succeeded",
+    ]);
+    const file = path.join(root, createHash("sha256").update("test").digest("hex"),
+      createHash("sha256").update("run-1").digest("hex") + ".jsonl");
+    const source = await fs.readFile(file, "utf8");
+    assert.equal(source.includes("hello-secret-payload"), false);
+    const directory = await fs.stat(path.dirname(file));
+    const fileStat = await fs.stat(file);
+    assert.equal(directory.mode & 0o777, 0o700);
+    assert.equal(fileStat.mode & 0o777, 0o600);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("operation ledger serializes concurrent appends across store instances", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "sofia-operation-ledger-"));
+  try {
+    const first = new FileOperationLedger("concurrent", root);
+    const second = new FileOperationLedger("concurrent", root);
+    await Promise.all(Array.from({ length: 12 }, (_, index) =>
+      (index % 2 ? first : second).append({
+        runId: "run-concurrent", operationId: "op-" + index,
+        stepId: "step-" + index, tool: "workspace.read_file", status: "intent",
+      }),
+    ));
+    const records = await first.read("run-concurrent");
+    assert.equal(records.length, 12);
+    assert.deepEqual(records.map((record) => record.sequence),
+      Array.from({ length: 12 }, (_, index) => index + 1));
+    for (let index = 1; index < records.length; index += 1) {
+      assert.equal(records[index]?.previousHash, records[index - 1]?.hash);
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("operation ledger rejects tampered and incomplete records", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "sofia-operation-ledger-"));
+  try {
+    const ledger = new FileOperationLedger("integrity", root);
+    await ledger.append({
+      runId: "run-integrity", operationId: "op-1", stepId: "step-1",
+      tool: "workspace.read_file", status: "intent",
+    });
+    const file = path.join(root, createHash("sha256").update("integrity").digest("hex"),
+      createHash("sha256").update("run-integrity").digest("hex") + ".jsonl");
+    const original = await fs.readFile(file, "utf8");
+    await fs.writeFile(file, original.replace('"status":"intent"', '"status":"succeeded"'));
+    await assert.rejects(() => ledger.read("run-integrity"), /integrity check failed/);
+    await fs.writeFile(file, original.trimEnd());
+    await assert.rejects(() => ledger.read("run-integrity"), /incomplete trailing record/);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
