@@ -162,6 +162,7 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
       ownerKeyId: run.ownerKeyId, desktopCapabilities: [...run.desktopCapabilities],
       ...(run.idempotencyId ? { idempotencyId: run.idempotencyId } : {}),
       ...(run.requestFingerprint ? { requestFingerprint: run.requestFingerprint } : {}),
+      events: run.events.slice(-200), eventOffset: run.eventOffset,
     };
     return runStore.save(record);
   };
@@ -181,8 +182,8 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
       desktopCapabilities: record.desktopCapabilities as DesktopCapability[],
       ...(record.idempotencyId ? { idempotencyId: record.idempotencyId } : {}),
       ...(record.requestFingerprint ? { requestFingerprint: record.requestFingerprint } : {}),
-      events: record.result?.events ?? [],
-      eventOffset: 0,
+      events: record.events ?? record.result?.events ?? [],
+      eventOffset: record.eventOffset ?? 0,
     };
     runs.set(run.id, run); if (interrupted) void persist(run).catch(() => undefined);
   }
@@ -239,6 +240,7 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
             run.events.push(event);
             if (run.events.length > 200) run.eventOffset += run.events.splice(0, run.events.length - 200).length;
             run.updatedAt = Date.now();
+            void persist(run).catch(() => undefined);
           },
         });
         if (run.controller.signal.aborted) {
