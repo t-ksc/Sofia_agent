@@ -47,3 +47,26 @@ test("self-development cycle refuses findings without trusted evidence", async (
   }), new AbortController().signal);
   assert.equal(result.stage, "rejected");
 });
+
+
+test("self-development cycle rejects malformed adapter payloads without throwing", async () => {
+  const malformedFinding = await runSelfDevelopmentCycle(adapters({
+    analyze: async () => ({ objective: 7, severity: "medium", evidence: [evidence("x")] } as never),
+  }), new AbortController().signal);
+  assert.equal(malformedFinding.stage, "rejected");
+
+  const malformedCandidate = await runSelfDevelopmentCycle(adapters({
+    propose: async () => ({ rationale: 7, evidenceIds: ["finding-1"] } as never),
+  }), new AbortController().signal);
+  assert.equal(malformedCandidate.stage, "rejected");
+});
+
+test("self-development cycle rejects malformed verification evidence and rolls back", async () => {
+  let rollbackCalled = false;
+  const result = await runSelfDevelopmentCycle(adapters({
+    verify: async () => ({ passed: true, evidence: [{ id: "fake", source: "model", summary: "claimed" } as never], detail: "claimed pass" }),
+    rollback: async () => { rollbackCalled = true; return [evidence("rollback-1")]; },
+  }), new AbortController().signal);
+  assert.equal(result.stage, "rolled-back");
+  assert.equal(rollbackCalled, true);
+});
