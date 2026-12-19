@@ -7,6 +7,7 @@ import type { BrainReasoner, ToolGateway, ToolResult } from "./types.js";
 import type { SubagentRuntime } from "./subagents.js";
 import type { ProjectMemoryEntry, ProjectMemoryStore } from "./project-memory.js";
 import type { BrainRunSnapshot } from "./run-state.js";
+import type { OperationLedger, OperationLedgerEvent, OperationLedgerRecord } from "./operation-ledger.js";
 
 const plan = {
   strategy: "initial",
@@ -1119,4 +1120,44 @@ test("Brain blocks automatic replan when a tool outcome is uncertain", async () 
   assert.equal(writeAttempts, 1, "an uncertain write must not be automatically retried");
   assert.ok(!phases.includes("replan"), "uncertain side effects must bypass automatic replanning");
   assert.match(report.summary, /outcome was not durably confirmed/);
+});
+
+
+test("Brain journals intent, start, and success around a tool side effect", async () => {
+  const events: OperationLedgerEvent[] = [];
+  const operationLedger = {
+    async append(event: OperationLedgerEvent) {
+      events.push(event);
+      return { ...event, timestamp: event.timestamp ?? "2026-01-01T00:00:00.000Z",
+        sequence: events.length, previousHash: null, hash: "test-" + events.length } as OperationLedgerRecord;
+    },
+    async read() { return []; },
+  } satisfies OperationLedger;
+  const brain = createSofiaBrain({
+    dependencies: {
+      reasoner: makeReasoner(),
+      tools: makeTools(),
+      operationLedger,
+      allowShell: false,
+      allowNetwork: false,
+    },
+    limits: {
+      maxSteps: 4, maxToolCalls: 10, maxReplans: 1, maxModelCalls: 4,
+      maxTokens: 1_000, maxContextTokens: 500, maxOutputTokens: 100, timeoutMs: 5_000,
+    },
+  });
+  const report = await brain.run({
+    task: "Create hello.txt",
+    acceptanceCriteria: [{
+      id: "file-exists", description: "hello.txt exists",
+      probe: { tool: "workspace.list_files", input: { path: "." } },
+      evaluate(data) {
+        return { passed: Array.isArray(data) && data.includes("hello.txt"), detail: "hello.txt exists" };
+      },
+    }],
+  });
+  assert.equal(report.completed, true, report.summary);
+  assert.deepEqual(events.map((event) => event.status), ["intent", "started", "succeeded"]);
+  assert.equal(events[0]?.operationId, events[2]?.operationId);
+  assert.equal(events[0]?.tool, "workspace.write_file");
 });
