@@ -445,7 +445,21 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
         if (!auth.scopes.some((scope) => scope === "agent:read" || scope === "agent:run")) {
           return json(res, 403, { error: "forbidden", requiredScope: "agent:read" }, origin, config);
         }
-        const run = runs.get(eventsId);
+        let run = runs.get(eventsId);
+        const stored = runStore?.load?.(eventsId);
+        if (stored && (!run || stored.updatedAt > run.updatedAt)) {
+          run = {
+            id: stored.id, status: stored.status,
+            ...(stored.result ? { result: stored.result as unknown as AgentRunResponse["result"] } : {}),
+            ...(stored.error ? { error: stored.error } : {}),
+            controller: new AbortController(), createdAt: stored.createdAt, updatedAt: stored.updatedAt,
+            ownerKeyId: stored.ownerKeyId, desktopCapabilities: stored.desktopCapabilities as DesktopCapability[],
+            ...(stored.idempotencyId ? { idempotencyId: stored.idempotencyId } : {}),
+            ...(stored.requestFingerprint ? { requestFingerprint: stored.requestFingerprint } : {}),
+            events: stored.events ?? stored.result?.events ?? [], eventOffset: stored.eventOffset ?? 0,
+          };
+          runs.set(run.id, run);
+        }
         if (!run || run.ownerKeyId !== auth.keyId) return json(res, 404, { error: "run_not_found" }, origin, config);
         const rawAfter = Number(requestUrl.searchParams.get("after") ?? "0");
         const after = Number.isSafeInteger(rawAfter) && rawAfter >= 0 ? rawAfter : 0;
