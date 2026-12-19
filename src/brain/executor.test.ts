@@ -1063,3 +1063,36 @@ test("Brain fails closed without executing tools when durable snapshot persisten
   assert.equal(toolExecutions, 0, "no side-effect tool may run before a durable snapshot is confirmed");
   assert.match(report.summary, /durable snapshot store unavailable/);
 });
+
+
+test("Brain blocks automatic replan when a tool outcome is uncertain", async () => {
+  const phases: string[] = [];
+  const tools = makeTools();
+  let writeAttempts = 0;
+  tools.execute = async (call) => {
+    if (call.tool === "workspace.write_file") {
+      writeAttempts += 1;
+      // Simulate a transport failure after the remote side effect may have happened.
+      throw new Error("connection lost after dispatch");
+    }
+    return { ok: true, data: ["hello.txt"], evidenceId: "e-read" };
+  };
+  const brain = createSofiaBrain({
+    dependencies: {
+      reasoner: makeReasoner((request) => {
+        const parsed = JSON.parse(request) as { phase: string };
+        phases.push(parsed.phase);
+      }),
+      tools,
+      allowShell: false,
+      allowNetwork: false,
+      onRunSnapshot() {},
+    },
+    limits: { maxSteps: 4, maxToolCalls: 10, maxReplans: 2, maxModelCalls: 6, maxTokens: 1000, maxContextTokens: 500, maxOutputTokens: 100, timeoutMs: 5000 },
+  });
+  const report = await brain.run({ task: "Create hello.txt" });
+  assert.equal(report.completed, false);
+  assert.equal(writeAttempts, 1, "an uncertain write must not be automatically retried");
+  assert.ok(!phases.includes("replan"), "uncertain side effects must bypass automatic replanning");
+  assert.match(report.summary, /outcome was not durably confirmed/);
+});
