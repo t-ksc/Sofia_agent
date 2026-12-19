@@ -142,6 +142,7 @@ export class FileOperationLedger implements OperationLedger {
     }
     const records: OperationLedgerRecord[] = [];
     let previousHash: string | null = GENESIS;
+    const latestByOperation = new Map<string, OperationStatus>();
     for (const [index, line] of source.split("\n").filter(Boolean).entries()) {
       let parsed: OperationLedgerRecord;
       try {
@@ -150,14 +151,27 @@ export class FileOperationLedger implements OperationLedger {
         throw new Error("Operation ledger contains invalid JSON at sequence " + (index + 1));
       }
       const { hash, ...core } = parsed;
+      const previousStatus = latestByOperation.get(parsed.operationId);
+      const allowed: Record<OperationStatus, readonly OperationStatus[]> = {
+        intent: [],
+        started: ["intent"],
+        succeeded: ["started"],
+        failed: ["started"],
+        uncertain: ["started"],
+        reconciled: ["uncertain"],
+      };
       if (
         parsed.sequence !== index + 1 ||
         parsed.runId !== runId ||
         parsed.previousHash !== previousHash ||
-        digest(core) !== hash
+        digest(core) !== hash ||
+        !allowed[parsed.status].includes(previousStatus as OperationStatus) ||
+        (parsed.status === "reconciled" && !parsed.resolution) ||
+        (parsed.status !== "reconciled" && parsed.resolution !== undefined)
       ) {
-        throw new Error("Operation ledger integrity check failed at sequence " + (index + 1));
+        throw new Error("Operation ledger integrity or lifecycle check failed at sequence " + (index + 1));
       }
+      latestByOperation.set(parsed.operationId, parsed.status);
       records.push(parsed);
       previousHash = hash;
     }
