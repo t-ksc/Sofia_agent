@@ -22,6 +22,7 @@ import type { RepositoryMap } from "./repository-intelligence.js";
 import { compactRepositoryMap } from "./repository-intelligence.js";
 import { reviewCodeChange } from "../review/code-review.js";
 import type { RunStore } from "./run-store.js";
+import type { OperationLedger } from "./operation-ledger.js";
 import type { ProjectMemoryEntry, ProjectMemoryStore } from "./project-memory.js";
 import type { EvolutionEngine } from "./evolution.js";
 
@@ -97,6 +98,7 @@ interface Dependencies {
   subagents?: SubagentRuntime;
   onRunSnapshot?: (snapshot: BrainRunSnapshot) => void | Promise<void>;
   runStore?: RunStore;
+  operationLedger?: OperationLedger;
   /** Fail closed when durable run snapshots are required but no persistence sink is configured. */
   requireDurableRunSnapshots?: boolean;
   projectMemory?: ProjectMemoryStore;
@@ -1042,14 +1044,36 @@ export class SofiaBrain {
             completedNodeIds: completedStepIds,
             inFlightNodeIds: inFlightStepIds,
             signal: this.signal,
-            beforeExecute: async (_step, inFlight) => {
+            beforeExecute: async (step, inFlight) => {
               inFlightStepIds = new Set(inFlight);
+              await this.dependencies.operationLedger?.append({
+                runId: this.runId,
+                operationId: this.runId + ":" + step.id,
+                stepId: step.id,
+                tool: step.call.tool,
+                status: "intent",
+              });
               // Persist the intent before the tool can produce a side effect.
               await checkpointState(currentPlan);
             },
             execute: async (step) => {
-              // All side effects remain inside Brain.executeStep -> ToolGateway.
-              await this.executeStep(step, input.principalId);
+              const operation = {
+                runId: this.runId,
+                operationId: this.runId + ":" + step.id,
+                stepId: step.id,
+                tool: step.call.tool,
+              };
+              await this.dependencies.operationLedger?.append({ ...operation, status: "started" });
+              try {
+                // All side effects remain inside Brain.executeStep -> ToolGateway.
+                await this.executeStep(step, input.principalId);
+                await this.dependencies.operationLedger?.append({ ...operation, status: "succeeded" });
+              } catch (error) {
+                // A thrown tool call may have changed external state before failing.
+                // Preserve uncertainty; never label it as a clean failure or auto-retry.
+                await this.dependencies.operationLedger?.append({ ...operation, status: "uncertain" });
+                throw error;
+              }
             },
             checkpoint: async (_step, completedIds, inFlight) => {
               const previousCompleted = completedStepIds;
