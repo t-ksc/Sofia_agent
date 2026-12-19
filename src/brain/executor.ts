@@ -1048,7 +1048,7 @@ export class SofiaBrain {
               inFlightStepIds = new Set(inFlight);
               await this.dependencies.operationLedger?.append({
                 runId: this.runId,
-                operationId: this.runId + ":" + step.id,
+                operationId: this.runId + ":r" + this.usage.replans + ":" + step.id,
                 stepId: step.id,
                 tool: step.call.tool,
                 status: "intent",
@@ -1059,7 +1059,7 @@ export class SofiaBrain {
             execute: async (step) => {
               const operation = {
                 runId: this.runId,
-                operationId: this.runId + ":" + step.id,
+                operationId: this.runId + ":r" + this.usage.replans + ":" + step.id,
                 stepId: step.id,
                 tool: step.call.tool,
               };
