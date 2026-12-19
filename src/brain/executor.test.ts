@@ -1065,6 +1065,30 @@ test("Brain fails closed without executing tools when durable snapshot persisten
 });
 
 
+test("Brain fails closed when durable snapshots are required but no sink is configured", async () => {
+  const tools = makeTools();
+  let toolExecutions = 0;
+  const originalExecute = tools.execute.bind(tools);
+  tools.execute = async (call, context) => {
+    toolExecutions += 1;
+    return originalExecute(call, context);
+  };
+  const brain = createSofiaBrain({
+    dependencies: {
+      reasoner: makeReasoner(),
+      tools,
+      allowShell: false,
+      allowNetwork: false,
+      requireDurableRunSnapshots: true,
+    },
+    limits: { maxSteps: 4, maxToolCalls: 10, maxReplans: 1, maxModelCalls: 4, maxTokens: 1000, maxContextTokens: 500, maxOutputTokens: 100, timeoutMs: 5000 },
+  });
+  const report = await brain.run({ task: "Create hello.txt" });
+  assert.equal(report.completed, false);
+  assert.equal(toolExecutions, 0, "tools must not execute without a configured durable snapshot sink");
+  assert.match(report.summary, /no durable snapshot sink is configured/);
+});
+
 test("Brain blocks automatic replan when a tool outcome is uncertain", async () => {
   const phases: string[] = [];
   const tools = makeTools();
