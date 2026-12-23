@@ -1,0 +1,18 @@
+[package]
+name = "sofia-core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Small deterministic native core for Sofia Agent"
+
+[lib]
+name = "_sofia_core"
+crate-type = ["rlib", "cdylib"]
+
+[features]
+default = []
+python = ["dep:pyo3", "pyo3/extension-module"]
+
+[dependencies]
+sha2 = "0.10"
+pyo3 = { version = "0.23", optional = true }

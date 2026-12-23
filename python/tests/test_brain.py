@@ -1,0 +1,45 @@
+import asyncio
+
+from sofia_runtime.brain import ExecutionPlan, PlanStep, SofiaBrain, ToolCall
+from sofia_runtime.security import ExecutionPolicy
+from sofia_runtime.tools import RegistryToolGateway, SofiaTool, ToolRegistry
+
+
+class Planner:
+    async def plan(self, _task, *, available_tools):
+        assert available_tools
+        return ExecutionPlan("initial", "done", (
+            PlanStep("one", "read", ToolCall("workspace.read_file", {"path": "README.md"})),
+            PlanStep("two", "follow-up", ToolCall("workspace.read_file", {"path": "README.md"}), ("one",)),
+        ))
+
+
+def test_brain_executes_dependency_ordered_steps() -> None:
+    async def read(_input, _context):
+        return {"content": "ok"}
+    tool = SofiaTool("workspace.read_file", "Read file", {
+        "type": "object", "properties": {"path": {"type": "string"}},
+        "required": ["path"], "additionalProperties": False,
+    }, read)
+    gateway = RegistryToolGateway(registry=ToolRegistry([tool]), policy=ExecutionPolicy())
+    brain = SofiaBrain(planner=Planner(), gateway=gateway)
+    result = asyncio.run(brain.run("inspect README"))
+    assert result.completed
+    assert len(result.observations) == 2
+
+
+def test_brain_rejects_missing_dependency() -> None:
+    class BadPlanner:
+        async def plan(self, _task, *, available_tools):
+            return ExecutionPlan("initial", "bad", (
+                PlanStep("one", "read", ToolCall("workspace.read_file", {"path": "README.md"}), ("missing",)),
+            ))
+    async def read(_input, _context):
+        return "ok"
+    tool = SofiaTool("workspace.read_file", "Read", {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}, read)
+    result = asyncio.run(SofiaBrain(
+        planner=BadPlanner(),
+        gateway=RegistryToolGateway(registry=ToolRegistry([tool]), policy=ExecutionPolicy()),
+    ).run("task"))
+    assert not result.completed
+    assert "dependency" in result.summary

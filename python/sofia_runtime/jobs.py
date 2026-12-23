@@ -1,0 +1,156 @@
+"""Transactional SQLite persistence for durable Sofia jobs."""
+from __future__ import annotations
+
+import asyncio
+import json
+import sqlite3
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+
+class SQLiteJobStore:
+    """Single-host durable job store using SQLite transactions and worker leases.
+
+    Place the database on a persistent Railway volume. For multi-host workers use
+    a shared transactional database service rather than a local SQLite file.
+    """
+    def __init__(self, database: str) -> None:
+        self.database = database
+        Path(database).parent.mkdir(parents=True, exist_ok=True)
+        self._initialize()
+
+    def _connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(self.database, timeout=15, isolation_level=None)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("PRAGMA synchronous=FULL")
+        connection.execute("PRAGMA busy_timeout=15000")
+        return connection
+
+    def _initialize(self) -> None:
+        with self._connect() as db:
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS sofia_jobs (
+                    id TEXT PRIMARY KEY,
+                    status TEXT NOT NULL CHECK(status IN ('queued','running','completed','failed','cancelled')),
+                    task TEXT NOT NULL,
+                    principal_id TEXT,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL,
+                    lease_owner TEXT,
+                    lease_expires_at REAL,
+                    payload_json TEXT NOT NULL DEFAULT '{}',
+                    result_json TEXT,
+                    error TEXT
+                )
+            """)
+            db.execute("CREATE INDEX IF NOT EXISTS sofia_jobs_status_created ON sofia_jobs(status, created_at)")
+
+    async def submit(self, task: str, *, principal_id: str | None = None,
+                     payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        if not task.strip():
+            raise ValueError("Task must not be empty")
+        now, job_id = time.time(), str(uuid.uuid4())
+        def write() -> dict[str, Any]:
+            with self._connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                db.execute(
+                    "INSERT INTO sofia_jobs(id,status,task,principal_id,created_at,updated_at,payload_json) VALUES(?,?,?,?,?,?,?)",
+                    (job_id, "queued", task, principal_id, now, now, json.dumps(payload or {})),
+                )
+                db.commit()
+            return self.get_sync(job_id)
+        return await asyncio.to_thread(write)
+
+    def get_sync(self, job_id: str) -> dict[str, Any]:
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM sofia_jobs WHERE id=?", (job_id,)).fetchone()
+        if row is None:
+            raise KeyError(job_id)
+        value = dict(row)
+        value["payload"] = json.loads(value.pop("payload_json"))
+        value["result"] = json.loads(value.pop("result_json")) if value["result_json"] else None
+        value.pop("result_json")
+        return value
+
+    async def get(self, job_id: str) -> dict[str, Any]:
+        return await asyncio.to_thread(self.get_sync, job_id)
+
+    async def claim(self, job_id: str, *, worker_id: str, lease_seconds: float = 30) -> dict[str, Any] | None:
+        now = time.time()
+        def write() -> dict[str, Any] | None:
+            with self._connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                row = db.execute("SELECT status,lease_expires_at FROM sofia_jobs WHERE id=?", (job_id,)).fetchone()
+                if row is None or row["status"] in ("completed", "cancelled"):
+                    db.rollback()
+                    return None
+                if row["status"] == "running" and row["lease_expires_at"] and row["lease_expires_at"] > now:
+                    db.rollback()
+                    return None
+                db.execute(
+                    "UPDATE sofia_jobs SET status='running',lease_owner=?,lease_expires_at=?,updated_at=?,error=NULL WHERE id=?",
+                    (worker_id, now + lease_seconds, now, job_id),
+                )
+                db.commit()
+            return self.get_sync(job_id)
+        return await asyncio.to_thread(write)
+
+    async def heartbeat(self, job_id: str, *, worker_id: str, lease_seconds: float = 30) -> bool:
+        now = time.time()
+        def write() -> bool:
+            with self._connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                cursor = db.execute(
+                    "UPDATE sofia_jobs SET lease_expires_at=?,updated_at=? WHERE id=? AND status='running' AND lease_owner=? AND lease_expires_at>?",
+                    (now + lease_seconds, now, job_id, worker_id, now),
+                )
+                db.commit()
+                return cursor.rowcount == 1
+        return await asyncio.to_thread(write)
+
+    async def finish(self, job_id: str, *, worker_id: str, result: Any = None,
+                     error: str | None = None) -> bool:
+        now = time.time()
+        status = "failed" if error else "completed"
+        def write() -> bool:
+            with self._connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                cursor = db.execute(
+                    """UPDATE sofia_jobs SET status=?,result_json=?,error=?,updated_at=?,
+                       lease_owner=NULL,lease_expires_at=NULL
+                       WHERE id=? AND status='running' AND lease_owner=? AND lease_expires_at>?""",
+                    (status, json.dumps(result, default=str) if result is not None else None,
+                     error, now, job_id, worker_id, now),
+                )
+                db.commit()
+                return cursor.rowcount == 1
+        return await asyncio.to_thread(write)
+
+    async def cancel(self, job_id: str, *, principal_id: str) -> bool:
+        now = time.time()
+        def write() -> bool:
+            with self._connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                cursor = db.execute(
+                    """UPDATE sofia_jobs SET status='cancelled',updated_at=?,lease_owner=NULL,
+                       lease_expires_at=NULL,error='Cancelled by owner'
+                       WHERE id=? AND principal_id=? AND status IN ('queued','running')""",
+                    (now, job_id, principal_id),
+                )
+                db.commit()
+                return cursor.rowcount == 1
+        return await asyncio.to_thread(write)
+
+    async def list(self, *, principal_id: str, limit: int = 100) -> list[dict[str, Any]]:
+        bounded = max(1, min(limit, 500))
+        def read() -> list[dict[str, Any]]:
+            with self._connect() as db:
+                ids = db.execute(
+                    "SELECT id FROM sofia_jobs WHERE principal_id=? ORDER BY created_at DESC LIMIT ?",
+                    (principal_id, bounded),
+                ).fetchall()
+            return [self.get_sync(row["id"]) for row in ids]
+        return await asyncio.to_thread(read)

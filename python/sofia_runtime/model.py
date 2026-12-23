@@ -1,0 +1,48 @@
+"""Model composition helpers; providers are injected, never globally initialized."""
+from __future__ import annotations
+
+from typing import Any, Awaitable, Callable
+
+from .brain import BrainLimits, SofiaBrain
+from .config import Settings
+from .provider import ModelConfig, OpenAICompatiblePlanner, OpenAICompatibleProvider
+from .tools import RegistryToolGateway
+
+
+def create_planner(settings: Settings) -> OpenAICompatiblePlanner:
+    if not settings.model_is_configured:
+        raise RuntimeError(
+            "Model provider is not configured. Set SOFIA_MODEL_BASE_URL, "
+            "SOFIA_MODEL_API_KEY, and SOFIA_MODEL_NAME."
+        )
+    if settings.model_provider != "openai-compatible":
+        raise ValueError(f"Unsupported model provider: {settings.model_provider}")
+    provider = OpenAICompatibleProvider(ModelConfig(
+        name=settings.model_provider,
+        base_url=settings.model_base_url,
+        api_key=settings.model_api_key.get_secret_value(),
+        model=settings.model_name,
+        timeout_seconds=settings.model_timeout_seconds,
+        max_retries=settings.model_max_retries,
+    ))
+    return OpenAICompatiblePlanner(provider)
+
+
+def create_brain(
+    settings: Settings,
+    gateway: RegistryToolGateway,
+    *,
+    limits: BrainLimits = BrainLimits(),
+    on_event: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+) -> SofiaBrain:
+    """Compose the configured model planner with the mandatory policy gateway.
+
+    This deliberately does not create tools or grant permissions: callers must
+    supply the same explicitly configured gateway used by the runtime.
+    """
+    return SofiaBrain(
+        planner=create_planner(settings),
+        gateway=gateway,
+        limits=limits,
+        on_event=on_event,
+    )

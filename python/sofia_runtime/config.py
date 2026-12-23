@@ -1,0 +1,27 @@
+"""Typed runtime configuration; secrets are read only from environment variables."""
+from pydantic import SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="SOFIA_", extra="ignore")
+
+    environment: str = "development"
+    state_dir: str = "/var/lib/sofia"
+    api_host: str = "0.0.0.0"
+    api_port: int = 8000
+    log_level: str = "INFO"
+
+    api_bearer_token: SecretStr = SecretStr("")
+    api_principal_id: str = "api-client"
+
+    model_provider: str = "openai-compatible"
+    model_base_url: str = ""
+    model_api_key: SecretStr = SecretStr("")
+    model_name: str = ""
+    model_timeout_seconds: float = 90.0
+    model_max_retries: int = 2
+
+    @property
+    def model_is_configured(self) -> bool:
+        return bool(self.model_base_url and self.model_api_key.get_secret_value() and self.model_name)

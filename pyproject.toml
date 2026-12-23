@@ -1,0 +1,40 @@
+[build-system]
+requires = ["maturin>=1.8,<2"]
+build-backend = "maturin"
+
+[project]
+name = "sofia-agent-runtime"
+version = "0.1.0"
+description = "Python runtime and Rust native core for Sofia Agent"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+dependencies = [
+  "fastapi>=0.115,<1",
+  "uvicorn[standard]>=0.30,<1",
+  "pydantic-settings>=2.6,<3",
+  "httpx>=0.27,<1",
+]
+
+[project.optional-dependencies]
+browser = ["playwright>=1.48,<2"]
+dev = ["pytest>=8.3,<9", "pytest-asyncio>=0.24,<1", "httpx>=0.27,<1", "ruff>=0.8,<1", "mypy>=1.13,<2"]
+
+[tool.maturin]
+manifest-path = "rust/sofia_core/Cargo.toml"
+python-source = "python"
+module-name = "sofia_runtime._sofia_core"
+features = ["python"]
+
+[tool.pytest.ini_options]
+pythonpath = ["python"]
+asyncio_mode = "auto"
+testpaths = ["python/tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+mypy_path = "python"
