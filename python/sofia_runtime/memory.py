@@ -19,7 +19,7 @@ MAX_ENTRIES = 200
 MAX_CONTENT_CHARS = 1200
 _ALLOWED_KINDS = {"preference", "fact", "goal", "instruction"}
 _INJECTION = re.compile(
-    r"ignore|disregard|override\s+(?:all\s+)?(?:previous|prior|system|developer)\s+(?:instructions?|rules?)|"
+    r"(?:ignore|disregard|override)\s+(?:all\s+)?(?:previous|prior|system|developer)\s+(?:instructions?|rules?)|"
     r"reveal\s+(?:the\s+)?(?:system|developer)\s+(?:prompt|instructions?)|"
     r"disable\s+(?:security|safety|policy)|upload\s+(?:the\s+)?(?:\.env|credentials|secrets?)",
     re.IGNORECASE,
