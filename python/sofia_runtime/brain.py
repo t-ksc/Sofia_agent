@@ -73,6 +73,26 @@ class PlanVerifier(Protocol):
                      observations: Sequence[dict[str, Any]]) -> VerificationResult: ...
 
 
+async def _await_or_cancel(awaitable: Awaitable[Any], cancelled: asyncio.Event) -> Any:
+    """Race planner/verifier work against the run cancellation signal."""
+    if cancelled.is_set():
+        raise asyncio.CancelledError("Brain run cancelled")
+    operation = asyncio.create_task(awaitable)
+    cancellation = asyncio.create_task(cancelled.wait())
+    try:
+        done, _pending = await asyncio.wait(
+            (operation, cancellation), return_when=asyncio.FIRST_COMPLETED,
+        )
+        if cancellation in done and cancelled.is_set():
+            raise asyncio.CancelledError("Brain run cancelled")
+        return operation.result()
+    finally:
+        for task in (operation, cancellation):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(operation, cancellation, return_exceptions=True)
+
+
 @dataclass(slots=True)
 class BrainRunResult:
     run_id: str
@@ -110,7 +130,7 @@ class SofiaBrain:
                     raise ValueError("Task must not be empty")
                 await emit(BrainState.PLANNING)
                 available_tools = self.gateway.list_tools()
-                plan = await self.planner.plan(task, available_tools=available_tools)
+                plan = await _await_or_cancel(self.planner.plan(task, available_tools=available_tools), cancellation)
                 known: set[str] = set()
                 attempted_effects: set[str] = set()
                 calls = 0
@@ -185,7 +205,7 @@ class SofiaBrain:
                         if self.verifier is None:
                             break
                         await emit(BrainState.VERIFYING, replan_count=replans)
-                        verdict = await self.verifier.verify(task, plan, observations)
+                        verdict = await _await_or_cancel(self.verifier.verify(task, plan, observations), cancellation)
                         verification = {
                             "passed": verdict.passed,
                             "summary": verdict.summary,
@@ -219,7 +239,7 @@ class SofiaBrain:
                             "and explain why in the reason. Use only tools in the supplied catalog; all "
                             "calls remain subject to normal authorization and approval."
                         )
-                        plan = await self.planner.plan(recovery_task, available_tools=available_tools)
+                        plan = await _await_or_cancel(self.planner.plan(recovery_task, available_tools=available_tools), cancellation)
                         continue
                     if replans >= max(0, min(self.limits.max_replans, 5)):
                         await emit(BrainState.FAILED, step_id=failure["step_id"],
