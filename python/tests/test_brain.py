@@ -99,3 +99,73 @@ def test_brain_fails_when_verifier_rejects_result() -> None:
     assert not result.verified
     assert result.state.value == "failed"
     assert result.summary == "Verification failed: Expected output was not found"
+
+
+def test_brain_replans_after_tool_failure_with_bounded_recovery() -> None:
+    class RecoveringPlanner:
+        def __init__(self):
+            self.plans = 0
+
+        async def plan(self, task, *, available_tools):
+            self.plans += 1
+            assert available_tools
+            if self.plans == 1:
+                return ExecutionPlan("initial", "try read", (
+                    PlanStep("attempt-1", "read", ToolCall("workspace.read_file", {"path": "README.md"})),
+                ))
+            assert "Recovery attempt 1" in task
+            assert "attempt-1" in task
+            return ExecutionPlan("recovery", "read after recovery", (
+                PlanStep("attempt-2", "retry read", ToolCall("workspace.read_file", {"path": "README.md"})),
+            ))
+
+    async def read(_input, _context):
+        read.attempts += 1
+        if read.attempts == 1:
+            raise RuntimeError("temporary filesystem failure")
+        return {"content": "ok"}
+    read.attempts = 0
+
+    tool = SofiaTool("workspace.read_file", "Read file", {
+        "type": "object", "properties": {"path": {"type": "string"}},
+        "required": ["path"], "additionalProperties": False,
+    }, read)
+    planner = RecoveringPlanner()
+    gateway = RegistryToolGateway(registry=ToolRegistry([tool]), policy=ExecutionPolicy())
+    result = asyncio.run(SofiaBrain(
+        planner=planner, gateway=gateway,
+    ).run("inspect README"))
+    assert result.completed
+    assert len(result.observations) == 2
+    assert result.observations[0]["ok"] is False
+    assert result.observations[1]["ok"] is True
+    assert planner.plans == 2
+
+
+def test_brain_stops_when_recovery_budget_is_exhausted() -> None:
+    class AlwaysFailPlanner:
+        def __init__(self):
+            self.plans = 0
+
+        async def plan(self, task, *, available_tools):
+            self.plans += 1
+            return ExecutionPlan("failure", "retry", (
+                PlanStep(f"step-{self.plans}", "read", ToolCall("workspace.read_file", {"path": "README.md"})),
+            ))
+
+    async def read(_input, _context):
+        raise RuntimeError("permanent failure")
+
+    tool = SofiaTool("workspace.read_file", "Read file", {
+        "type": "object", "properties": {"path": {"type": "string"}},
+        "required": ["path"], "additionalProperties": False,
+    }, read)
+    planner = AlwaysFailPlanner()
+    gateway = RegistryToolGateway(registry=ToolRegistry([tool]), policy=ExecutionPolicy())
+    result = asyncio.run(SofiaBrain(
+        planner=planner, gateway=gateway,
+        limits=__import__("sofia_runtime.brain", fromlist=["BrainLimits"]).BrainLimits(max_replans=1),
+    ).run("inspect README"))
+    assert not result.completed
+    assert "after 1 recovery replans" in result.summary
+    assert planner.plans == 2
