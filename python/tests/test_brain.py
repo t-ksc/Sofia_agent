@@ -298,5 +298,51 @@ def test_brain_blocks_duplicate_completed_write_during_verifier_recovery() -> No
         limits=BrainLimits(max_replans=1),
     ).run("write output"))
     assert not result.completed
-    assert "Duplicate side-effecting tool call blocked" in result.summary
+    assert "Repeated side-effecting tool attempt blocked" in result.summary
     assert write.calls == 1
+
+
+def test_brain_does_not_retry_side_effect_after_uncertain_tool_failure() -> None:
+    from sofia_runtime.brain import BrainLimits
+
+    class Approval:
+        async def request(self, **_kwargs):
+            return True
+
+    class RetryPlanner:
+        def __init__(self):
+            self.calls = 0
+
+        async def plan(self, task, *, available_tools):
+            self.calls += 1
+            step_id = "write-first" if self.calls == 1 else "write-retry"
+            return ExecutionPlan("write", "write file", (
+                PlanStep(step_id, "write file", ToolCall(
+                    "workspace.write_file", {"path": "output.txt", "content": "payload"}
+                )),
+            ))
+
+    async def write_then_fail(_input, _context):
+        write_then_fail.calls += 1
+        # Simulate an external write that succeeded before its response was lost.
+        raise RuntimeError("connection lost after write")
+    write_then_fail.calls = 0
+
+    tool = SofiaTool("workspace.write_file", "Write file", {
+        "type": "object",
+        "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
+        "required": ["path", "content"],
+        "additionalProperties": False,
+    }, write_then_fail)
+    planner = RetryPlanner()
+    result = asyncio.run(SofiaBrain(
+        planner=planner,
+        gateway=RegistryToolGateway(
+            registry=ToolRegistry([tool]), policy=ExecutionPolicy(), approval=Approval(),
+        ),
+        limits=BrainLimits(max_replans=1),
+    ).run("write output"))
+    assert not result.completed
+    assert "Repeated side-effecting tool attempt blocked" in result.summary
+    assert write_then_fail.calls == 1
+    assert planner.calls == 2
