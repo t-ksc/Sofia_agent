@@ -170,6 +170,33 @@ export function createBuiltinTools(): SofiaTool[] {
       },
     },
     {
+      name: "git.status",
+      description: "Read-only Git working-tree status, current branch, and changed-file summary. Does not modify the repository.",
+      effects: ["read"],
+      inputSchema: {
+        type: "object",
+        properties: {},
+        additionalProperties: false,
+      },
+      async execute(_input, { runtime }) {
+        return runtime.git(["status", "--short", "--branch"]);
+      },
+    },
+    {
+      name: "git.log",
+      description: "Read-only recent Git commit history. Does not modify the repository.",
+      effects: ["read"],
+      inputSchema: {
+        type: "object",
+        properties: { limit: { type: "integer", minimum: 1, maximum: 20 } },
+        additionalProperties: false,
+      },
+      async execute(input, { runtime }) {
+        const limit = Number.isInteger(input.limit) ? Math.min(20, Math.max(1, Number(input.limit))) : 5;
+        return runtime.git(["log", "-n", String(limit), "--oneline", "--decorate"]);
+      },
+    },
+    {
       name: "git.diff",
       description: "Inspect the current git diff without changing the workspace.",
       inputSchema: {
