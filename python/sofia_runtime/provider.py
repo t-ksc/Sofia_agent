@@ -5,7 +5,7 @@ import asyncio
 import json
 import random
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import Any
 
 import httpx
 
@@ -111,7 +111,6 @@ class OpenAICompatiblePlanner:
 
     async def plan(self, task: str, *, available_tools: list[dict[str, Any]]) -> Any:
         from .brain import ExecutionPlan, PlanStep, ToolCall
-        tool_catalog = json.dumps(available_tools, ensure_ascii=False, separators=(",", ":"))
         raw = await self.provider.complete([
             {"role": "system", "content": self.system_prompt},
             {"role": "user", "content": json.dumps({
