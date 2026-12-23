@@ -97,3 +97,35 @@ def test_gateway_cancels_pending_approval_without_running_tool() -> None:
 
     asyncio.run(scenario())
     assert not run.called
+
+
+def test_gateway_cancels_running_tool_when_run_is_cancelled() -> None:
+    async def run(_input, _context):
+        run.started.set()
+        try:
+            await asyncio.sleep(10)
+        finally:
+            run.stopped.set()
+    run.started = asyncio.Event()
+    run.stopped = asyncio.Event()
+    tool = SofiaTool("workspace.read_file", "Read", {
+        "type": "object", "properties": {}, "additionalProperties": False,
+    }, run)
+    gateway = RegistryToolGateway(registry=ToolRegistry([tool]), policy=ExecutionPolicy())
+
+    async def scenario():
+        cancelled = asyncio.Event()
+        task = asyncio.create_task(gateway.execute(
+            "workspace.read_file", {}, ToolContext(runtime=None, cancelled=cancelled),
+        ))
+        await run.started.wait()
+        cancelled.set()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        else:
+            raise AssertionError("Expected cancellation to propagate")
+        assert run.stopped.is_set()
+
+    asyncio.run(scenario())
