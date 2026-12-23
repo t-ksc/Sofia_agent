@@ -14,27 +14,41 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: python-rust-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   python:
+    name: Python runtime and native extension
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
-      - run: python -m pip install --upgrade pip
       - uses: dtolnay/rust-toolchain@stable
-      - run: python -m pip install -e ".[dev]" maturin
-      - run: maturin develop --manifest-path rust/sofia_core/Cargo.toml --features python
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust/sofia_core
+      - run: python -m pip install --upgrade pip
+      # Maturin is the PEP 517 backend: this single install builds and installs
+      # the Python package together with its optional PyO3 extension.
+      - run: python -m pip install -e ".[dev]"
       - run: pytest -q
       - run: ruff check python
       - run: mypy python/sofia_runtime
 
   rust:
+    name: Rust native core
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust/sofia_core
       - run: cargo test --manifest-path rust/sofia_core/Cargo.toml
