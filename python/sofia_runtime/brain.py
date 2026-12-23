@@ -264,7 +264,9 @@ class SofiaBrain:
                         "Use only tools in the supplied catalog; all calls remain subject to normal "
                         "authorization and approval."
                     )
-                    plan = await self.planner.plan(recovery_task, available_tools=available_tools)
+                    plan = await _await_or_cancel(
+                        self.planner.plan(recovery_task, available_tools=available_tools), cancellation,
+                    )
                 # Without a verifier, tool success is completed but explicitly unverified.
                 await emit(BrainState.COMPLETED, verified=verified)
                 return BrainRunResult(
