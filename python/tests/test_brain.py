@@ -346,3 +346,55 @@ def test_brain_does_not_retry_side_effect_after_uncertain_tool_failure() -> None
     assert "Repeated side-effecting tool attempt blocked" in result.summary
     assert write_then_fail.calls == 1
     assert planner.calls == 2
+
+
+def test_brain_times_out_tool_and_does_not_retry_uncertain_write() -> None:
+    from sofia_runtime.brain import BrainLimits
+
+    class Approval:
+        async def request(self, **_kwargs):
+            return True
+
+    class RetryPlanner:
+        def __init__(self):
+            self.calls = 0
+
+        async def plan(self, task, *, available_tools):
+            self.calls += 1
+            step_id = "write-first" if self.calls == 1 else "write-retry"
+            return ExecutionPlan("write", "write file", (
+                PlanStep(step_id, "write file", ToolCall(
+                    "workspace.write_file", {"path": "timeout.txt", "content": "payload"}
+                )),
+            ))
+
+    async def slow_write(_input, _context):
+        slow_write.calls += 1
+        await asyncio.sleep(0)
+        slow_write.committed = True
+        await asyncio.sleep(1)
+        return {"written": True}
+    slow_write.calls = 0
+    slow_write.committed = False
+
+    tool = SofiaTool("workspace.write_file", "Write file", {
+        "type": "object",
+        "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
+        "required": ["path", "content"],
+        "additionalProperties": False,
+    }, slow_write)
+    planner = RetryPlanner()
+    result = asyncio.run(SofiaBrain(
+        planner=planner,
+        gateway=RegistryToolGateway(
+            registry=ToolRegistry([tool]), policy=ExecutionPolicy(), approval=Approval(),
+        ),
+        limits=BrainLimits(max_replans=1, tool_timeout_seconds=0.01),
+    ).run("write output"))
+    assert not result.completed
+    assert result.observations[0]["error"]["category"] == "timeout"
+    assert "outcome may be uncertain" in result.observations[0]["error"]["message"]
+    assert "Repeated side-effecting tool attempt blocked" in result.summary
+    assert slow_write.committed
+    assert slow_write.calls == 1
+    assert planner.calls == 2
