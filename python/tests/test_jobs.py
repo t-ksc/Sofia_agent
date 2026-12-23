@@ -80,3 +80,36 @@ def test_queued_job_cancellation_is_immediate_and_owner_scoped(tmp_path) -> None
         assert cancelled["status"] == "cancelled"
         assert await store.claim(job["id"], worker_id="worker-a") is None
     asyncio.run(scenario())
+
+
+def test_interrupted_job_requires_explicit_owner_reconciliation_before_requeue(tmp_path) -> None:
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        job = await store.submit("external action", principal_id="owner")
+        assert await store.claim(job["id"], worker_id="worker-a", lease_seconds=0.01)
+        await asyncio.sleep(0.03)
+        assert await store.claim(job["id"], worker_id="worker-b") is None
+        try:
+            await store.requeue_after_reconciliation(
+                job["id"], principal_id="owner", confirmed_no_side_effect=False,
+                reconciliation_note="Checked external system; no action occurred",
+            )
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Expected explicit confirmation")
+        assert not await store.requeue_after_reconciliation(
+            job["id"], principal_id="another-owner", confirmed_no_side_effect=True,
+            reconciliation_note="Checked external system; no action occurred",
+        )
+        assert await store.requeue_after_reconciliation(
+            job["id"], principal_id="owner", confirmed_no_side_effect=True,
+            reconciliation_note="Checked external system; no action occurred",
+        )
+        queued = await store.get(job["id"])
+        assert queued["status"] == "queued"
+        assert queued["reconciled_by"] == "owner"
+        assert queued["reconciled_at"] is not None
+        assert queued["reconciliation_note"] == "Checked external system; no action occurred"
+        assert await store.claim(job["id"], worker_id="worker-c")
+    asyncio.run(scenario())
