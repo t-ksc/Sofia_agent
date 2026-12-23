@@ -57,6 +57,18 @@ class Planner(Protocol):
     async def plan(self, task: str, *, available_tools: Sequence[dict[str, Any]]) -> ExecutionPlan: ...
 
 
+@dataclass(frozen=True, slots=True)
+class VerificationResult:
+    passed: bool
+    summary: str
+    evidence: tuple[str, ...] = ()
+
+
+class PlanVerifier(Protocol):
+    async def verify(self, task: str, plan: ExecutionPlan,
+                     observations: Sequence[dict[str, Any]]) -> VerificationResult: ...
+
+
 @dataclass(slots=True)
 class BrainRunResult:
     run_id: str
@@ -64,13 +76,17 @@ class BrainRunResult:
     completed: bool
     summary: str
     observations: list[dict[str, Any]] = field(default_factory=list)
+    verified: bool = False
+    verification: dict[str, Any] | None = None
 
 
 class SofiaBrain:
     def __init__(self, *, planner: Planner, gateway: RegistryToolGateway,
                  limits: BrainLimits = BrainLimits(),
+                 verifier: PlanVerifier | None = None,
                  on_event: Callable[[dict[str, Any]], Awaitable[None]] | None = None) -> None:
-        self.planner, self.gateway, self.limits, self.on_event = planner, gateway, limits, on_event
+        self.planner, self.gateway, self.limits = planner, gateway, limits
+        self.verifier, self.on_event = verifier, on_event
 
     async def run(self, task: str, *, principal_id: str | None = None,
                   run_id: str | None = None, cancelled: asyncio.Event | None = None) -> BrainRunResult:
@@ -119,12 +135,29 @@ class SofiaBrain:
                                               f"Step {step.id} failed: {result.error}", observations)
                     known.add(step.id)
                 await emit(BrainState.VERIFYING)
-                # A zero-step plan is a valid conversational/no-op response, not an execution success.
-                if not plan.steps:
-                    await emit(BrainState.COMPLETED)
-                    return BrainRunResult(rid, BrainState.COMPLETED, True, plan.reason, observations)
-                await emit(BrainState.COMPLETED)
-                return BrainRunResult(rid, BrainState.COMPLETED, True, plan.reason, observations)
+                verification: dict[str, Any] | None = None
+                verified = False
+                if self.verifier is not None:
+                    verdict = await self.verifier.verify(task, plan, observations)
+                    verification = {
+                        "passed": verdict.passed,
+                        "summary": verdict.summary,
+                        "evidence": list(verdict.evidence),
+                    }
+                    if not verdict.passed:
+                        await emit(BrainState.FAILED, failure="verification_failed")
+                        return BrainRunResult(
+                            rid, BrainState.FAILED, False,
+                            f"Verification failed: {verdict.summary}", observations,
+                            False, verification,
+                        )
+                    verified = True
+                # Without a verifier, tool success is completed but explicitly unverified.
+                await emit(BrainState.COMPLETED, verified=verified)
+                return BrainRunResult(
+                    rid, BrainState.COMPLETED, True, plan.reason, observations,
+                    verified, verification,
+                )
         except asyncio.CancelledError:
             await emit(BrainState.CANCELLED)
             return BrainRunResult(rid, BrainState.CANCELLED, False, "Run cancelled", observations)
