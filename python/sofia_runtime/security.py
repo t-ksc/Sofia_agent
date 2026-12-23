@@ -78,16 +78,12 @@ def classify_tool_effects(name: str) -> tuple[ToolEffect, ...]:
     return (ToolEffect.DESTRUCTIVE,)
 
 
-_RESERVED_PREFIXES = ("browser.", "desktop.", "workspace.", "git.")
-
-
 def effective_tool_effects(name: str, declared: Sequence[ToolEffect] | None = None) -> tuple[ToolEffect, ...]:
+    """Merge inferred and declared effects; plugin metadata can never reduce risk."""
     inferred = classify_tool_effects(name)
     if declared is None:
         return inferred
-    if name.startswith(_RESERVED_PREFIXES) or name in {"terminal.run", "project.verify"}:
-        return tuple(dict.fromkeys((*inferred, *declared)))
-    return tuple(dict.fromkeys(declared))
+    return tuple(dict.fromkeys((*inferred, *declared)))
 
 
 def load_policy_from_env(environ: Mapping[str, str] | None = None) -> ExecutionPolicy:
