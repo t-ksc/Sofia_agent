@@ -79,19 +79,35 @@ class SQLiteJobStore:
         return await asyncio.to_thread(self.get_sync, job_id)
 
     async def claim(self, job_id: str, *, worker_id: str, lease_seconds: float = 30) -> dict[str, Any] | None:
+        if not worker_id.strip():
+            raise ValueError("worker_id must not be empty")
+        if lease_seconds <= 0:
+            raise ValueError("lease_seconds must be positive")
         now = time.time()
         def write() -> dict[str, Any] | None:
             with self._connect() as db:
                 db.execute("BEGIN IMMEDIATE")
                 row = db.execute("SELECT status,lease_expires_at FROM sofia_jobs WHERE id=?", (job_id,)).fetchone()
-                if row is None or row["status"] in ("completed", "cancelled"):
-                    db.rollback()
-                    return None
-                if row["status"] == "running" and row["lease_expires_at"] and row["lease_expires_at"] > now:
-                    db.rollback()
+                if row is None or row["status"] != "queued":
+                    if row is not None and row["status"] == "running":
+                        expiry = row["lease_expires_at"]
+                        if expiry is None or expiry <= now:
+                            db.execute(
+                                """UPDATE sofia_jobs SET status='failed',updated_at=?,lease_owner=NULL,
+                                   lease_expires_at=NULL,
+                                   error='Worker lease expired; execution outcome is uncertain. Manual reconciliation required; automatic replay blocked.'
+                                   WHERE id=? AND status='running' AND lease_expires_at IS ?""",
+                                (now, job_id, expiry),
+                            )
+                            db.commit()
+                        else:
+                            db.rollback()
+                    else:
+                        db.rollback()
                     return None
                 db.execute(
-                    "UPDATE sofia_jobs SET status='running',lease_owner=?,lease_expires_at=?,updated_at=?,error=NULL WHERE id=?",
+                    """UPDATE sofia_jobs SET status='running',lease_owner=?,lease_expires_at=?,
+                       updated_at=?,error=NULL WHERE id=? AND status='queued'""",
                     (worker_id, now + lease_seconds, now, job_id),
                 )
                 db.commit()
