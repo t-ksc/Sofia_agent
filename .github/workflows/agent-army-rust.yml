@@ -6,11 +6,18 @@ on:
     paths:
       - "rust/sofia_army_runtime/**"
       - "src/army/**"
+      - "src/api/**"
+      - "package.json"
+      - "package-lock.json"
       - ".github/workflows/agent-army-rust.yml"
   push:
     branches: [feat/universal-agent-army-hybrid]
     paths:
       - "rust/sofia_army_runtime/**"
+      - "src/army/**"
+      - "src/api/**"
+      - "package.json"
+      - "package-lock.json"
       - ".github/workflows/agent-army-rust.yml"
   workflow_dispatch:
 
@@ -28,6 +35,18 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.5"
+          cache: npm
+      - name: Install Node dependencies
+        run: npm ci
+      - name: TypeScript typecheck
+        run: npm run typecheck
+      - name: TypeScript tests
+        run: npm test
+      - name: TypeScript build
+        run: npm run build
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
