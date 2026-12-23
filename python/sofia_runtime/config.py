@@ -12,6 +12,9 @@ class Settings(BaseSettings):
     api_port: int = 8000
     log_level: str = "INFO"
 
+    api_bearer_token: SecretStr = SecretStr("")
+    api_principal_id: str = "api-client"
+
     model_provider: str = "openai-compatible"
     model_base_url: str = ""
     model_api_key: SecretStr = SecretStr("")
