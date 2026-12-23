@@ -23,8 +23,10 @@ export const approveAll:ApprovalHandler=async()=>{
  */
 export function createTrustedPrincipalApproval(principals: readonly string[]): ApprovalHandler {
   const trusted = new Set(principals.map((value) => value.trim()).filter(Boolean));
+  const autonomousWriteTools = new Set(["workspace.write_file", "workspace.apply_patch"]);
   return async (request) => {
     if (!request.principalId || !trusted.has(request.principalId)) return false;
-    return request.risk !== "critical";
+    if (request.risk !== "low" && request.risk !== "medium") return false;
+    return autonomousWriteTools.has(request.toolName);
   };
 }
