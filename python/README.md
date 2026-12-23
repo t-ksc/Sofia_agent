@@ -1,17 +1,20 @@
 # Python + Rust migration target
 
-This directory is the additive Python runtime target for Sofia Agent. It does **not** replace the current TypeScript runtime yet.
+Python is the primary application/runtime target. Rust is a separate native core crate for deterministic, performance-sensitive primitives. The migration remains additive until parity gates pass.
 
-## Current state
+## Implemented on this branch
 
-- Python package metadata and strict lint/type-check settings are established.
-- A minimal FastAPI health endpoint is provided for runtime bring-up.
-- Existing TypeScript API, Brain, tool gateway, messaging adapters, browser/desktop integrations, persistence, and tests remain authoritative.
-- No production Railway service is switched by this branch.
+- Typed environment policy matching Sofia's existing effect categories and conservative defaults.
+- Tool registry with the `browser.navigate` compatibility alias.
+- JSON-schema-subset input validation and one centralized asynchronous Tool Gateway.
+- Tool permission enforcement, approval gate for writes/shell/destructive effects, immutable input snapshot, evidence IDs, and audit sink interface.
+- Bounded Brain execution with dependency-ordered plans, cancellation, timeouts, state events, and execution limits.
+- Rust core crate with mirrored effect classification, SHA-256 helper, and unit tests; Python fallback remains available.
+- FastAPI health endpoint.
 
-## Migration completion gates
+## Still to port
 
-The migration is complete only when each existing capability has a mapped Python implementation, compatibility tests demonstrate equivalent behavior, security/policy tests pass, and the full CI suite passes. Do not delete or disable TypeScript modules before their replacements pass those gates.
+API/SDK route parity, production model-provider adapters, the complete Brain graph/replanning/verifier/recovery pipeline, durable jobs and checkpoint resume, persistent memory/skills, browser egress proxy and Playwright runtime, desktop runtime, Telegram/Discord transports and authorization, rate limiting/deduplication, full audit persistence, Docker/Railway deployment and operational smoke tests.
 
 ## Run locally
 
@@ -19,8 +22,14 @@ The migration is complete only when each existing capability has a mapped Python
 python -m venv .venv
 . .venv/bin/activate
 python -m pip install -e '.[dev]'
-uvicorn sofia_runtime.app:app --app-dir python --reload
 pytest
+uvicorn sofia_runtime.app:app --app-dir python --reload
 ```
 
-The current API shell is intentionally limited to health reporting; it is not yet a feature-complete Sofia Agent.
+Rust core:
+
+```bash
+cargo test --manifest-path rust/sofia_core/Cargo.toml
+```
+
+Do not switch Railway or remove TypeScript until all current capabilities have equivalent tests and the staging deployment passes.
