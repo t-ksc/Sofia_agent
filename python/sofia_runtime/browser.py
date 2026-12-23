@@ -5,7 +5,6 @@ launches an unrestricted browser or silently falls back to direct networking.
 """
 from __future__ import annotations
 
-import asyncio
 import ipaddress
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -146,7 +145,7 @@ def create_browser_tools(runtime: BrowserRuntime) -> list[SofiaTool]:
     selector = {"type": "string", "minLength": 1, "maxLength": 2048}
     return [
         SofiaTool("browser.open", "Open an isolated browser page through protected egress.",
-                  schema({}), open_page, (ToolEffect.NETWORK,)),
+                  schema({}), open_page, (ToolEffect.BROWSER, ToolEffect.NETWORK)),
         SofiaTool("browser.goto", "Navigate a browser page to a public HTTP(S) URL.",
                   schema({"page_id": page_id, "url": {"type": "string", "minLength": 1, "maxLength": 8192}},
                          ["page_id", "url"]), navigate, (ToolEffect.NETWORK,)),
@@ -163,13 +162,3 @@ def create_browser_tools(runtime: BrowserRuntime) -> list[SofiaTool]:
                   schema({"page_id": page_id}, ["page_id"]), close_page, (ToolEffect.NETWORK,)),
     ]
 
-
-async def close_browser_tools(tools: list[SofiaTool]) -> None:
-    """Explicit host cleanup hook for the run-scoped browser session."""
-    if not tools:
-        return
-    # The factory attaches its private state to each callback closure; the host
-    # should retain the returned tools for the lifetime of the Brain run.
-    for tool in tools:
-        if asyncio.iscoroutinefunction(tool.execute):
-            continue
