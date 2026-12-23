@@ -28,6 +28,10 @@ export function assertSecurityConfiguration(policy:ExecutionPolicy):void{
  if(production&&policy.allowTools&&!policy.capabilitySecret)throw new Error("SOFIA_CAPABILITY_SECRET is required in production.");
  if(production&&!process.env.SOFIA_AUDIT_SECRET)throw new Error("SOFIA_AUDIT_SECRET is required in production for encrypted security audit persistence.");
  if(production&&(policy.allowNetwork||policy.allowBrowser)&&policy.allowedHosts.length===0)throw new Error("SOFIA_ALLOWED_HOSTS is required when network/browser access is enabled in production.");
+ if(production&&policy.allowShell){
+  if(process.env.SOFIA_SANDBOX_MODE!=="docker")throw new Error("Production shell execution requires SOFIA_SANDBOX_MODE=docker; process mode is not an OS sandbox.");
+  if(!/^.+@sha256:[a-f0-9]{64}$/i.test(process.env.SOFIA_SANDBOX_IMAGE??""))throw new Error("Production shell execution requires SOFIA_SANDBOX_IMAGE pinned by an immutable sha256 digest.");
+ }
 }
 export function assertSafeStep(policy:ExecutionPolicy,step:number):void{if(step>policy.maxSteps)throw new Error("Agent step limit exceeded");}
 export function toolPermission(policy:ExecutionPolicy,name:string,effects:readonly ToolEffect[]):ToolPermission{
