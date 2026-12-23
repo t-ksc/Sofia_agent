@@ -398,3 +398,42 @@ def test_brain_times_out_tool_and_does_not_retry_uncertain_write() -> None:
     assert slow_write.committed
     assert slow_write.calls == 1
     assert planner.calls == 2
+
+
+def test_brain_cancellation_interrupts_planner_and_emits_cancelled_state() -> None:
+    class SlowPlanner:
+        async def plan(self, _task, *, available_tools):
+            SlowPlanner.started.set()
+            try:
+                await asyncio.sleep(10)
+            finally:
+                SlowPlanner.stopped.set()
+    SlowPlanner.started = asyncio.Event()
+    SlowPlanner.stopped = asyncio.Event()
+
+    async def read(_input, _context):
+        return "unused"
+    tool = SofiaTool("workspace.read_file", "Read", {
+        "type": "object", "properties": {}, "additionalProperties": False,
+    }, read)
+    events = []
+    async def on_event(event):
+        events.append(event["state"])
+
+    async def scenario():
+        cancelled = asyncio.Event()
+        brain = SofiaBrain(
+            planner=SlowPlanner(),
+            gateway=RegistryToolGateway(registry=ToolRegistry([tool]), policy=ExecutionPolicy()),
+            on_event=on_event,
+        )
+        task = asyncio.create_task(brain.run("task", cancelled=cancelled))
+        await SlowPlanner.started.wait()
+        cancelled.set()
+        result = await task
+        assert result.state.value == "cancelled"
+        assert not result.completed
+        assert SlowPlanner.stopped.is_set()
+        assert events[-1] == "cancelled"
+
+    asyncio.run(scenario())
