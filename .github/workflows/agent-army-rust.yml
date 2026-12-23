@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "rust/sofia_army_runtime/**"
+      - "src/army/**"
       - ".github/workflows/agent-army-rust.yml"
   push:
     branches: [feat/universal-agent-army-hybrid]
