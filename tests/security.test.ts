@@ -135,9 +135,21 @@ it("shared tool-effect classification marks privileged actions consistently", ()
   assert.deepEqual(classifyToolEffects("terminal.run"), ["shell", "network"]);
   assert.deepEqual(classifyToolEffects("git.run"), ["read", "write", "shell", "network"]);
   assert.deepEqual(classifyToolEffects("workspace.write_file"), ["write"]);
-  assert.deepEqual(classifyToolEffects("browser.open"), ["read"]);
-    assert.deepEqual(classifyToolEffects("browser.goto"), ["network", "read"]);
-    assert.deepEqual(classifyToolEffects("browser.click"), ["browser", "network"]);
+  assert.deepEqual(classifyToolEffects("browser.open"), ["browser"]);
+  assert.deepEqual(classifyToolEffects("browser.goto"), ["network", "read"]);
+  assert.deepEqual(classifyToolEffects("browser.click"), ["browser"]);
+  assert.deepEqual(classifyToolEffects("browser.type"), ["browser"]);
+  const pageAction = assessAction(
+    { runId: "r", toolName: "browser.click", input: { pageId: "page-1", selector: "button" }, effects: ["browser"] },
+  );
+  assert.equal(pageAction.allowed, true);
+  const navigationWithoutUrl = assessAction(
+    { runId: "r", toolName: "browser.goto", input: { pageId: "page-1" }, effects: ["network"] },
+    [],
+    ["example.com"],
+  );
+  assert.equal(navigationWithoutUrl.allowed, false);
+  assert.match(navigationWithoutUrl.reason ?? "", /explicit HTTP\\(S\\) URL/);
   assert.deepEqual(classifyToolEffects("desktop.input.click"), ["destructive"]);
   assert.deepEqual(classifyToolEffects("workspace.read_file"), ["read"]);
 });
