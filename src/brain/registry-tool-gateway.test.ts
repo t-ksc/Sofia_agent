@@ -53,6 +53,60 @@ test("snapshot detects content changes even when the path stays modified", async
   assert.deepEqual(changed, ["src/app.ts"]);
 });
 
+test("bounded project verification runs without an interactive approval handler only when shell is enabled", async () => {
+  let command = "";
+  let args: string[] = [];
+  const rt = {
+    ...runtime(),
+    async run(executable: string, commandArgs: string[] = []) {
+      command = executable;
+      args = commandArgs;
+      return { stdout: "checks passed", stderr: "", code: 0 };
+    },
+  } satisfies WorkspaceRuntime;
+  const gateway = new RegistryToolGateway(
+    { runtime: rt, tools: createToolRegistry(createBuiltinTools()) },
+    { ...defaultPolicy, allowShell: true },
+  );
+  const result = await gateway.execute(
+    { tool: "project.verify", input: { kind: "typecheck" } },
+    {
+      runId: "bounded-project-verification-test",
+      signal: new AbortController().signal,
+      requireApproval: false,
+      notifyApproval() { throw new Error("bounded verification must not request interactive approval"); },
+    },
+  );
+  assert.equal(result.ok, true, result.error?.message);
+  assert.equal(command, "npm");
+  assert.deepEqual(args, ["run", "typecheck"]);
+  assert.equal((result.data as { passed?: boolean }).passed, true);
+});
+
+test("project verification remains blocked when the shell capability is disabled", async () => {
+  let executions = 0;
+  const rt = {
+    ...runtime(),
+    async run() { executions += 1; return { stdout: "", stderr: "", code: 0 }; },
+  } satisfies WorkspaceRuntime;
+  const gateway = new RegistryToolGateway(
+    { runtime: rt, tools: createToolRegistry(createBuiltinTools()) },
+    defaultPolicy,
+  );
+  const result = await gateway.execute(
+    { tool: "project.verify", input: { kind: "test" } },
+    {
+      runId: "project-verification-shell-policy-test",
+      signal: new AbortController().signal,
+      requireApproval: false,
+      notifyApproval() {},
+    },
+  );
+  assert.equal(result.ok, false);
+  assert.match(result.error?.message ?? "", /disabled by policy/);
+  assert.equal(executions, 0);
+});
+
 test("inspection tools are available without write approval", async () => {
   const rt = runtime();
   const gateway = new RegistryToolGateway(

@@ -79,9 +79,17 @@ export class RegistryToolGateway implements ToolGateway {
     const scopedBrowserRead = ["browser.open", "browser.goto", "browser.observe", "browser.screenshot", "browser.close"].includes(call.tool)
       && (call.tool !== "browser.goto" || descriptor.effects.includes("network"))
       && !descriptor.effects.some((effect) => effect === "shell" || effect === "destructive");
+    // project.verify accepts only the fixed typecheck/test/build enum and runs through
+    // the configured WorkspaceRuntime. Keep the shell capability mandatory, but do not
+    // require an interactive approval callback for this bounded internal verification.
+    // Production shell remains constrained by assertSecurityConfiguration + Docker.
+    const scopedProjectVerification = call.tool === "project.verify"
+      && descriptor.effects.length === 1
+      && descriptor.effects[0] === "shell"
+      && ["typecheck", "test", "build"].includes(String(input.kind));
     const requiresApproval = permission.requireApproval === true
-      || (assessment.requireApproval && !(scopedWorkspaceWrite && assessment.risk === "medium") && !scopedBrowserRead)
-      || descriptor.effects.some((effect) => effect === "shell" || effect === "destructive" || (effect === "browser" && !scopedBrowserRead));
+      || (assessment.requireApproval && !(scopedWorkspaceWrite && assessment.risk === "medium") && !scopedBrowserRead && !scopedProjectVerification)
+      || descriptor.effects.some((effect) => (effect === "shell" && !scopedProjectVerification) || effect === "destructive" || (effect === "browser" && !scopedBrowserRead));
     const capabilitySecret=this.policy.capabilitySecret;
     const capability=capabilitySecret?issueCapability({principalId:context.principalId??"anonymous",runId:context.runId,tool:call.tool,effects:descriptor.effects,risk:assessment.risk},capabilitySecret):undefined;
     if(capabilitySecret && capability && !verifyCapability(capability,{principalId:context.principalId??"anonymous",runId:context.runId,tool:call.tool,effects:descriptor.effects,risk:assessment.risk},capabilitySecret)) return{ok:false,data:null,evidenceId,error:{category:"permission_error",message:"Capability verification failed."}};
