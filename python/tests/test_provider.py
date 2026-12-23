@@ -60,3 +60,52 @@ def test_planner_rejects_tools_not_in_runtime_catalog() -> None:
             await planner.plan("task", available_tools=[{"name":"workspace.read_file"}])
         await client.aclose()
     asyncio.run(scenario())
+
+
+def test_model_verifier_returns_structured_evidence_verdict() -> None:
+    from sofia_runtime.brain import ExecutionPlan, PlanStep, ToolCall
+    from sofia_runtime.provider import OpenAICompatibleVerifier
+
+    async def scenario():
+        async def handler(request):
+            body = json.loads(request.content)
+            assert "observations" in body["messages"][1]["content"]
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({
+                "passed": True, "summary": "Observed output matches the request",
+                "evidence": ["step-1"],
+            })}}]})
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        provider = OpenAICompatibleProvider(
+            ModelConfig("test", "https://example.test/v1", "key", "model"), client=client
+        )
+        plan = ExecutionPlan("test", "reason", (
+            PlanStep("step-1", "read", ToolCall("workspace.read_file", {"path": "README.md"})),
+        ))
+        verdict = await OpenAICompatibleVerifier(provider).verify(
+            "read README", plan, [{"step_id": "step-1", "ok": True, "data": {"content": "hello"}}]
+        )
+        assert verdict.passed
+        assert verdict.evidence == ("step-1",)
+        await client.aclose()
+    asyncio.run(scenario())
+
+
+def test_model_verifier_fails_closed_on_malformed_response() -> None:
+    from sofia_runtime.brain import ExecutionPlan
+    from sofia_runtime.provider import OpenAICompatibleVerifier
+
+    async def scenario():
+        client = httpx.AsyncClient(transport=httpx.MockTransport(
+            lambda _request: httpx.Response(200, json={
+                "choices": [{"message": {"content": "probably done"}}]
+            })
+        ))
+        provider = OpenAICompatibleProvider(
+            ModelConfig("test", "https://example.test/v1", "key", "model"), client=client
+        )
+        with pytest.raises(ProviderError, match="valid JSON"):
+            await OpenAICompatibleVerifier(provider).verify(
+                "task", ExecutionPlan("test", "", ()), []
+            )
+        await client.aclose()
+    asyncio.run(scenario())
