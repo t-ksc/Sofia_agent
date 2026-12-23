@@ -113,3 +113,69 @@ def test_interrupted_job_requires_explicit_owner_reconciliation_before_requeue(t
         assert queued["reconciliation_note"] == "Checked external system; no action occurred"
         assert await store.claim(job["id"], worker_id="worker-c")
     asyncio.run(scenario())
+
+
+class _FakeBrainResult:
+    def __init__(self, completed=True, summary="done"):
+        self.completed = completed
+        self.summary = summary
+
+
+class _FakeBrain:
+    def __init__(self):
+        self.calls = []
+
+    async def run(self, task, *, principal_id=None, run_id=None, cancelled=None):
+        self.calls.append((task, principal_id, run_id, cancelled))
+        return _FakeBrainResult()
+
+
+def test_claim_next_atomically_claims_oldest_queued_job(tmp_path) -> None:
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        first = await store.submit("first", principal_id="owner")
+        second = await store.submit("second", principal_id="owner")
+        claimed = await store.claim_next(worker_id="worker-a", lease_seconds=60)
+        assert claimed and claimed["id"] == first["id"]
+        assert claimed["status"] == "running"
+        assert (await store.get(second["id"]))["status"] == "queued"
+    asyncio.run(scenario())
+
+
+def test_durable_worker_executes_brain_and_persists_result(tmp_path) -> None:
+    from sofia_runtime.worker import DurableWorker
+
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        brain = _FakeBrain()
+        job = await store.submit("build feature", principal_id="owner")
+        worker = DurableWorker(store, brain, worker_id="worker-a", lease_seconds=3,
+                               heartbeat_interval=0.5)
+        outcome = await worker.run_once()
+        persisted = await store.get(job["id"])
+        assert outcome and outcome["state"] == "finished"
+        assert persisted["status"] == "completed"
+        assert brain.calls[0][0:3] == ("build feature", "owner", job["id"])
+        assert brain.calls[0][3] is not None
+        assert await worker.run_once() is None
+    asyncio.run(scenario())
+
+
+def test_durable_worker_marks_failed_brain_run_failed(tmp_path) -> None:
+    from sofia_runtime.worker import DurableWorker
+
+    class FailedBrain:
+        async def run(self, task, *, principal_id=None, run_id=None, cancelled=None):
+            return _FakeBrainResult(completed=False, summary="execution failed")
+
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        job = await store.submit("fail safely", principal_id="owner")
+        worker = DurableWorker(store, FailedBrain(), worker_id="worker-a", lease_seconds=3,
+                               heartbeat_interval=0.5)
+        outcome = await worker.run_once()
+        persisted = await store.get(job["id"])
+        assert outcome and outcome["state"] == "finished"
+        assert persisted["status"] == "failed"
+        assert persisted["error"] == "execution failed"
+    asyncio.run(scenario())
