@@ -31,9 +31,11 @@ class WorkspaceRuntime:
         except ValueError as exc:
             raise PermissionError("Path escapes the configured workspace") from exc
         rel = resolved.relative_to(self.root).as_posix()
+        parts = Path(rel).parts
         for blocked in self.policy.blocked_paths:
-            blocked_path = Path(blocked)
-            if rel == blocked_path.as_posix() or blocked_path.as_posix() in Path(rel).parents:
+            blocked_parts = Path(blocked).parts
+            if any(parts[index:index + len(blocked_parts)] == blocked_parts
+                   for index in range(max(1, len(parts) - len(blocked_parts) + 1))):
                 raise PermissionError(f"Path is blocked by policy: {blocked}")
         return resolved
 
@@ -55,9 +57,14 @@ class WorkspaceRuntime:
             target.parent.mkdir(parents=True, exist_ok=True)
             # Re-resolve after directory creation to reject a symlink introduced meanwhile.
             safe_target = self.resolve(path, allow_missing=True)
-            temporary = safe_target.with_name(safe_target.name + ".sofia-tmp")
+            import tempfile
+            descriptor, temporary_name = tempfile.mkstemp(prefix=".sofia-", suffix=".tmp", dir=safe_target.parent)
+            temporary = Path(temporary_name)
             try:
-                temporary.write_text(content, encoding="utf-8")
+                with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                    handle.write(content)
+                    handle.flush()
+                    os.fsync(handle.fileno())
                 os.replace(temporary, safe_target)
             finally:
                 temporary.unlink(missing_ok=True)
@@ -111,9 +118,15 @@ class WorkspaceRuntime:
         if not argv or any(not isinstance(part, str) for part in argv):
             raise ValueError("Command must be a non-empty argument array")
         timeout = max(1, min(float(timeout_seconds), self.max_process_seconds))
+        safe_env = {
+            key: value for key, value in os.environ.items()
+            if key in {"PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP",
+                       "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "VIRTUAL_ENV"}
+        }
+        safe_env["PWD"] = str(self.root)
         process = await asyncio.create_subprocess_exec(
             *argv, cwd=self.root, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE, env={**os.environ, "PWD": str(self.root)},
+            stderr=asyncio.subprocess.PIPE, env=safe_env,
         )
         try:
             stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
