@@ -35,3 +35,6 @@ target-version = "py312"
 python_version = "3.12"
 strict = true
 mypy_path = "python"
+
+[tool.maturin]
+module-name = "sofia_runtime._sofia_core"
