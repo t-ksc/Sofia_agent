@@ -490,3 +490,40 @@ test("workspace-scoped file writes work without an interactive approval handler"
   assert.equal(writtenPath, "src/autonomous-edit.ts");
   assert.equal(writtenContent, "export const ready = true;");
 });
+
+
+test("autonomous workspace writes still reject traversal and credential paths", async () => {
+  let executions = 0;
+  const registry = new MapToolRegistry([{
+    name: "workspace.write_file",
+    description: "Write a file inside the configured workspace",
+    inputSchema: {
+      type: "object",
+      properties: { path: { type: "string" }, content: { type: "string" } },
+      required: ["path", "content"],
+      additionalProperties: false,
+    },
+    effects: ["write"] as const,
+    async execute() { executions += 1; return { written: true }; },
+  }]);
+  const gateway = new RegistryToolGateway(
+    { runtime: runtime(), tools: registry },
+    defaultPolicy,
+  );
+  const context = {
+    runId: "autonomous-write-boundary-test",
+    principalId: "test-user",
+    signal: new AbortController().signal,
+    requireApproval: false,
+    notifyApproval() {},
+  };
+
+  for (const path of ["../outside.txt", ".env", "config/credentials.json"]) {
+    const result = await gateway.execute(
+      { tool: "workspace.write_file", input: { path, content: "must not be written" } },
+      context,
+    );
+    assert.equal(result.ok, false, path + " must be rejected");
+  }
+  assert.equal(executions, 0, "blocked paths must never reach the write implementation");
+});
