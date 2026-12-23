@@ -92,3 +92,10 @@ def test_run_fails_closed_when_token_is_not_configured():
         json={"task": "hello"},
     )
     assert response.status_code == 503
+
+def test_readiness_requires_explicit_tool_gateway_even_with_injected_brain():
+    app = create_app(settings(), brain=FakeBrain())
+    response = TestClient(app).get("/ready")
+    assert response.status_code == 200
+    assert response.json()["ready"] is False
+    assert "tool_gateway" in response.json()["missing"]
