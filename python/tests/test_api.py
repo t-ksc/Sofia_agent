@@ -1,3 +1,4 @@
+import asyncio
 from dataclasses import dataclass
 
 from fastapi.testclient import TestClient
@@ -5,6 +6,7 @@ from pydantic import SecretStr
 
 from sofia_runtime.app import create_app
 from sofia_runtime.config import Settings
+from sofia_runtime.events import SQLiteRunEventStore
 
 
 @dataclass
@@ -23,9 +25,12 @@ class FakeResult:
 class FakeBrain:
     def __init__(self):
         self.principal_id = None
+        self.on_event = None
 
     async def run(self, task: str, *, principal_id: str):
         self.principal_id = principal_id
+        if self.on_event:
+            await self.on_event({"type": "brain.state", "run_id": "run-test", "state": "completed"})
         return FakeResult(summary=task)
 
 
@@ -55,20 +60,16 @@ def test_run_requires_configured_bearer_token():
     app = create_app(settings(), brain=FakeBrain())
     client = TestClient(app)
     assert client.post("/v1/runs", json={"task": "hello"}).status_code == 401
-    assert client.post(
-        "/v1/runs", headers={"Authorization": "Bearer wrong"},
-        json={"task": "hello"},
-    ).status_code == 401
+    assert client.post("/v1/runs", headers={"Authorization": "Bearer wrong"},
+                       json={"task": "hello"}).status_code == 401
 
 
 def test_run_uses_injected_brain_and_configured_principal():
     brain = FakeBrain()
     app = create_app(settings(), gateway=object(), brain=brain)
     client = TestClient(app)
-    response = client.post(
-        "/v1/runs", headers={"Authorization": "Bearer test-token"},
-        json={"task": "check runtime"},
-    )
+    response = client.post("/v1/runs", headers={"Authorization": "Bearer test-token"},
+                           json={"task": "check runtime"})
     assert response.status_code == 200
     assert response.json()["summary"] == "check runtime"
     assert brain.principal_id == "test-owner"
@@ -76,22 +77,17 @@ def test_run_uses_injected_brain_and_configured_principal():
 
 def test_run_rejects_extra_request_fields():
     app = create_app(settings(), brain=FakeBrain())
-    client = TestClient(app)
-    response = client.post(
-        "/v1/runs", headers={"Authorization": "Bearer test-token"},
-        json={"task": "hello", "principal_id": "attacker"},
-    )
+    response = TestClient(app).post("/v1/runs", headers={"Authorization": "Bearer test-token"},
+                                    json={"task": "hello", "principal_id": "attacker"})
     assert response.status_code == 422
 
 
 def test_run_fails_closed_when_token_is_not_configured():
     app = create_app(Settings(), brain=FakeBrain())
-    client = TestClient(app)
-    response = client.post(
-        "/v1/runs", headers={"Authorization": "Bearer anything"},
-        json={"task": "hello"},
-    )
+    response = TestClient(app).post("/v1/runs", headers={"Authorization": "Bearer anything"},
+                                    json={"task": "hello"})
     assert response.status_code == 503
+
 
 def test_readiness_requires_explicit_tool_gateway_even_with_injected_brain():
     app = create_app(settings(), brain=FakeBrain())
@@ -103,8 +99,28 @@ def test_readiness_requires_explicit_tool_gateway_even_with_injected_brain():
 
 def test_run_fails_closed_without_gateway_even_if_brain_is_injected():
     app = create_app(settings(), brain=FakeBrain())
-    response = TestClient(app).post(
-        "/v1/runs", headers={"Authorization": "Bearer test-token"},
-        json={"task": "must not execute"},
-    )
+    response = TestClient(app).post("/v1/runs", headers={"Authorization": "Bearer test-token"},
+                                    json={"task": "must not execute"})
+    assert response.status_code == 503
+
+
+def test_run_events_are_persisted_and_owner_scoped(tmp_path):
+    store = SQLiteRunEventStore(str(tmp_path / "events.sqlite3"))
+    brain = FakeBrain()
+    app = create_app(settings(), gateway=object(), brain=brain, event_store=store)
+    client = TestClient(app)
+    headers = {"Authorization": "Bearer test-token"}
+    response = client.post("/v1/runs", headers=headers, json={"task": "emit progress"})
+    assert response.status_code == 200
+    events = client.get("/v1/runs/run-test/events", headers=headers)
+    assert events.status_code == 200
+    assert events.json()["events"][0]["event"]["state"] == "completed"
+    assert events.json()["next_cursor"] > 0
+    assert client.get("/v1/runs/run-test/events").status_code == 401
+
+
+def test_event_history_endpoint_requires_configured_store():
+    app = create_app(settings(), gateway=object(), brain=FakeBrain())
+    response = TestClient(app).get("/v1/runs/run-test/events",
+                                   headers={"Authorization": "Bearer test-token"})
     assert response.status_code == 503
