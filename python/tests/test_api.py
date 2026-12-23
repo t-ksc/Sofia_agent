@@ -63,7 +63,7 @@ def test_run_requires_configured_bearer_token():
 
 def test_run_uses_injected_brain_and_configured_principal():
     brain = FakeBrain()
-    app = create_app(settings(), brain=brain)
+    app = create_app(settings(), gateway=object(), brain=brain)
     client = TestClient(app)
     response = client.post(
         "/v1/runs", headers={"Authorization": "Bearer test-token"},
@@ -99,3 +99,12 @@ def test_readiness_requires_explicit_tool_gateway_even_with_injected_brain():
     assert response.status_code == 200
     assert response.json()["ready"] is False
     assert "tool_gateway" in response.json()["missing"]
+
+
+def test_run_fails_closed_without_gateway_even_if_brain_is_injected():
+    app = create_app(settings(), brain=FakeBrain())
+    response = TestClient(app).post(
+        "/v1/runs", headers={"Authorization": "Bearer test-token"},
+        json={"task": "must not execute"},
+    )
+    assert response.status_code == 503
