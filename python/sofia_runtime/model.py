@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Awaitable, Callable
 
-from .brain import BrainLimits, SofiaBrain
+from .brain import BrainLimits, PlanVerifier, SofiaBrain
 from .config import Settings
 from .provider import ModelConfig, OpenAICompatiblePlanner, OpenAICompatibleProvider
 from .tools import RegistryToolGateway
@@ -33,6 +33,7 @@ def create_brain(
     gateway: RegistryToolGateway,
     *,
     limits: BrainLimits = BrainLimits(),
+    verifier: PlanVerifier | None = None,
     on_event: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
 ) -> SofiaBrain:
     """Compose the configured model planner with the mandatory policy gateway.
@@ -44,5 +45,6 @@ def create_brain(
         planner=create_planner(settings),
         gateway=gateway,
         limits=limits,
+        verifier=verifier,
         on_event=on_event,
     )
