@@ -1,4 +1,4 @@
-from sofia_runtime.core import classify_effects, native_available, sha256_hex
+from sofia_runtime.core import classify_effects, sha256_hex
 from sofia_runtime.security import classify_tool_effects
 
 
