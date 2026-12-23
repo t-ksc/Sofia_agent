@@ -179,3 +179,31 @@ def test_durable_worker_marks_failed_brain_run_failed(tmp_path) -> None:
         assert persisted["status"] == "failed"
         assert persisted["error"] == "execution failed"
     asyncio.run(scenario())
+
+
+def test_durable_worker_propagates_owner_cancellation_to_brain(tmp_path) -> None:
+    from sofia_runtime.worker import DurableWorker
+
+    class WaitingBrain:
+        def __init__(self):
+            self.started = asyncio.Event()
+
+        async def run(self, task, *, principal_id=None, run_id=None, cancelled=None):
+            self.started.set()
+            await cancelled.wait()
+            return _FakeBrainResult(completed=False, summary="Run cancelled")
+
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        brain = WaitingBrain()
+        job = await store.submit("long running task", principal_id="owner")
+        worker = DurableWorker(store, brain, worker_id="worker-a", lease_seconds=1,
+                               heartbeat_interval=0.02)
+        execution = asyncio.create_task(worker.run_once())
+        await asyncio.wait_for(brain.started.wait(), timeout=1)
+        assert await store.cancel(job["id"], principal_id="owner")
+        outcome = await asyncio.wait_for(execution, timeout=1)
+        persisted = await store.get(job["id"])
+        assert outcome and outcome["state"] == "finished"
+        assert persisted["status"] == "cancelled"
+    asyncio.run(scenario())
