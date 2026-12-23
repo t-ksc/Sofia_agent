@@ -47,3 +47,36 @@ def test_claim_rejects_invalid_lease_parameters(tmp_path) -> None:
             else:
                 raise AssertionError("Expected invalid lease parameters to fail")
     asyncio.run(scenario())
+
+
+def test_running_job_cancellation_is_requested_without_releasing_lease(tmp_path) -> None:
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        job = await store.submit("long task", principal_id="owner")
+        claim = await store.claim(job["id"], worker_id="worker-a", lease_seconds=60)
+        assert claim
+        assert await store.cancel(job["id"], principal_id="owner")
+        requested = await store.get(job["id"])
+        assert requested["status"] == "running"
+        assert requested["lease_owner"] == "worker-a"
+        assert requested["cancel_requested_at"] is not None
+        assert await store.is_cancel_requested(job["id"], worker_id="worker-a")
+        assert not await store.heartbeat(job["id"], worker_id="worker-a", lease_seconds=60)
+        assert await store.finish(job["id"], worker_id="worker-a", result={"stopped": True})
+        finished = await store.get(job["id"])
+        assert finished["status"] == "cancelled"
+        assert finished["result"] == {"stopped": True}
+        assert not await store.is_cancel_requested(job["id"], worker_id="worker-a")
+    asyncio.run(scenario())
+
+
+def test_queued_job_cancellation_is_immediate_and_owner_scoped(tmp_path) -> None:
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        job = await store.submit("queued task", principal_id="owner")
+        assert not await store.cancel(job["id"], principal_id="other")
+        assert await store.cancel(job["id"], principal_id="owner")
+        cancelled = await store.get(job["id"])
+        assert cancelled["status"] == "cancelled"
+        assert await store.claim(job["id"], worker_id="worker-a") is None
+    asyncio.run(scenario())
