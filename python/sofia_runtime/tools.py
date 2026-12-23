@@ -118,9 +118,13 @@ class RegistryToolGateway:
     """One mandatory policy boundary for every Brain tool call."""
     def __init__(self, *, registry: ToolRegistry, policy: ExecutionPolicy,
                  runtime: Any = None, approval: ApprovalHandler | None = None,
-                 audit: AuditSink | None = None) -> None:
+                 audit: AuditSink | None = None,
+                 approval_timeout_seconds: float = 60.0) -> None:
+        if approval_timeout_seconds <= 0:
+            raise ValueError("approval_timeout_seconds must be positive")
         self.registry, self.policy, self.runtime = registry, policy, runtime
         self.approval, self.audit = approval, audit
+        self.approval_timeout_seconds = approval_timeout_seconds
 
     def list_tools(self) -> list[dict[str, Any]]:
         return [{"name": t.name, "description": t.description,
@@ -146,10 +150,13 @@ class RegistryToolGateway:
                 e in effects for e in (ToolEffect.WRITE, ToolEffect.SHELL, ToolEffect.DESTRUCTIVE)
             )
             if requires_approval:
-                if self.approval is None or not await self.approval.request(
+                if self.approval is None:
+                    raise PermissionError(f"Approval denied or unavailable for tool: {name}")
+                approved = await self._request_approval(
                     principal_id=context.principal_id, tool=name,
-                    input_hash=input_hash, effects=effects,
-                ):
+                    input_hash=input_hash, effects=effects, cancelled=context.cancelled,
+                )
+                if not approved:
                     raise PermissionError(f"Approval denied or unavailable for tool: {name}")
             if context.cancelled.is_set():
                 raise asyncio.CancelledError("Tool execution cancelled")
@@ -164,12 +171,44 @@ class RegistryToolGateway:
             await self._audit({"event": "tool.cancelled", "tool": name, "principal_id": context.principal_id,
                                "run_id": context.run_id, "evidence_id": evidence_id})
             raise
+        except TimeoutError as exc:
+            await self._audit({"event": "tool.approval_timeout", "tool": name,
+                               "principal_id": context.principal_id, "run_id": context.run_id,
+                               "evidence_id": evidence_id})
+            return ToolResult(False, None, evidence_id,
+                              {"category": "approval_timeout", "message": str(exc)})
         except Exception as exc:
             await self._audit({"event": "tool.denied_or_failed", "tool": name, "principal_id": context.principal_id,
                                "run_id": context.run_id, "evidence_id": evidence_id,
                                "error": type(exc).__name__})
             category = "permission_error" if isinstance(exc, PermissionError) else "tool_error"
             return ToolResult(False, None, evidence_id, {"category": category, "message": str(exc)})
+
+    async def _request_approval(self, *, principal_id: str | None, tool: str,
+                               input_hash: str, effects: tuple[ToolEffect, ...],
+                               cancelled: asyncio.Event) -> bool:
+        if cancelled.is_set():
+            raise asyncio.CancelledError("Approval wait cancelled")
+        approval_task = asyncio.create_task(self.approval.request(
+            principal_id=principal_id, tool=tool, input_hash=input_hash, effects=effects,
+        ))
+        cancellation_task = asyncio.create_task(cancelled.wait())
+        try:
+            done, _pending = await asyncio.wait(
+                (approval_task, cancellation_task),
+                timeout=self.approval_timeout_seconds,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if cancellation_task in done and cancelled.is_set():
+                raise asyncio.CancelledError("Approval wait cancelled")
+            if approval_task in done:
+                return bool(approval_task.result())
+            raise TimeoutError(f"Approval request timed out after {self.approval_timeout_seconds} seconds")
+        finally:
+            for task in (approval_task, cancellation_task):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(approval_task, cancellation_task, return_exceptions=True)
 
     async def _audit(self, event: Mapping[str, Any]) -> None:
         if self.audit is not None:
