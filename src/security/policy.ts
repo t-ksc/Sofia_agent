@@ -53,11 +53,12 @@ export { riskRank };
 
 /** Shared effect classification for both Brain and legacy execution paths. */
 export function classifyToolEffects(name: string): ToolEffect[] {
-  // Browser reads are network access, not browser-control actions. They remain
-  // gated by allowNetwork + allowedHosts, while page interaction stays privileged.
+  // Navigation is outbound network access and must pass the URL host allowlist.
+  // Browser session/page actions operate on an already-created, run-scoped page;
+  // they require the browser capability but do not need to repeat a URL check.
   if (name === "browser.goto" || name === "browser.navigate") return ["network", "read"];
-  if (["browser.open", "browser.observe", "browser.screenshot", "browser.close"].includes(name)) return ["read"];
-  if (name.startsWith("browser.")) return ["browser", "network"];
+  if (name === "browser.observe" || name === "browser.close") return ["read"];
+  if (name.startsWith("browser.")) return ["browser"];
   if (name === "desktop.system.discover" || name === "desktop.workspace.list_files" ||
       name === "desktop.workspace.read_file" || name === "desktop.screen.capture") return ["read"];
   if (name === "desktop.workspace.write_file" || name === "workspace.write_file" ||
