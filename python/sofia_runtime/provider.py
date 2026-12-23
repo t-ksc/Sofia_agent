@@ -156,3 +156,57 @@ class OpenAICompatiblePlanner:
                                   ToolCall(tool, tool_input), tuple(dependencies)))
         return ExecutionPlan(str(data.get("strategy", "model-plan")),
                              str(data.get("reason", "")), tuple(steps))
+
+
+class OpenAICompatibleVerifier:
+    """Ask the configured model to assess completion against observed tool evidence.
+
+    The verifier can reject a run, but cannot execute tools or alter the plan.
+    Malformed or ambiguous responses fail closed.
+    """
+    def __init__(self, provider: OpenAICompatibleProvider) -> None:
+        self.provider = provider
+
+    async def verify(self, task: str, plan: Any,
+                     observations: list[dict[str, Any]]) -> Any:
+        from .brain import VerificationResult
+        payload = {
+            "task": task,
+            "plan": {
+                "strategy": plan.strategy,
+                "reason": plan.reason,
+                "steps": [
+                    {"id": step.id, "objective": step.objective,
+                     "tool": step.call.tool, "input": step.call.input}
+                    for step in plan.steps
+                ],
+            },
+            "observations": observations,
+            "instruction": (
+                "Judge only whether the task is demonstrably complete from the observations. "
+                "Do not assume actions succeeded beyond recorded evidence. "
+                "Return JSON only: {passed:boolean, summary:string, evidence:[string]}. "
+                "If evidence is insufficient, set passed=false."
+            ),
+        }
+        raw = await self.provider.complete([
+            {"role": "system", "content": "You are a strict, evidence-based task verifier. Return only JSON."},
+            {"role": "user", "content": json.dumps(payload, ensure_ascii=False, default=str)},
+        ], temperature=0.0, max_tokens=2048)
+        try:
+            result = json.loads(raw.strip())
+        except json.JSONDecodeError as exc:
+            raise ProviderError("Verifier response was not valid JSON") from exc
+        if not isinstance(result, dict) or not isinstance(result.get("passed"), bool):
+            raise ProviderError("Verifier response must include a boolean passed field")
+        summary = result.get("summary")
+        evidence = result.get("evidence", [])
+        if not isinstance(summary, str) or not isinstance(evidence, list) or any(
+            not isinstance(item, str) for item in evidence
+        ):
+            raise ProviderError("Verifier response has invalid summary or evidence")
+        return VerificationResult(
+            passed=result["passed"],
+            summary=summary[:2000],
+            evidence=tuple(item[:500] for item in evidence[:20]),
+        )
