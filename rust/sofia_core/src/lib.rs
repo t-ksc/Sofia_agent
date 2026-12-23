@@ -48,6 +48,32 @@ pub fn sha256_hex(input: &[u8]) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+#[cfg(feature = "python")]
+mod python_bindings {
+    use super::{classify_effects, sha256_hex};
+    use pyo3::prelude::*;
+
+    #[pyfunction(name = "classify_effects")]
+    fn py_classify_effects(tool_name: &str) -> Vec<String> {
+        classify_effects(tool_name)
+            .into_iter()
+            .map(|effect| effect.as_str().to_owned())
+            .collect()
+    }
+
+    #[pyfunction(name = "sha256_hex")]
+    fn py_sha256_hex(input: Vec<u8>) -> String {
+        sha256_hex(&input)
+    }
+
+    #[pymodule]
+    fn _sofia_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
+        module.add_function(wrap_pyfunction!(py_classify_effects, module)?)?;
+        module.add_function(wrap_pyfunction!(py_sha256_hex, module)?)?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
