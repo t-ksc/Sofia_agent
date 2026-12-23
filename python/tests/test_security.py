@@ -8,6 +8,17 @@ def test_unknown_tools_are_destructive_by_default() -> None:
     assert classify_tool_effects("unknown.plugin") == (ToolEffect.DESTRUCTIVE,)
 
 
+def test_declared_plugin_effect_cannot_downgrade_unknown_tool() -> None:
+    effects = effective_tool_effects("plugin.custom", (ToolEffect.READ,))
+    assert ToolEffect.DESTRUCTIVE in effects
+    try:
+        assert_tool_allowed(ExecutionPolicy(), "plugin.custom", effects)
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError("unknown plugins must remain privileged by default")
+
+
 def test_browser_navigation_requires_network_not_browser_control() -> None:
     assert classify_tool_effects("browser.navigate") == (ToolEffect.NETWORK, ToolEffect.READ)
 
