@@ -10,14 +10,27 @@ Python is the primary application/runtime target. Rust is a separate native core
 - Tool permission enforcement, approval gate for writes/shell/destructive effects, immutable input snapshot, evidence IDs, and audit sink interface.
 - Bounded Brain execution with dependency-ordered plans, cancellation, timeouts, state events, and execution limits.
 - Rust core crate with mirrored effect classification, SHA-256 helper, and unit tests; Python fallback remains available.
-- FastAPI health endpoint.
+- FastAPI liveness and readiness endpoints plus authenticated `POST /v1/runs`; execution requires an explicit Brain/tool gateway composition and `SOFIA_API_BEARER_TOKEN`.
 - Opt-in desktop host tools for screen capture, allowlisted app launch, and approved input control; authority is bound to a local host principal.
 - Versioned skill package registry and verified-only skill dispatcher with trusted approval checks, bounded execution, cancellation, and trace events.
 - Browser tool adapter with URL policy, bounded page operations, session cleanup, and a Playwright runtime that only launches through an explicitly verified SSRF-resistant egress proxy.
 
-## Still to port
+## API configuration
 
-API/SDK route parity, production model-provider adapters, the complete Brain graph/replanning/verifier/recovery pipeline, checkpoint resume, browser egress proxy and Playwright runtime, desktop runtime, Telegram/Discord transports and delivery, rate limiting/deduplication, full audit persistence, isolated process/container sandbox, skills compatibility, Docker/Railway deployment and operational smoke tests.
+Set `SOFIA_API_BEARER_TOKEN` to a long random secret and optionally set `SOFIA_API_PRINCIPAL_ID` to the authenticated principal identity. Configure the model with `SOFIA_MODEL_BASE_URL`, `SOFIA_MODEL_API_KEY`, and `SOFIA_MODEL_NAME`. The API does not create desktop, browser, or shell capabilities by default; the host must explicitly compose a policy-controlled `RegistryToolGateway`. Check `GET /ready` before sending tasks. `GET /health` is liveness only.
+
+Example:
+
+```bash
+curl -X POST http://localhost:8000/v1/runs \
+  -H "Authorization: Bearer $SOFIA_API_BEARER_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"task":"Summarize the current project status"}'
+```
+
+## Still to port / verify
+
+Complete API/SDK route parity, production model-provider adapters, the full Brain graph/replanning/verifier/recovery pipeline, checkpoint resume, production-grade egress proxy and Playwright integration, OS-specific desktop drivers, Telegram/Discord transports and private delivery, rate limiting/deduplication, durable encrypted audit persistence, isolated process/container sandbox, complete skills compatibility, Docker/Railway deployment and operational smoke tests.
 
 ## Run locally
 
