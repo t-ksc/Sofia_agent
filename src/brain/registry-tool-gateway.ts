@@ -73,9 +73,15 @@ export class RegistryToolGateway implements ToolGateway {
     const scopedWorkspaceWrite = ["workspace.write_file", "workspace.apply_patch", "desktop.workspace.write_file"].includes(call.tool)
       && descriptor.effects.includes("write")
       && !descriptor.effects.some((effect) => effect === "shell" || effect === "network" || effect === "browser" || effect === "destructive");
+    // Allow autonomous, read-only browser setup/navigation/inspection after the
+    // network URL allowlist and public-address checks pass. Page mutations remain
+    // approval-gated because clicks and form input can submit or alter remote data.
+    const scopedBrowserRead = ["browser.open", "browser.goto", "browser.observe", "browser.screenshot", "browser.close"].includes(call.tool)
+      && (call.tool !== "browser.goto" || descriptor.effects.includes("network"))
+      && !descriptor.effects.some((effect) => effect === "shell" || effect === "destructive");
     const requiresApproval = permission.requireApproval === true
-      || (assessment.requireApproval && !(scopedWorkspaceWrite && assessment.risk === "medium"))
-      || descriptor.effects.some((effect) => effect === "shell" || effect === "destructive" || effect === "browser");
+      || (assessment.requireApproval && !(scopedWorkspaceWrite && assessment.risk === "medium") && !scopedBrowserRead)
+      || descriptor.effects.some((effect) => effect === "shell" || effect === "destructive" || (effect === "browser" && !scopedBrowserRead));
     const capabilitySecret=this.policy.capabilitySecret;
     const capability=capabilitySecret?issueCapability({principalId:context.principalId??"anonymous",runId:context.runId,tool:call.tool,effects:descriptor.effects,risk:assessment.risk},capabilitySecret):undefined;
     if(capabilitySecret && capability && !verifyCapability(capability,{principalId:context.principalId??"anonymous",runId:context.runId,tool:call.tool,effects:descriptor.effects,risk:assessment.risk},capabilitySecret)) return{ok:false,data:null,evidenceId,error:{category:"permission_error",message:"Capability verification failed."}};
