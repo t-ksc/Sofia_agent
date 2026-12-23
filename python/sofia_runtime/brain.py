@@ -6,6 +6,7 @@ tool request outside RegistryToolGateway.
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Awaitable, Callable, Protocol, Sequence
@@ -171,10 +172,11 @@ class SofiaBrain:
                             f"Verification recovery attempt {replans} of {self.limits.max_replans}. "
                             "The tools in the previous plan completed, but the verifier rejected the result. "
                             f"Verifier summary: {verdict.summary}. Evidence: "
-                            f"{__import__('json').dumps(list(verdict.evidence), ensure_ascii=False)}. "
+                            f"{json.dumps(list(verdict.evidence), ensure_ascii=False)}. "
                             "Create only corrective follow-up steps needed to satisfy the original task. "
                             "Never repeat a completed step or repeat a side effect. Completed step IDs: "
-                            f"{sorted(known)}. Review the observations supplied in this request context. "
+                            f"{sorted(known)}. Completed observations: "
+                            f"{json.dumps(observations, ensure_ascii=False, default=str)}. "
                             "If the task cannot safely be corrected with new steps, return an empty plan "
                             "and explain why in the reason. Use only tools in the supplied catalog; all "
                             "calls remain subject to normal authorization and approval."
@@ -198,8 +200,9 @@ class SofiaBrain:
                         "The previous plan encountered a tool failure. Create a revised plan that "
                         "continues from completed work. Do not repeat completed step IDs or repeat "
                         "completed side effects. You may depend on these completed step IDs: "
-                        f"{sorted(known)}. Failed observation: "
-                        f"{__import__('json').dumps(failure, ensure_ascii=False, default=str)}. "
+                        f"{sorted(known)}. Prior observations: "
+                        f"{json.dumps(observations, ensure_ascii=False, default=str)}. "
+                        f"Failed observation: {json.dumps(failure, ensure_ascii=False, default=str)}. "
                         "Use only tools in the supplied catalog; all calls remain subject to normal "
                         "authorization and approval."
                     )
