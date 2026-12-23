@@ -1,0 +1,123 @@
+"""Durable worker that bridges SQLite jobs to the Sofia Brain."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import uuid
+from dataclasses import asdict
+from typing import Any
+
+from .jobs import SQLiteJobStore
+
+logger = logging.getLogger(__name__)
+
+
+class DurableWorker:
+    """Execute one claimed job and maintain its lease until completion.
+
+    Cancellation is cooperative: the worker signals the Brain and waits for it
+    to return before finalizing the durable job record.
+    """
+
+    def __init__(
+        self,
+        store: SQLiteJobStore,
+        brain: Any,
+        *,
+        worker_id: str | None = None,
+        lease_seconds: float = 30,
+        heartbeat_interval: float | None = None,
+    ) -> None:
+        if lease_seconds <= 0:
+            raise ValueError("lease_seconds must be positive")
+        interval = heartbeat_interval if heartbeat_interval is not None else lease_seconds / 3
+        if interval <= 0 or interval >= lease_seconds:
+            raise ValueError("heartbeat_interval must be positive and shorter than lease_seconds")
+        self.store = store
+        self.brain = brain
+        self.worker_id = worker_id or str(uuid.uuid4())
+        self.lease_seconds = lease_seconds
+        self.heartbeat_interval = interval
+
+    async def run_once(self) -> dict[str, Any] | None:
+        job = await self.store.claim_next(
+            worker_id=self.worker_id, lease_seconds=self.lease_seconds,
+        )
+        if job is None:
+            return None
+
+        cancelled = asyncio.Event()
+        lease_lost = asyncio.Event()
+        stop_monitor = asyncio.Event()
+
+        async def monitor() -> None:
+            while not stop_monitor.is_set():
+                try:
+                    await asyncio.wait_for(stop_monitor.wait(), timeout=self.heartbeat_interval)
+                    return
+                except TimeoutError:
+                    pass
+                if await self.store.is_cancel_requested(job["id"], worker_id=self.worker_id):
+                    cancelled.set()
+                    return
+                if not await self.store.heartbeat(
+                    job["id"], worker_id=self.worker_id, lease_seconds=self.lease_seconds,
+                ):
+                    lease_lost.set()
+                    cancelled.set()
+                    return
+
+        monitor_task = asyncio.create_task(monitor())
+        try:
+            result = await self.brain.run(
+                job["task"],
+                principal_id=job.get("principal_id"),
+                run_id=job["id"],
+                cancelled=cancelled,
+            )
+            serialized = asdict(result) if hasattr(result, "__dataclass_fields__") else result
+            error = None
+            if lease_lost.is_set():
+                logger.warning("Worker lost lease for job %s; refusing stale completion", job["id"])
+                return {"job_id": job["id"], "state": "lease_lost", "result": serialized}
+            if getattr(result, "completed", None) is False:
+                error = getattr(result, "summary", "Brain execution did not complete")
+            finished = await self.store.finish(
+                job["id"], worker_id=self.worker_id, result=serialized, error=error,
+            )
+            return {
+                "job_id": job["id"],
+                "state": "finished" if finished else "lease_lost",
+                "result": serialized,
+            }
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        except Exception as exc:
+            if lease_lost.is_set():
+                return {"job_id": job["id"], "state": "lease_lost", "error": str(exc)}
+            finished = await self.store.finish(
+                job["id"], worker_id=self.worker_id, error=f"{type(exc).__name__}: {exc}",
+            )
+            return {
+                "job_id": job["id"],
+                "state": "failed" if finished else "lease_lost",
+                "error": str(exc),
+            }
+        finally:
+            stop_monitor.set()
+            monitor_task.cancel()
+            await asyncio.gather(monitor_task, return_exceptions=True)
+
+    async def serve(self, *, poll_interval: float = 1.0, stop: asyncio.Event | None = None) -> None:
+        """Continuously poll for work until the supplied stop event is set."""
+        if poll_interval <= 0:
+            raise ValueError("poll_interval must be positive")
+        stopping = stop or asyncio.Event()
+        while not stopping.is_set():
+            outcome = await self.run_once()
+            if outcome is None:
+                try:
+                    await asyncio.wait_for(stopping.wait(), timeout=poll_interval)
+                except TimeoutError:
+                    continue
