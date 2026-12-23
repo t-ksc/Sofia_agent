@@ -32,7 +32,7 @@ def test_browser_tools_are_network_effects_and_fail_closed_without_proxy() -> No
 
     tools = create_browser_tools(Runtime())
     assert {tool.name for tool in tools} >= {"browser.open", "browser.goto", "browser.observe"}
-    assert all(tool.effects == (ToolEffect.NETWORK,) for tool in tools)
+    assert all(tool.effects == (ToolEffect.BROWSER, ToolEffect.NETWORK) for tool in tools)
 
     async def check():
         result = await tools[0].execute({}, None)
