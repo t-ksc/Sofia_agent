@@ -183,6 +183,28 @@ export function createBuiltinTools(): SofiaTool[] {
       },
     },
     {
+      name: "git.inspect",
+      description: "Inspect repository status, recent commits, or current branch without modifying the repository or using network access.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          kind: { type: "string", enum: ["status", "log", "branch"] },
+        },
+        required: ["kind"],
+        additionalProperties: false,
+      },
+      async execute(input, { runtime }) {
+        const commands: Record<string, string[]> = {
+          status: ["status", "--short", "--branch"],
+          log: ["log", "-n", "20", "--oneline"],
+          branch: ["branch", "--show-current"],
+        };
+        const args = commands[String(input.kind)];
+        if (!args) throw new Error("Unsupported git inspection kind.");
+        return { kind: String(input.kind), ...await runtime.git(args) };
+      },
+    },
+    {
       name: "git.run",
       description: "Run a git command in the workspace.",
       inputSchema: {
