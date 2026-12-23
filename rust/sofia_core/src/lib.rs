@@ -64,6 +64,6 @@ mod tests {
 
     #[test]
     fn hashes_are_stable() {
-        assert_eq!(sha256_hex(b"sofia"), "8c1f0e3f1c2a7f7f0e3f9c7f1d3b2a6e2d7c1f6b2c3e0f5f9f6f7e8d9c0b1a2");
+        assert_eq!(sha256_hex(b"sofia"), "86846e84f9bfb2053a4823193843d22a0be24a75d304d6f8a2e4d2fac445efaa");
     }
 }
