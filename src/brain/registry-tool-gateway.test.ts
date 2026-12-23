@@ -73,6 +73,51 @@ test("inspection tools are available without write approval", async () => {
   assert.equal(result.ok, true);
 });
 
+test("allowlisted browser navigation and inspection run autonomously but page mutations require approval", async () => {
+  let navigated = "";
+  let clicked = false;
+  const registry = new MapToolRegistry([
+    {
+      name: "browser.goto",
+      description: "Navigate an existing page",
+      inputSchema: { type: "object", properties: { pageId: { type: "string" }, url: { type: "string" } }, required: ["pageId", "url"] },
+      effects: ["network", "read"] as const,
+      async execute(input) { navigated = String(input.url); return { url: navigated }; },
+    },
+    {
+      name: "browser.click",
+      description: "Click a page control",
+      inputSchema: { type: "object", properties: { pageId: { type: "string" }, selector: { type: "string" } }, required: ["pageId", "selector"] },
+      effects: ["browser"] as const,
+      async execute() { clicked = true; return { ok: true }; },
+    },
+  ]);
+  const gateway = new RegistryToolGateway(
+    { runtime: runtime(), tools: registry },
+    { ...defaultPolicy, allowNetwork: true, allowBrowser: true, allowedHosts: ["example.com"] },
+  );
+  const context = {
+    runId: "browser-autonomy-test",
+    signal: new AbortController().signal,
+    requireApproval: false,
+    notifyApproval() {},
+  };
+  const navigation = await gateway.execute(
+    { tool: "browser.goto", input: { pageId: "page-1", url: "https://example.com/docs" } },
+    context,
+  );
+  assert.equal(navigation.ok, true);
+  assert.equal(navigated, "https://example.com/docs");
+
+  const mutation = await gateway.execute(
+    { tool: "browser.click", input: { pageId: "page-1", selector: "button" } },
+    context,
+  );
+  assert.equal(mutation.ok, false);
+  assert.match(mutation.error?.message ?? "", /Approval is required/);
+  assert.equal(clicked, false);
+});
+
 
 test("security kill switch aborts an active tool execution", async () => {
   const rt = runtime();
