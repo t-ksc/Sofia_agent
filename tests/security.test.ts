@@ -152,4 +152,5 @@ it("shared tool-effect classification marks privileged actions consistently", ()
   assert.match(navigationWithoutUrl.reason ?? "", /explicit HTTP\\(S\\) URL/);
   assert.deepEqual(classifyToolEffects("desktop.input.click"), ["destructive"]);
   assert.deepEqual(classifyToolEffects("workspace.read_file"), ["read"]);
+  assert.deepEqual(classifyToolEffects("project.verify"), ["shell"]);
 });
