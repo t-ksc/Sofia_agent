@@ -23,6 +23,8 @@ export interface ArmyDefinition {
   version: number;
   createdAt: string;
   updatedAt: string;
+  /** Soft-archive marker; archived definitions remain persisted for audit/history. */
+  archivedAt?: string;
 }
 
 export interface ArmyCreateInput {
