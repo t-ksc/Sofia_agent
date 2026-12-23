@@ -59,7 +59,7 @@ async def test_desktop_input_and_app_launch_are_gateway_gated() -> None:
     )
     async def approve(**_kwargs):
         return True
-    gateway.approval = type("Approval", (), {"request": approve})()
+    gateway.approval = type("Approval", (), {"request": staticmethod(approve)})()
     context = ToolContext(runtime=None, principal_id="local-user")
     click = await gateway.execute(
         "desktop.input.click", {"x": 5, "y": 8, "button": "left"}, context
