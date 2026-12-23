@@ -1,16 +1,23 @@
 import pytest
 from pydantic import SecretStr
 
+from sofia_runtime.brain import BrainLimits
 from sofia_runtime.config import Settings
-from sofia_runtime.model import create_planner
+from sofia_runtime.model import create_brain, create_planner
+from sofia_runtime.security import ExecutionPolicy
+from sofia_runtime.tools import RegistryToolGateway, ToolRegistry
 
 
-def test_model_settings_are_secret_and_create_planner() -> None:
-    settings = Settings(
+def configured_settings() -> Settings:
+    return Settings(
         model_base_url="https://api.example.test/v1",
         model_api_key=SecretStr("test-secret"),
         model_name="test-model",
     )
+
+
+def test_model_settings_are_secret_and_create_planner() -> None:
+    settings = configured_settings()
     assert settings.model_is_configured
     assert "test-secret" not in repr(settings.model_api_key)
     assert create_planner(settings)
@@ -22,11 +29,23 @@ def test_model_factory_fails_closed_when_provider_is_missing() -> None:
 
 
 def test_model_factory_rejects_unknown_provider() -> None:
-    settings = Settings(
-        model_provider="unknown",
-        model_base_url="https://api.example.test/v1",
-        model_api_key=SecretStr("secret"),
-        model_name="model",
-    )
+    settings = configured_settings()
+    settings.model_provider = "unknown"
     with pytest.raises(ValueError, match="Unsupported model provider"):
         create_planner(settings)
+
+
+def test_create_brain_wires_planner_gateway_and_limits() -> None:
+    settings = configured_settings()
+    gateway = RegistryToolGateway(registry=ToolRegistry([]), policy=ExecutionPolicy())
+    limits = BrainLimits(max_steps=3, max_tool_calls=5, timeout_seconds=10)
+    brain = create_brain(settings, gateway, limits=limits)
+    assert brain.gateway is gateway
+    assert brain.limits is limits
+    assert brain.planner.provider.config.model == "test-model"
+
+
+def test_create_brain_does_not_bypass_missing_model_configuration() -> None:
+    gateway = RegistryToolGateway(registry=ToolRegistry([]), policy=ExecutionPolicy())
+    with pytest.raises(RuntimeError, match="not configured"):
+        create_brain(Settings(), gateway)
