@@ -53,6 +53,7 @@ class BrainLimits:
     max_steps: int = 12
     max_tool_calls: int = 48
     timeout_seconds: float = 900.0
+    tool_timeout_seconds: float = 120.0
     max_replans: int = 2
 
 
@@ -155,12 +156,26 @@ class SofiaBrain:
                         # fail while returning/recording the result. Retrying would be unsafe.
                         if is_side_effecting:
                             attempted_effects.add(effect_key)
-                        result = await self.gateway.execute(step.call.tool, step.call.input, context)
-                        observation = {
-                            "step_id": step.id, "tool": step.call.tool, "ok": result.ok,
-                            "evidence_id": result.evidence_id, "data": result.data, "error": result.error,
-                            "replan_count": replans,
-                        }
+                        try:
+                            async with asyncio.timeout(self.limits.tool_timeout_seconds):
+                                result = await self.gateway.execute(step.call.tool, step.call.input, context)
+                            observation = {
+                                "step_id": step.id, "tool": step.call.tool, "ok": result.ok,
+                                "evidence_id": result.evidence_id, "data": result.data, "error": result.error,
+                                "replan_count": replans,
+                            }
+                        except TimeoutError:
+                            # The tool may have committed an external side effect before timing out.
+                            # Keep its fingerprint reserved and expose an uncertain outcome to recovery.
+                            observation = {
+                                "step_id": step.id, "tool": step.call.tool, "ok": False,
+                                "evidence_id": None, "data": None,
+                                "error": {
+                                    "category": "timeout",
+                                    "message": f"Tool timed out after {self.limits.tool_timeout_seconds} seconds; outcome may be uncertain",
+                                },
+                                "replan_count": replans,
+                            }
                         observations.append(observation)
                         if not result.ok:
                             failure = observation
