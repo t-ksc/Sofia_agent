@@ -153,4 +153,5 @@ it("shared tool-effect classification marks privileged actions consistently", ()
   assert.deepEqual(classifyToolEffects("desktop.input.click"), ["destructive"]);
   assert.deepEqual(classifyToolEffects("workspace.read_file"), ["read"]);
   assert.deepEqual(classifyToolEffects("project.verify"), ["shell"]);
+  assert.deepEqual(classifyToolEffects("git.inspect"), ["read"]);
 });
