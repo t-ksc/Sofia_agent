@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Awaitable, Callable, Protocol, Sequence
 
+from .security import ToolEffect, effective_tool_effects
 from .tools import RegistryToolGateway, ToolContext
 
 
@@ -110,6 +111,7 @@ class SofiaBrain:
                 available_tools = self.gateway.list_tools()
                 plan = await self.planner.plan(task, available_tools=available_tools)
                 known: set[str] = set()
+                completed_effects: set[str] = set()
                 calls = 0
                 replans = 0
                 verification: dict[str, Any] | None = None
@@ -129,6 +131,23 @@ class SofiaBrain:
                         missing = set(step.dependencies) - known
                         if missing:
                             raise ValueError(f"Plan dependency not satisfied for {step.id}: {sorted(missing)}")
+                        tool_definition = self.gateway.registry.get(step.call.tool)
+                        effects = effective_tool_effects(
+                            step.call.tool, tool_definition.effects if tool_definition else None,
+                        )
+                        is_side_effecting = any(
+                            effect in effects for effect in (
+                                ToolEffect.WRITE, ToolEffect.SHELL, ToolEffect.DESTRUCTIVE,
+                            )
+                        )
+                        effect_key = json.dumps(
+                            {"tool": step.call.tool, "input": step.call.input},
+                            sort_keys=True, separators=(",", ":"), default=str,
+                        )
+                        if is_side_effecting and effect_key in completed_effects:
+                            raise ValueError(
+                                f"Duplicate side-effecting tool call blocked during recovery: {step.call.tool}"
+                            )
                         calls += 1
                         if calls > self.limits.max_tool_calls:
                             raise ValueError("Agent tool-call limit exceeded")
@@ -143,6 +162,8 @@ class SofiaBrain:
                             failure = observation
                             break
                         known.add(step.id)
+                        if is_side_effecting:
+                            completed_effects.add(effect_key)
                     if failure is None:
                         if self.verifier is None:
                             break
