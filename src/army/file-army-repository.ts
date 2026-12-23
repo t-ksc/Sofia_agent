@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { chmod, mkdir, open, readFile, readdir, rename, rm } from "node:fs/promises";
+import { chmod, link, mkdir, open, readFile, readdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import type { ArmyDefinition, ArmyId, ArmyRepository } from "./types.js";
 
@@ -85,18 +85,24 @@ export class FileArmyRepository implements ArmyRepository {
       if (!validDefinition(army)) throw new Error("Invalid army record.");
       const directory = await this.ensureDirectory(ownerId);
       const target = this.file(ownerId, army.id);
-      const handle = await open(target, "wx", 0o600).catch((error: NodeJS.ErrnoException) => {
-        if (error.code === "EEXIST") throw new Error("Army ID already exists for this owner.");
-        throw error;
-      });
+      const temporary = path.join(directory, "." + randomUUID() + ".tmp");
+      const handle = await open(temporary, "wx", 0o600);
       try {
         await handle.writeFile(JSON.stringify(army), "utf8");
         await handle.sync();
-      } catch (error) {
-        await rm(target, { force: true });
-        throw error;
       } finally {
         await handle.close();
+      }
+      try {
+        // link() publishes the fully-written file atomically and fails if target exists.
+        await link(temporary, target);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+          throw new Error("Army ID already exists for this owner.");
+        }
+        throw error;
+      } finally {
+        await rm(temporary, { force: true });
       }
       try { await chmod(directory, 0o700); } catch { /* platform may not support chmod */ }
     });
