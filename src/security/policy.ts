@@ -68,7 +68,8 @@ export function classifyToolEffects(name: string): ToolEffect[] {
   if (name === "desktop.input.click" || name === "desktop.input.type_text" ||
       name === "desktop.input.press_key") return ["destructive"];
   if (name === "workspace.read_file" || name === "workspace.list_files" ||
-      name === "workspace.search" || name === "git.diff" || name === "project.verify") return ["read"];
+      name === "workspace.search" || name === "git.diff") return ["read"];
+  if (name === "project.verify") return ["shell"];
   if (name === "git.run") return ["read", "write", "shell", "network"];
   // Unknown registered tools are privileged until the operator explicitly declares effects.
   return ["destructive"];
