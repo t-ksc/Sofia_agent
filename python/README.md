@@ -14,7 +14,7 @@ Python is the primary application/runtime target. Rust is a separate native core
 
 ## Still to port
 
-API/SDK route parity, production model-provider adapters, the complete Brain graph/replanning/verifier/recovery pipeline, durable jobs and checkpoint resume, persistent memory/skills, browser egress proxy and Playwright runtime, desktop runtime, Telegram/Discord transports and authorization, rate limiting/deduplication, full audit persistence, Docker/Railway deployment and operational smoke tests.
+API/SDK route parity, production model-provider adapters, the complete Brain graph/replanning/verifier/recovery pipeline, checkpoint resume, browser egress proxy and Playwright runtime, desktop runtime, Telegram/Discord transports and delivery, rate limiting/deduplication, full audit persistence, isolated process/container sandbox, skills compatibility, Docker/Railway deployment and operational smoke tests.
 
 ## Run locally
 
