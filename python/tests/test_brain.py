@@ -169,3 +169,87 @@ def test_brain_stops_when_recovery_budget_is_exhausted() -> None:
     assert not result.completed
     assert "after 1 recovery replans" in result.summary
     assert planner.plans == 2
+
+
+def test_brain_recovers_from_verification_failure_without_repeating_completed_step() -> None:
+    from sofia_runtime.brain import VerificationResult
+
+    class CorrectivePlanner:
+        def __init__(self):
+            self.calls = 0
+
+        async def plan(self, task, *, available_tools):
+            self.calls += 1
+            if self.calls == 1:
+                return ExecutionPlan("initial", "perform action", (
+                    PlanStep("action-1", "perform action", ToolCall("workspace.read_file", {"path": "README.md"})),
+                ))
+            assert "Verification recovery attempt 1" in task
+            assert "action-1" in task
+            return ExecutionPlan("corrective", "inspect result", (
+                PlanStep("check-2", "recheck result", ToolCall("workspace.read_file", {"path": "README.md"})),
+            ))
+
+    class RecoveringVerifier:
+        def __init__(self):
+            self.calls = 0
+
+        async def verify(self, task, plan, observations):
+            self.calls += 1
+            if self.calls == 1:
+                return VerificationResult(False, "Need additional confirmation")
+            return VerificationResult(True, "Evidence is now sufficient", ("check-2",))
+
+    async def read(_input, _context):
+        read.calls += 1
+        return {"content": "confirmed"}
+    read.calls = 0
+
+    tool = SofiaTool("workspace.read_file", "Read file", {
+        "type": "object", "properties": {"path": {"type": "string"}},
+        "required": ["path"], "additionalProperties": False,
+    }, read)
+    planner, verifier = CorrectivePlanner(), RecoveringVerifier()
+    gateway = RegistryToolGateway(registry=ToolRegistry([tool]), policy=ExecutionPolicy())
+    result = asyncio.run(SofiaBrain(
+        planner=planner, verifier=verifier, gateway=gateway,
+    ).run("inspect README"))
+    assert result.completed and result.verified
+    assert result.verification["summary"] == "Evidence is now sufficient"
+    assert [item["step_id"] for item in result.observations] == ["action-1", "check-2"]
+    assert read.calls == 2
+    assert planner.calls == 2
+    assert verifier.calls == 2
+
+
+def test_brain_stops_after_verification_recovery_budget_is_exhausted() -> None:
+    from sofia_runtime.brain import BrainLimits, VerificationResult
+
+    class OnePlan:
+        async def plan(self, task, *, available_tools):
+            if "Verification recovery attempt" in task:
+                return ExecutionPlan("empty-correction", "cannot safely correct", ())
+            return ExecutionPlan("initial", "read", (
+                PlanStep("only-step", "read", ToolCall("workspace.read_file", {"path": "README.md"})),
+            ))
+
+    class AlwaysReject:
+        async def verify(self, task, plan, observations):
+            return VerificationResult(False, "Evidence remains insufficient")
+
+    async def read(_input, _context):
+        return {"content": "ok"}
+
+    tool = SofiaTool("workspace.read_file", "Read file", {
+        "type": "object", "properties": {"path": {"type": "string"}},
+        "required": ["path"], "additionalProperties": False,
+    }, read)
+    result = asyncio.run(SofiaBrain(
+        planner=OnePlan(), verifier=AlwaysReject(),
+        gateway=RegistryToolGateway(registry=ToolRegistry([tool]), policy=ExecutionPolicy()),
+        limits=BrainLimits(max_replans=1),
+    ).run("inspect README"))
+    assert not result.completed
+    assert not result.verified
+    assert result.verification["passed"] is False
+    assert "after 1 recovery replans" in result.summary
