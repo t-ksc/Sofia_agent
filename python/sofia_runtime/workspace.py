@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import shlex
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -13,13 +12,16 @@ from .tools import SofiaTool, ToolContext
 
 class WorkspaceRuntime:
     def __init__(self, root: str | Path, policy: ExecutionPolicy,
-                 *, max_file_bytes: int = 2_000_000, max_process_seconds: float = 120) -> None:
+                 *, max_file_bytes: int = 2_000_000, max_process_seconds: float = 120,
+                 process_runner: Any = None) -> None:
         self.root = Path(root).expanduser().resolve(strict=True)
         if not self.root.is_dir():
             raise NotADirectoryError(str(self.root))
         self.policy = policy
         self.max_file_bytes = max_file_bytes
         self.max_process_seconds = max_process_seconds
+        # A real container/OS sandbox must be injected before commands can execute.
+        self.process_runner = process_runner
 
     def resolve(self, relative: str, *, allow_missing: bool = False) -> Path:
         candidate = Path(relative)
@@ -117,25 +119,13 @@ class WorkspaceRuntime:
     async def run_process(self, argv: Sequence[str], *, timeout_seconds: float = 30) -> dict[str, Any]:
         if not argv or any(not isinstance(part, str) for part in argv):
             raise ValueError("Command must be a non-empty argument array")
+        if self.process_runner is None:
+            raise PermissionError("No isolated process sandbox is configured for this runtime")
         timeout = max(1, min(float(timeout_seconds), self.max_process_seconds))
-        safe_env = {
-            key: value for key, value in os.environ.items()
-            if key in {"PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP",
-                       "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "VIRTUAL_ENV"}
-        }
-        safe_env["PWD"] = str(self.root)
-        process = await asyncio.create_subprocess_exec(
-            *argv, cwd=self.root, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE, env=safe_env,
+        return await self.process_runner.run(
+            argv=list(argv), cwd=str(self.root), timeout_seconds=timeout,
+            network_allowed=self.policy.allow_network,
         )
-        try:
-            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
-        except TimeoutError:
-            process.kill()
-            await process.wait()
-            raise TimeoutError(f"Process exceeded {timeout:g} seconds")
-        return {"exit_code": process.returncode, "stdout": stdout.decode(errors="replace")[-20000:],
-                "stderr": stderr.decode(errors="replace")[-20000:]}
 
 
 def create_workspace_tools(runtime: WorkspaceRuntime) -> list[SofiaTool]:
