@@ -51,6 +51,7 @@ class BrainLimits:
     max_steps: int = 12
     max_tool_calls: int = 48
     timeout_seconds: float = 900.0
+    max_replans: int = 2
 
 
 class Planner(Protocol):
@@ -105,35 +106,65 @@ class SofiaBrain:
                 if not task.strip():
                     raise ValueError("Task must not be empty")
                 await emit(BrainState.PLANNING)
-                plan = await self.planner.plan(task, available_tools=self.gateway.list_tools())
-                if len(plan.steps) > min(self.limits.max_steps, self.gateway.policy.max_steps):
-                    raise ValueError("Agent step limit exceeded")
+                available_tools = self.gateway.list_tools()
+                plan = await self.planner.plan(task, available_tools=available_tools)
                 known: set[str] = set()
                 calls = 0
-                await emit(BrainState.EXECUTING, strategy=plan.strategy)
+                replans = 0
                 context = ToolContext(runtime=self.gateway.runtime, principal_id=principal_id, run_id=rid,
                                       cancelled=cancellation)
-                for step in plan.steps:
-                    if cancellation.is_set():
-                        raise asyncio.CancelledError("Brain run cancelled")
-                    if step.id in known:
-                        raise ValueError(f"Duplicate plan step id: {step.id}")
-                    missing = set(step.dependencies) - known
-                    if missing:
-                        raise ValueError(f"Plan dependency not satisfied for {step.id}: {sorted(missing)}")
-                    calls += 1
-                    if calls > self.limits.max_tool_calls:
-                        raise ValueError("Agent tool-call limit exceeded")
-                    result = await self.gateway.execute(step.call.tool, step.call.input, context)
-                    observations.append({
-                        "step_id": step.id, "tool": step.call.tool, "ok": result.ok,
-                        "evidence_id": result.evidence_id, "data": result.data, "error": result.error,
-                    })
-                    if not result.ok:
-                        await emit(BrainState.FAILED, step_id=step.id)
-                        return BrainRunResult(rid, BrainState.FAILED, False,
-                                              f"Step {step.id} failed: {result.error}", observations)
-                    known.add(step.id)
+                while True:
+                    if len(plan.steps) > min(self.limits.max_steps, self.gateway.policy.max_steps):
+                        raise ValueError("Agent step limit exceeded")
+                    await emit(BrainState.EXECUTING, strategy=plan.strategy, replan_count=replans)
+                    failure: dict[str, Any] | None = None
+                    for step in plan.steps:
+                        if cancellation.is_set():
+                            raise asyncio.CancelledError("Brain run cancelled")
+                        if step.id in known:
+                            raise ValueError(f"Duplicate plan step id across recovery attempts: {step.id}")
+                        missing = set(step.dependencies) - known
+                        if missing:
+                            raise ValueError(f"Plan dependency not satisfied for {step.id}: {sorted(missing)}")
+                        calls += 1
+                        if calls > self.limits.max_tool_calls:
+                            raise ValueError("Agent tool-call limit exceeded")
+                        result = await self.gateway.execute(step.call.tool, step.call.input, context)
+                        observation = {
+                            "step_id": step.id, "tool": step.call.tool, "ok": result.ok,
+                            "evidence_id": result.evidence_id, "data": result.data, "error": result.error,
+                            "replan_count": replans,
+                        }
+                        observations.append(observation)
+                        if not result.ok:
+                            failure = observation
+                            break
+                        known.add(step.id)
+                    if failure is None:
+                        break
+                    if replans >= max(0, min(self.limits.max_replans, 5)):
+                        await emit(BrainState.FAILED, step_id=failure["step_id"],
+                                   replan_count=replans, failure="recovery_limit")
+                        return BrainRunResult(
+                            rid, BrainState.FAILED, False,
+                            f"Step {failure['step_id']} failed after {replans} recovery replans: {failure['error']}",
+                            observations,
+                        )
+                    replans += 1
+                    await emit(BrainState.PLANNING, recovery=True, replan_count=replans,
+                               failed_step=failure["step_id"])
+                    recovery_task = (
+                        f"Original task:\\n{task}\\n\\n"
+                        f"Recovery attempt {replans} of {self.limits.max_replans}. "
+                        "The previous plan encountered a tool failure. Create a revised plan that "
+                        "continues from completed work. Do not repeat completed step IDs or repeat "
+                        "completed side effects. You may depend on these completed step IDs: "
+                        f"{sorted(known)}. Failed observation: "
+                        f"{__import__('json').dumps(failure, ensure_ascii=False, default=str)}. "
+                        "Use only tools in the supplied catalog; all calls remain subject to normal "
+                        "authorization and approval."
+                    )
+                    plan = await self.planner.plan(recovery_task, available_tools=available_tools)
                 await emit(BrainState.VERIFYING)
                 verification: dict[str, Any] | None = None
                 verified = False
