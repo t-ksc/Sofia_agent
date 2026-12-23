@@ -92,7 +92,7 @@ test("dedicated Git inspection tools work under the default production-safe poli
   );
 
   assert.equal(result.ok, true);
-  assert.deepEqual(result.data, { stdout: " M src/app.ts\\n", stderr: "", code: 0 });
+  assert.deepEqual(result.data, { stdout: " M src/app.ts\n", stderr: "", code: 0 });
   assert.deepEqual(gateway.describe("git.status")?.effects, ["read"]);
   assert.equal(gateway.describe("git.run")?.effects.includes("shell"), true);
 });
