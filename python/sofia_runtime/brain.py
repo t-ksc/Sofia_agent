@@ -141,7 +141,44 @@ class SofiaBrain:
                             break
                         known.add(step.id)
                     if failure is None:
-                        break
+                        if self.verifier is None:
+                            break
+                        await emit(BrainState.VERIFYING, replan_count=replans)
+                        verdict = await self.verifier.verify(task, plan, observations)
+                        verification = {
+                            "passed": verdict.passed,
+                            "summary": verdict.summary,
+                            "evidence": list(verdict.evidence),
+                        }
+                        if verdict.passed:
+                            verified = True
+                            break
+                        if replans >= max(0, min(self.limits.max_replans, 5)):
+                            await emit(BrainState.FAILED, failure="verification_recovery_limit",
+                                       replan_count=replans)
+                            return BrainRunResult(
+                                rid, BrainState.FAILED, False,
+                                f"Verification failed after {replans} recovery replans: {verdict.summary}",
+                                observations, False, verification,
+                            )
+                        replans += 1
+                        await emit(BrainState.PLANNING, recovery=True, recovery_reason="verification_failed",
+                                   replan_count=replans)
+                        recovery_task = (
+                            f"Original task:\\n{task}\\n\\n"
+                            f"Verification recovery attempt {replans} of {self.limits.max_replans}. "
+                            "The tools in the previous plan completed, but the verifier rejected the result. "
+                            f"Verifier summary: {verdict.summary}. Evidence: "
+                            f"{__import__('json').dumps(list(verdict.evidence), ensure_ascii=False)}. "
+                            "Create only corrective follow-up steps needed to satisfy the original task. "
+                            "Never repeat a completed step or repeat a side effect. Completed step IDs: "
+                            f"{sorted(known)}. Review the observations supplied in this request context. "
+                            "If the task cannot safely be corrected with new steps, return an empty plan "
+                            "and explain why in the reason. Use only tools in the supplied catalog; all "
+                            "calls remain subject to normal authorization and approval."
+                        )
+                        plan = await self.planner.plan(recovery_task, available_tools=available_tools)
+                        continue
                     if replans >= max(0, min(self.limits.max_replans, 5)):
                         await emit(BrainState.FAILED, step_id=failure["step_id"],
                                    replan_count=replans, failure="recovery_limit")
@@ -165,24 +202,8 @@ class SofiaBrain:
                         "authorization and approval."
                     )
                     plan = await self.planner.plan(recovery_task, available_tools=available_tools)
-                await emit(BrainState.VERIFYING)
                 verification: dict[str, Any] | None = None
-                verified = False
-                if self.verifier is not None:
-                    verdict = await self.verifier.verify(task, plan, observations)
-                    verification = {
-                        "passed": verdict.passed,
-                        "summary": verdict.summary,
-                        "evidence": list(verdict.evidence),
-                    }
-                    if not verdict.passed:
-                        await emit(BrainState.FAILED, failure="verification_failed")
-                        return BrainRunResult(
-                            rid, BrainState.FAILED, False,
-                            f"Verification failed: {verdict.summary}", observations,
-                            False, verification,
-                        )
-                    verified = True
+                verified = self.verifier is not None
                 # Without a verifier, tool success is completed but explicitly unverified.
                 await emit(BrainState.COMPLETED, verified=verified)
                 return BrainRunResult(
