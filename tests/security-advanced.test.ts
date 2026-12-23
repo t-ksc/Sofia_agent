@@ -51,6 +51,13 @@ describe("advanced security",()=>{
   assert.throws(()=>assertSecurityConfiguration(loadExecutionPolicyFromEnv()),/SOFIA_AUDIT_SECRET/);
   process.env.SOFIA_AUDIT_SECRET="test-audit"; process.env.SOFIA_ALLOW_NETWORK="true"; delete process.env.SOFIA_ALLOWED_HOSTS;
   assert.throws(()=>assertSecurityConfiguration(loadExecutionPolicyFromEnv()),/SOFIA_ALLOWED_HOSTS/);
+  process.env.SOFIA_ALLOW_NETWORK="false"; process.env.SOFIA_ALLOW_SHELL="true";
+  process.env.SOFIA_SANDBOX_MODE="process";
+  assert.throws(()=>assertSecurityConfiguration(loadExecutionPolicyFromEnv()),/SOFIA_SANDBOX_MODE=docker/);
+  process.env.SOFIA_SANDBOX_MODE="docker"; process.env.SOFIA_SANDBOX_IMAGE="node:22-alpine";
+  assert.throws(()=>assertSecurityConfiguration(loadExecutionPolicyFromEnv()),/sha256 digest/);
+  process.env.SOFIA_SANDBOX_IMAGE="node:22-alpine@sha256:"+"a".repeat(64);
+  assert.doesNotThrow(()=>assertSecurityConfiguration(loadExecutionPolicyFromEnv()));
   process.env=old;
  });
 });
