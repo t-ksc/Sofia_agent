@@ -51,5 +51,7 @@ test("filesystem repository archives only the matching owner's expected version"
     await assert.rejects(() => service.archive("owner-b", "army-1", 1));
     await service.archive("owner-a", "army-1", 1);
     assert.equal(await service.get("owner-a", "army-1"), undefined);
+    assert.equal((await service.list("owner-a")).length, 0);
+    await assert.rejects(() => service.create("owner-a", input()));
   });
 });
