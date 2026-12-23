@@ -40,3 +40,60 @@ def test_gateway_requires_approval_for_file_writes() -> None:
     gateway = RegistryToolGateway(registry=ToolRegistry([tool]), policy=ExecutionPolicy(), approval=Approve())
     result = asyncio.run(gateway.execute("workspace.write_file", {}, ToolContext(runtime=None)))
     assert result.ok is True
+
+
+def test_gateway_times_out_pending_approval_without_running_tool() -> None:
+    class SlowApproval:
+        async def request(self, **_kwargs):
+            await asyncio.sleep(1)
+            return True
+
+    async def run(_input, _context):
+        run.called = True
+        return "should not run"
+    run.called = False
+    tool = SofiaTool("workspace.write_file", "Write", {
+        "type": "object", "properties": {}, "additionalProperties": False,
+    }, run)
+    gateway = RegistryToolGateway(
+        registry=ToolRegistry([tool]), policy=ExecutionPolicy(),
+        approval=SlowApproval(), approval_timeout_seconds=0.01,
+    )
+    result = asyncio.run(gateway.execute("workspace.write_file", {}, ToolContext(runtime=None)))
+    assert not result.ok
+    assert result.error and result.error["category"] == "approval_timeout"
+    assert not run.called
+
+
+def test_gateway_cancels_pending_approval_without_running_tool() -> None:
+    class SlowApproval:
+        async def request(self, **_kwargs):
+            await asyncio.sleep(1)
+            return True
+
+    async def run(_input, _context):
+        run.called = True
+        return "should not run"
+    run.called = False
+    tool = SofiaTool("workspace.write_file", "Write", {
+        "type": "object", "properties": {}, "additionalProperties": False,
+    }, run)
+    gateway = RegistryToolGateway(
+        registry=ToolRegistry([tool]), policy=ExecutionPolicy(), approval=SlowApproval(),
+    )
+
+    async def scenario():
+        cancelled = asyncio.Event()
+        task = asyncio.create_task(gateway.execute(
+            "workspace.write_file", {}, ToolContext(runtime=None, cancelled=cancelled),
+        ))
+        await asyncio.sleep(0)
+        cancelled.set()
+        try:
+            await task
+        except asyncio.CancelledError:
+            return
+        raise AssertionError("Expected cancellation to propagate")
+
+    asyncio.run(scenario())
+    assert not run.called
