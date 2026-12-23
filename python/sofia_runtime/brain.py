@@ -111,6 +111,8 @@ class SofiaBrain:
                 known: set[str] = set()
                 calls = 0
                 replans = 0
+                verification: dict[str, Any] | None = None
+                verified = False
                 context = ToolContext(runtime=self.gateway.runtime, principal_id=principal_id, run_id=rid,
                                       cancelled=cancellation)
                 while True:
@@ -202,8 +204,6 @@ class SofiaBrain:
                         "authorization and approval."
                     )
                     plan = await self.planner.plan(recovery_task, available_tools=available_tools)
-                verification: dict[str, Any] | None = None
-                verified = self.verifier is not None
                 # Without a verifier, tool success is completed but explicitly unverified.
                 await emit(BrainState.COMPLETED, verified=verified)
                 return BrainRunResult(
