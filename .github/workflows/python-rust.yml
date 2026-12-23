@@ -24,7 +24,9 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: python -m pip install --upgrade pip
-      - run: python -m pip install -e ".[dev]"
+      - uses: dtolnay/rust-toolchain@stable
+      - run: python -m pip install -e ".[dev]" maturin
+      - run: maturin develop --manifest-path rust/sofia_core/Cargo.toml --features python --module-name sofia_runtime._sofia_core
       - run: pytest -q
       - run: ruff check python
       - run: mypy python/sofia_runtime
