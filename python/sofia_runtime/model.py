@@ -1,8 +1,12 @@
 """Model composition helpers; providers are injected, never globally initialized."""
 from __future__ import annotations
 
+from typing import Awaitable, Callable
+
+from .brain import BrainLimits, SofiaBrain
 from .config import Settings
 from .provider import ModelConfig, OpenAICompatiblePlanner, OpenAICompatibleProvider
+from .tools import RegistryToolGateway
 
 
 def create_planner(settings: Settings) -> OpenAICompatiblePlanner:
@@ -22,3 +26,23 @@ def create_planner(settings: Settings) -> OpenAICompatiblePlanner:
         max_retries=settings.model_max_retries,
     ))
     return OpenAICompatiblePlanner(provider)
+
+
+def create_brain(
+    settings: Settings,
+    gateway: RegistryToolGateway,
+    *,
+    limits: BrainLimits = BrainLimits(),
+    on_event: Callable[[dict[str, object]], Awaitable[None]] | None = None,
+) -> SofiaBrain:
+    """Compose the configured model planner with the mandatory policy gateway.
+
+    This deliberately does not create tools or grant permissions: callers must
+    supply the same explicitly configured gateway used by the runtime.
+    """
+    return SofiaBrain(
+        planner=create_planner(settings),
+        gateway=gateway,
+        limits=limits,
+        on_event=on_event,  # type: ignore[arg-type]
+    )
