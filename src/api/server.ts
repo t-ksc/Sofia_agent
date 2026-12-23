@@ -302,6 +302,7 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
       if (requestUrl.pathname === "/v1/armies" || requestUrl.pathname.startsWith("/v1/armies/")) {
         if (!armyService) return json(res, 503, { error: "army_service_unavailable" }, origin, config);
         const itemMatch = requestUrl.pathname.match(/^\/v1\/armies\/([^/]+)$/);
+        if (requestUrl.pathname !== "/v1/armies" && !itemMatch) return json(res, 404, { error: "army_not_found" }, origin, config);
         const requireScope = (scope: string): boolean => auth.scopes.includes(scope);
         if (req.method === "GET") {
           if (!requireScope("army:read")) return json(res, 403, { error: "forbidden", requiredScope: "army:read" }, origin, config);
@@ -318,8 +319,9 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
           try { return json(res, 201, { army: await armyService.create(auth.keyId, raw as ArmyCreateInput) }, origin, config); }
           catch (error) {
             const message = error instanceof Error ? error.message : "Army creation failed";
-            return json(res, error instanceof ArmyConflictError ? 409 : error instanceof ArmyValidationError ? 400 : 409,
-              { error: error instanceof ArmyValidationError ? "invalid_army" : "army_conflict", message }, origin, config);
+            const status = error instanceof ArmyConflictError || message.includes("already exists") ? 409
+              : error instanceof ArmyValidationError ? 400 : 500;
+            return json(res, status, { error: status === 409 ? "army_conflict" : status === 400 ? "invalid_army" : "army_storage_failed", message }, origin, config);
           }
         }
         if (itemMatch && (req.method === "PATCH" || req.method === "DELETE")) {
@@ -340,8 +342,9 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
             return json(res, 200, { id, status: "archived" }, origin, config);
           } catch (error) {
             const message = error instanceof Error ? error.message : "Army operation failed";
-            const status = error instanceof ArmyConflictError ? 409 : error instanceof ArmyValidationError ? 404 : 400;
-            return json(res, status, { error: status === 409 ? "army_conflict" : status === 404 ? "army_not_found" : "army_operation_failed", message }, origin, config);
+            const status = error instanceof ArmyConflictError ? 409
+              : error instanceof ArmyValidationError ? (message === "Army not found." ? 404 : 400) : 500;
+            return json(res, status, { error: status === 409 ? "army_conflict" : status === 404 ? "army_not_found" : status === 400 ? "invalid_army" : "army_storage_failed", message }, origin, config);
           }
         }
         return json(res, 405, { error: "method_not_allowed" }, origin, config);
