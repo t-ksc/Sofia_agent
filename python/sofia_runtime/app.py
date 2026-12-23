@@ -47,7 +47,7 @@ def create_app(
             missing.append("SOFIA_API_BEARER_TOKEN")
         if not runtime_settings.model_is_configured and composed_brain is None:
             missing.append("model_provider")
-        if gateway is None and composed_brain is None:
+        if gateway is None:
             missing.append("tool_gateway")
         if composed_brain is None:
             missing.append("brain")
