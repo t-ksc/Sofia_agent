@@ -1,5 +1,4 @@
 from dataclasses import dataclass
-from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
