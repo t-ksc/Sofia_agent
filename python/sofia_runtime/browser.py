@@ -142,7 +142,6 @@ def create_browser_tools(runtime: BrowserRuntime) -> list[SofiaTool]:
         await state.close()
         return {"ok": True}
 
-    lambda_close_session = close_session
 
     def schema(properties: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
         return {"type": "object", "properties": properties, "required": required or [],
@@ -168,7 +167,7 @@ def create_browser_tools(runtime: BrowserRuntime) -> list[SofiaTool]:
         SofiaTool("browser.close", "Close a browser page.",
                   schema({"page_id": page_id}, ["page_id"]), close_page, (ToolEffect.BROWSER, ToolEffect.NETWORK)),
         SofiaTool("browser.close_session", "Close the browser session and all pages.",
-                  schema({}), lambda_close_session, (ToolEffect.BROWSER, ToolEffect.NETWORK)),
+                  schema({}), close_session, (ToolEffect.BROWSER, ToolEffect.NETWORK)),
     ]
 
 
