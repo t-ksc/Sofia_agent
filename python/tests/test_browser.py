@@ -31,7 +31,7 @@ def test_browser_tools_are_network_effects_and_fail_closed_without_proxy() -> No
             raise AssertionError("must not launch without protected egress")
 
     tools = create_browser_tools(Runtime())
-    assert {tool.name for tool in tools} >= {"browser.open", "browser.goto", "browser.observe"}
+    assert {tool.name for tool in tools} >= {"browser.open", "browser.goto", "browser.observe", "browser.close_session"}
     assert all(tool.effects == (ToolEffect.BROWSER, ToolEffect.NETWORK) for tool in tools)
 
     async def check():
@@ -40,3 +40,28 @@ def test_browser_tools_are_network_effects_and_fail_closed_without_proxy() -> No
 
     with pytest.raises(PermissionError, match="egress proxy"):
         asyncio.run(check())
+
+
+
+def test_playwright_runtime_requires_verified_proxy_before_import_or_launch() -> None:
+    from sofia_runtime.browser import PlaywrightBrowserRuntime
+
+    runtime = PlaywrightBrowserRuntime(proxy_url="", egress_proxy_verified=True)
+    assert runtime.egress_protected is False
+
+    async def check():
+        await runtime.launch()
+
+    with pytest.raises(PermissionError, match="verified"):
+        asyncio.run(check())
+
+
+def test_playwright_runtime_marks_only_explicitly_verified_proxy_as_protected() -> None:
+    from sofia_runtime.browser import PlaywrightBrowserRuntime
+
+    assert PlaywrightBrowserRuntime(
+        proxy_url="http://127.0.0.1:3128", egress_proxy_verified=True
+    ).egress_protected
+    assert not PlaywrightBrowserRuntime(
+        proxy_url="http://127.0.0.1:3128", egress_proxy_verified=False
+    ).egress_protected
