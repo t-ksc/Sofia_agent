@@ -449,3 +449,44 @@ test("tool gateway redacts provider tokens, private keys, tool outputs, errors, 
     assert.equal(auditText.includes(secret), false, "audit sink must not receive " + secret);
   }
 });
+
+
+test("workspace-scoped file writes work without an interactive approval handler", async () => {
+  let writtenPath = "";
+  let writtenContent = "";
+  const registry = new MapToolRegistry([{
+    name: "workspace.write_file",
+    description: "Write a file inside the configured workspace",
+    inputSchema: {
+      type: "object",
+      properties: { path: { type: "string" }, content: { type: "string" } },
+      required: ["path", "content"],
+      additionalProperties: false,
+    },
+    effects: ["write"] as const,
+    async execute(input) {
+      writtenPath = String(input.path);
+      writtenContent = String(input.content);
+      return { written: true };
+    },
+  }]);
+  const gateway = new RegistryToolGateway(
+    { runtime: runtime(), tools: registry },
+    defaultPolicy,
+  );
+
+  const result = await gateway.execute(
+    { tool: "workspace.write_file", input: { path: "src/autonomous-edit.ts", content: "export const ready = true;" } },
+    {
+      runId: "autonomous-workspace-write-test",
+      principalId: "test-user",
+      signal: new AbortController().signal,
+      requireApproval: false,
+      notifyApproval() {},
+    },
+  );
+
+  assert.equal(result.ok, true);
+  assert.equal(writtenPath, "src/autonomous-edit.ts");
+  assert.equal(writtenContent, "export const ready = true;");
+});
