@@ -156,7 +156,6 @@ class SQLiteJobStore:
         def write() -> bool:
             with self._connect() as db:
                 db.execute("BEGIN IMMEDIATE")
-                db.execute("BEGIN IMMEDIATE")
                 queued = db.execute(
                     """UPDATE sofia_jobs SET status='cancelled',updated_at=?,error='Cancelled by owner'
                        WHERE id=? AND principal_id=? AND status='queued'""",
