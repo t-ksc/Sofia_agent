@@ -49,6 +49,12 @@ class SQLiteJobStore:
             columns = {row["name"] for row in db.execute("PRAGMA table_info(sofia_jobs)")}
             if "cancel_requested_at" not in columns:
                 db.execute("ALTER TABLE sofia_jobs ADD COLUMN cancel_requested_at REAL")
+            if "reconciled_at" not in columns:
+                db.execute("ALTER TABLE sofia_jobs ADD COLUMN reconciled_at REAL")
+            if "reconciled_by" not in columns:
+                db.execute("ALTER TABLE sofia_jobs ADD COLUMN reconciled_by TEXT")
+            if "reconciliation_note" not in columns:
+                db.execute("ALTER TABLE sofia_jobs ADD COLUMN reconciliation_note TEXT")
             db.execute("CREATE INDEX IF NOT EXISTS sofia_jobs_status_created ON sofia_jobs(status, created_at)")
 
     async def submit(self, task: str, *, principal_id: str | None = None,
@@ -180,6 +186,32 @@ class SQLiteJobStore:
                 ).fetchone()
             return row is not None and row["cancel_requested_at"] is not None
         return await asyncio.to_thread(read)
+
+    async def requeue_after_reconciliation(
+        self, job_id: str, *, principal_id: str, confirmed_no_side_effect: bool,
+        reconciliation_note: str,
+    ) -> bool:
+        """Explicitly requeue an interrupted job only after owner reconciliation."""
+        note = reconciliation_note.strip()
+        if not confirmed_no_side_effect:
+            raise ValueError("Explicit no-side-effect confirmation is required")
+        if len(note) < 12:
+            raise ValueError("A reconciliation note of at least 12 characters is required")
+        now = time.time()
+        def write() -> bool:
+            with self._connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                cursor = db.execute(
+                    """UPDATE sofia_jobs SET status='queued',updated_at=?,error=NULL,
+                       lease_owner=NULL,lease_expires_at=NULL,cancel_requested_at=NULL,
+                       reconciled_at=?,reconciled_by=?,reconciliation_note=?
+                       WHERE id=? AND principal_id=? AND status='failed'
+                         AND error LIKE 'Worker lease expired; execution outcome is uncertain.%'""",
+                    (now, now, principal_id, note, job_id, principal_id),
+                )
+                db.commit()
+                return cursor.rowcount == 1
+        return await asyncio.to_thread(write)
 
     async def list(self, *, principal_id: str, limit: int = 100) -> list[dict[str, Any]]:
         bounded = max(1, min(limit, 500))
