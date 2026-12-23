@@ -70,6 +70,7 @@ export function classifyToolEffects(name: string): ToolEffect[] {
   if (name === "project.verify") return ["shell"];
   if (name === "workspace.read_file" || name === "workspace.list_files" ||
       name === "workspace.search" || name === "git.diff") return ["read"];
+  if (name === "git.inspect") return ["read"];
   if (name === "git.run") return ["read", "write", "shell", "network"];
   // Unknown registered tools are privileged until the operator explicitly declares effects.
   return ["destructive"];
