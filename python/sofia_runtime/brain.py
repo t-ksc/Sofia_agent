@@ -177,7 +177,7 @@ class SofiaBrain:
                                 "replan_count": replans,
                             }
                         observations.append(observation)
-                        if not result.ok:
+                        if not observation["ok"]:
                             failure = observation
                             break
                         known.add(step.id)
