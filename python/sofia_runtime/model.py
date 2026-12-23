@@ -5,7 +5,7 @@ from typing import Any, Awaitable, Callable
 
 from .brain import BrainLimits, PlanVerifier, SofiaBrain
 from .config import Settings
-from .provider import ModelConfig, OpenAICompatiblePlanner, OpenAICompatibleProvider
+from .provider import ModelConfig, OpenAICompatiblePlanner, OpenAICompatibleProvider, OpenAICompatibleVerifier
 from .tools import RegistryToolGateway
 
 
@@ -41,10 +41,12 @@ def create_brain(
     This deliberately does not create tools or grant permissions: callers must
     supply the same explicitly configured gateway used by the runtime.
     """
+    planner = create_planner(settings)
+    active_verifier = verifier or OpenAICompatibleVerifier(planner.provider)
     return SofiaBrain(
-        planner=create_planner(settings),
+        planner=planner,
         gateway=gateway,
         limits=limits,
-        verifier=verifier,
+        verifier=active_verifier,
         on_event=on_event,
     )
