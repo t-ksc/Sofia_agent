@@ -74,6 +74,29 @@ test("inspection tools are available without write approval", async () => {
 });
 
 
+test("dedicated Git inspection tools work under the default production-safe policy", async () => {
+  const rt = runtime();
+  const gateway = new RegistryToolGateway(
+    { runtime: rt, tools: createToolRegistry(createBuiltinTools()) },
+    defaultPolicy,
+  );
+
+  const result = await gateway.execute(
+    { tool: "git.status", input: {} },
+    {
+      runId: "git-status-readonly-test",
+      signal: new AbortController().signal,
+      requireApproval: false,
+      notifyApproval() {},
+    },
+  );
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.data, { stdout: " M src/app.ts\n", stderr: "", code: 0 });
+  assert.deepEqual(gateway.describe("git.status")?.effects, ["read"]);
+  assert.equal(gateway.describe("git.run")?.effects.includes("shell"), true);
+});
+
 test("security kill switch aborts an active tool execution", async () => {
   const rt = runtime();
   const security = new SecurityController();
