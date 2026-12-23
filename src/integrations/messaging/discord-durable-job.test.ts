@@ -54,6 +54,22 @@ test("Discord durable job adapter returns failed job details without throwing aw
   assert.equal(result.id, "discord-job-12345678");
 });
 
+test("Discord durable job adapter surfaces Brain report summaries when a job fails without an error field", async () => {
+  const records: JobRecord[] = [];
+  const runtime = runtimeFor(records);
+  const promise = runDiscordTaskAsDurableJob(runtime, "inspect repository", "discord:123", { pollIntervalMs: 0 });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  records[0]!.status = "failed";
+  records[0]!.result = {
+    completed: false,
+    summary: "Git inspection failed: workspace is not a Git repository.",
+  } as JobRecord["result"];
+  const result = await promise;
+  assert.equal(result.status, "failed");
+  assert.equal(result.summary, "Git inspection failed: workspace is not a Git repository.");
+  assert.equal(result.id, "discord-job-12345678");
+});
+
 test("Discord durable job adapter rejects empty tasks before submitting", async () => {
   const runtime = runtimeFor([]);
   await assert.rejects(
