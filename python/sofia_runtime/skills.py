@@ -127,27 +127,33 @@ class VerifiedSkillRegistry:
         if context.signal.is_set():
             raise SkillPolicyError("Skill execution cancelled", "ABORTED")
         child_signal = asyncio.Event()
-        async def watch_cancel() -> None:
-            await context.signal.wait()
-            child_signal.set()
-        watcher = asyncio.create_task(watch_cancel())
-        child_context = SkillContext(
+        execution = asyncio.create_task(handler(input, SkillContext(
             principal_id=context.principal_id,
             signal=child_signal,
             approval_request_id=context.approval_request_id,
             emit_trace=context.emit_trace,
-        )
-        if context.emit_trace:
-            context.emit_trace({"type": "skill.started", "skill_id": skill_id})
+        )))
+        cancellation = asyncio.create_task(context.signal.wait())
         try:
-            async with asyncio.timeout(timeout_seconds):
-                result = await handler(input, child_context)
+            done, _pending = await asyncio.wait(
+                {execution, cancellation},
+                timeout=timeout_seconds,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if cancellation in done:
+                child_signal.set()
+                execution.cancel()
+                await asyncio.gather(execution, return_exceptions=True)
+                raise SkillPolicyError("Skill execution cancelled", "ABORTED")
+            if execution not in done:
+                child_signal.set()
+                execution.cancel()
+                await asyncio.gather(execution, return_exceptions=True)
+                raise SkillPolicyError("Skill execution timed out", "TIMEOUT")
+            result = await execution
             if context.emit_trace:
                 context.emit_trace({"type": "skill.completed", "skill_id": skill_id})
             return result
-        except TimeoutError as exc:
-            child_signal.set()
-            raise SkillPolicyError("Skill execution timed out", "TIMEOUT") from exc
         finally:
-            watcher.cancel()
-            await asyncio.gather(watcher, return_exceptions=True)
+            cancellation.cancel()
+            await asyncio.gather(cancellation, return_exceptions=True)
