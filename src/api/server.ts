@@ -301,7 +301,7 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
       const requestUrl = new URL(req.url ?? "/", "http://sofia.local");
       if (requestUrl.pathname === "/v1/armies" || requestUrl.pathname.startsWith("/v1/armies/")) {
         if (!armyService) return json(res, 503, { error: "army_service_unavailable" }, origin, config);
-        const itemMatch = requestUrl.pathname.match(/^\\/v1\\/armies\\/([^/]+)$/);
+        const itemMatch = requestUrl.pathname.match(/^\/v1\/armies\/([^/]+)$/);
         const requireScope = (scope: string): boolean => auth.scopes.includes(scope);
         if (req.method === "GET") {
           if (!requireScope("army:read")) return json(res, 403, { error: "forbidden", requiredScope: "army:read" }, origin, config);
