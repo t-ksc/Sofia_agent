@@ -437,3 +437,49 @@ def test_brain_cancellation_interrupts_planner_and_emits_cancelled_state() -> No
         assert events[-1] == "cancelled"
 
     asyncio.run(scenario())
+
+
+def test_brain_cancellation_interrupts_recovery_planner() -> None:
+    from sofia_runtime.brain import BrainLimits
+
+    class RecoveringPlanner:
+        def __init__(self):
+            self.calls = 0
+            self.recovery_started = asyncio.Event()
+            self.recovery_stopped = asyncio.Event()
+
+        async def plan(self, task, *, available_tools):
+            self.calls += 1
+            if self.calls == 1:
+                return ExecutionPlan("initial", "will fail", (
+                    PlanStep("first", "read", ToolCall("workspace.read_file", {})),
+                ))
+            self.recovery_started.set()
+            try:
+                await asyncio.sleep(10)
+            finally:
+                self.recovery_stopped.set()
+
+    async def fail(_input, _context):
+        raise RuntimeError("trigger recovery")
+
+    tool = SofiaTool("workspace.read_file", "Read", {
+        "type": "object", "properties": {}, "additionalProperties": False,
+    }, fail)
+    planner = RecoveringPlanner()
+    brain = SofiaBrain(
+        planner=planner,
+        gateway=RegistryToolGateway(registry=ToolRegistry([tool]), policy=ExecutionPolicy()),
+        limits=BrainLimits(max_replans=1),
+    )
+
+    async def scenario():
+        cancelled = asyncio.Event()
+        task = asyncio.create_task(brain.run("task", cancelled=cancelled))
+        await planner.recovery_started.wait()
+        cancelled.set()
+        result = await task
+        assert result.state.value == "cancelled"
+        assert planner.recovery_stopped.is_set()
+
+    asyncio.run(scenario())
