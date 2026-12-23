@@ -1,7 +1,7 @@
 """Model composition helpers; providers are injected, never globally initialized."""
 from __future__ import annotations
 
-from typing import Awaitable, Callable
+from typing import Any, Awaitable, Callable
 
 from .brain import BrainLimits, SofiaBrain
 from .config import Settings
@@ -33,7 +33,7 @@ def create_brain(
     gateway: RegistryToolGateway,
     *,
     limits: BrainLimits = BrainLimits(),
-    on_event: Callable[[dict[str, object]], Awaitable[None]] | None = None,
+    on_event: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
 ) -> SofiaBrain:
     """Compose the configured model planner with the mandatory policy gateway.
 
@@ -44,5 +44,5 @@ def create_brain(
         planner=create_planner(settings),
         gateway=gateway,
         limits=limits,
-        on_event=on_event,  # type: ignore[arg-type]
+        on_event=on_event,
     )
