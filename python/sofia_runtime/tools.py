@@ -160,10 +160,24 @@ class RegistryToolGateway:
                     raise PermissionError(f"Approval denied or unavailable for tool: {name}")
             if context.cancelled.is_set():
                 raise asyncio.CancelledError("Tool execution cancelled")
-            result = await tool.execute(frozen_input, ToolContext(
+            execution_task = asyncio.create_task(tool.execute(frozen_input, ToolContext(
                 runtime=self.runtime, principal_id=context.principal_id,
                 run_id=context.run_id, cancelled=context.cancelled,
-            ))
+            )))
+            cancellation_task = asyncio.create_task(context.cancelled.wait())
+            try:
+                done, _pending = await asyncio.wait(
+                    (execution_task, cancellation_task),
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if cancellation_task in done and context.cancelled.is_set():
+                    raise asyncio.CancelledError("Tool execution cancelled")
+                result = execution_task.result()
+            finally:
+                for task in (execution_task, cancellation_task):
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(execution_task, cancellation_task, return_exceptions=True)
             await self._audit({"event": "tool.completed", "tool": name, "principal_id": context.principal_id,
                                "run_id": context.run_id, "evidence_id": evidence_id, "input_hash": input_hash})
             return ToolResult(True, result, evidence_id)
