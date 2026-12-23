@@ -10,7 +10,11 @@ Python is the primary application/runtime language. Rust is reserved for measure
 - Python Tool Registry, historical `browser.navigate` alias, JSON-schema-subset validation, centralized gateway, approval hook, evidence IDs, and audit interface.
 - Bounded Brain plan executor with ordered dependencies, run state events, cancellation, timeouts, and step/tool limits.
 - Rust core crate with effect classification, SHA-256 primitive, and unit tests.
-- Python tests for policy, tool gateway, and Brain plan execution.
+- Python tests for policy, tool gateway, Brain plan execution, workspace containment, durable jobs, messaging allowlists, and user memory.
+- SQLite-backed durable jobs with transactional worker leases and owner-scoped cancellation.
+- Workspace file operations with secret-path blocking and an explicit requirement for an injected isolated process sandbox.
+- User-scoped memory with hashed owner identities, bounded storage, secret redaction, injection filtering, and Thai/English explicit-memory parsing.
+- Fail-closed messaging access policy requiring both allowed user and conversation IDs.
 
 These are foundational vertical slices, not a complete migration. No production endpoint has been switched.
 
