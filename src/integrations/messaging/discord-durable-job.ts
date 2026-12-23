@@ -70,7 +70,7 @@ export async function waitForDiscordTask(
   return {
     id: current.id,
     status: current.status,
-    summary: current.error?.trim() || (current.status === "cancelled" ? "Sofia job was cancelled." : "Sofia job failed."),
+    summary: current.error?.trim() || current.result?.summary?.trim() || (current.status === "cancelled" ? "Sofia job was cancelled." : "Sofia job failed."),
   };
 }
 
