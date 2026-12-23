@@ -253,3 +253,50 @@ def test_brain_stops_after_verification_recovery_budget_is_exhausted() -> None:
     assert not result.verified
     assert result.verification["passed"] is False
     assert "after 1 recovery replans" in result.summary
+
+
+def test_brain_blocks_duplicate_completed_write_during_verifier_recovery() -> None:
+    from sofia_runtime.brain import BrainLimits, VerificationResult
+
+    class Approval:
+        async def request(self, **_kwargs):
+            return True
+
+    class DuplicateWritePlanner:
+        def __init__(self):
+            self.calls = 0
+
+        async def plan(self, task, *, available_tools):
+            self.calls += 1
+            step_id = "write-1" if self.calls == 1 else "write-2"
+            return ExecutionPlan("write", "write output", (
+                PlanStep(step_id, "write output", ToolCall(
+                    "workspace.write_file", {"path": "output.txt", "content": "hello"}
+                )),
+            ))
+
+    class RejectOnce:
+        async def verify(self, task, plan, observations):
+            return VerificationResult(False, "Need another check")
+
+    async def write(_input, _context):
+        write.calls += 1
+        return {"written": True}
+    write.calls = 0
+
+    tool = SofiaTool("workspace.write_file", "Write file", {
+        "type": "object",
+        "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
+        "required": ["path", "content"],
+        "additionalProperties": False,
+    }, write)
+    gateway = RegistryToolGateway(
+        registry=ToolRegistry([tool]), policy=ExecutionPolicy(), approval=Approval(),
+    )
+    result = asyncio.run(SofiaBrain(
+        planner=DuplicateWritePlanner(), verifier=RejectOnce(), gateway=gateway,
+        limits=BrainLimits(max_replans=1),
+    ).run("write output"))
+    assert not result.completed
+    assert "Duplicate side-effecting tool call blocked" in result.summary
+    assert write.calls == 1
