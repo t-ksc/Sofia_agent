@@ -46,6 +46,9 @@ class SQLiteJobStore:
                     error TEXT
                 )
             """)
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(sofia_jobs)")}
+            if "cancel_requested_at" not in columns:
+                db.execute("ALTER TABLE sofia_jobs ADD COLUMN cancel_requested_at REAL")
             db.execute("CREATE INDEX IF NOT EXISTS sofia_jobs_status_created ON sofia_jobs(status, created_at)")
 
     async def submit(self, task: str, *, principal_id: str | None = None,
@@ -120,7 +123,7 @@ class SQLiteJobStore:
             with self._connect() as db:
                 db.execute("BEGIN IMMEDIATE")
                 cursor = db.execute(
-                    "UPDATE sofia_jobs SET lease_expires_at=?,updated_at=? WHERE id=? AND status='running' AND lease_owner=? AND lease_expires_at>?",
+                    "UPDATE sofia_jobs SET lease_expires_at=?,updated_at=? WHERE id=? AND status='running' AND lease_owner=? AND lease_expires_at>? AND cancel_requested_at IS NULL",
                     (now + lease_seconds, now, job_id, worker_id, now),
                 )
                 db.commit()
@@ -135,7 +138,10 @@ class SQLiteJobStore:
             with self._connect() as db:
                 db.execute("BEGIN IMMEDIATE")
                 cursor = db.execute(
-                    """UPDATE sofia_jobs SET status=?,result_json=?,error=?,updated_at=?,
+                    """UPDATE sofia_jobs SET
+                       status=CASE WHEN cancel_requested_at IS NOT NULL THEN 'cancelled' ELSE ? END,
+                       result_json=?,error=CASE WHEN cancel_requested_at IS NOT NULL
+                         THEN 'Cancellation requested; worker stopped' ELSE ? END,updated_at=?,
                        lease_owner=NULL,lease_expires_at=NULL
                        WHERE id=? AND status='running' AND lease_owner=? AND lease_expires_at>?""",
                     (status, json.dumps(result, default=str) if result is not None else None,
@@ -150,15 +156,31 @@ class SQLiteJobStore:
         def write() -> bool:
             with self._connect() as db:
                 db.execute("BEGIN IMMEDIATE")
-                cursor = db.execute(
-                    """UPDATE sofia_jobs SET status='cancelled',updated_at=?,lease_owner=NULL,
-                       lease_expires_at=NULL,error='Cancelled by owner'
-                       WHERE id=? AND principal_id=? AND status IN ('queued','running')""",
+                db.execute("BEGIN IMMEDIATE")
+                queued = db.execute(
+                    """UPDATE sofia_jobs SET status='cancelled',updated_at=?,error='Cancelled by owner'
+                       WHERE id=? AND principal_id=? AND status='queued'""",
                     (now, job_id, principal_id),
                 )
+                running = db.execute(
+                    """UPDATE sofia_jobs SET cancel_requested_at=?,updated_at=?,
+                       error='Cancellation requested by owner'
+                       WHERE id=? AND principal_id=? AND status='running' AND cancel_requested_at IS NULL""",
+                    (now, now, job_id, principal_id),
+                )
                 db.commit()
-                return cursor.rowcount == 1
+                return queued.rowcount == 1 or running.rowcount == 1
         return await asyncio.to_thread(write)
+
+    async def is_cancel_requested(self, job_id: str, *, worker_id: str) -> bool:
+        def read() -> bool:
+            with self._connect() as db:
+                row = db.execute(
+                    "SELECT cancel_requested_at FROM sofia_jobs WHERE id=? AND status='running' AND lease_owner=?",
+                    (job_id, worker_id),
+                ).fetchone()
+            return row is not None and row["cancel_requested_at"] is not None
+        return await asyncio.to_thread(read)
 
     async def list(self, *, principal_id: str, limit: int = 100) -> list[dict[str, Any]]:
         bounded = max(1, min(limit, 500))
