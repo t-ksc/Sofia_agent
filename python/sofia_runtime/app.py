@@ -65,8 +65,8 @@ def create_app(
         if scheme.lower() != "bearer" or not supplied or not hmac.compare_digest(supplied, expected):
             raise HTTPException(status_code=401, detail="Unauthorized",
                                 headers={"WWW-Authenticate": "Bearer"})
-        if composed_brain is None:
-            raise HTTPException(status_code=503, detail="Brain runtime is not ready")
+        if gateway is None or composed_brain is None:
+            raise HTTPException(status_code=503, detail="Brain and Tool Gateway are not ready")
         result = await composed_brain.run(
             request.task,
             principal_id=runtime_settings.api_principal_id,
