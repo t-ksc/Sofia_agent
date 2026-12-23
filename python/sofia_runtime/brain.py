@@ -111,7 +111,7 @@ class SofiaBrain:
                 available_tools = self.gateway.list_tools()
                 plan = await self.planner.plan(task, available_tools=available_tools)
                 known: set[str] = set()
-                completed_effects: set[str] = set()
+                attempted_effects: set[str] = set()
                 calls = 0
                 replans = 0
                 verification: dict[str, Any] | None = None
@@ -144,13 +144,17 @@ class SofiaBrain:
                             {"tool": step.call.tool, "input": step.call.input},
                             sort_keys=True, separators=(",", ":"), default=str,
                         )
-                        if is_side_effecting and effect_key in completed_effects:
+                        if is_side_effecting and effect_key in attempted_effects:
                             raise ValueError(
-                                f"Duplicate side-effecting tool call blocked during recovery: {step.call.tool}"
+                                f"Repeated side-effecting tool attempt blocked within this run: {step.call.tool}"
                             )
                         calls += 1
                         if calls > self.limits.max_tool_calls:
                             raise ValueError("Agent tool-call limit exceeded")
+                        # Reserve before execution: a tool may perform its side effect and then
+                        # fail while returning/recording the result. Retrying would be unsafe.
+                        if is_side_effecting:
+                            attempted_effects.add(effect_key)
                         result = await self.gateway.execute(step.call.tool, step.call.input, context)
                         observation = {
                             "step_id": step.id, "tool": step.call.tool, "ok": result.ok,
@@ -162,8 +166,6 @@ class SofiaBrain:
                             failure = observation
                             break
                         known.add(step.id)
-                        if is_side_effecting:
-                            completed_effects.add(effect_key)
                     if failure is None:
                         if self.verifier is None:
                             break
