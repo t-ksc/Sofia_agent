@@ -3,7 +3,7 @@ import { chmod, link, mkdir, open, readFile, readdir, rename, rm } from "node:fs
 import path from "node:path";
 import type { ArmyDefinition, ArmyId, ArmyRepository } from "./types.js";
 
-const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;
+function validId(value: unknown): value is string {\n  return typeof value === "string" && value.length > 0 && value.length <= 128 && value.trim() === value;\n}
 const MAX_RECORD_BYTES = 2_000_000;
 
 function digest(value: string): string {
@@ -13,20 +13,20 @@ function digest(value: string): string {
 function validDefinition(value: unknown, expectedId?: string): value is ArmyDefinition {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const army = value as Partial<ArmyDefinition>;
-  if (typeof army.id !== "string" || !SAFE_ID.test(army.id) || (expectedId && army.id !== expectedId)) return false;
+  if (!validId(army.id) || (expectedId && army.id !== expectedId)) return false;
   if (typeof army.name !== "string" || typeof army.description !== "string") return false;
   if (typeof army.commanderAgentId !== "string" || !Array.isArray(army.agents) || !Array.isArray(army.childArmyIds)) return false;
   if (army.schemaVersion !== 1 || !Number.isSafeInteger(army.version) || (army.version ?? 0) < 1) return false;
   if (typeof army.createdAt !== "string" || !Number.isFinite(Date.parse(army.createdAt))) return false;
-  if (typeof army.updatedAt !== "string" || !Number.isFinite(Date.parse(army.updatedAt))) return false;
+  if (typeof army.updatedAt !== "string" || !Number.isFinite(Date.parse(army.updatedAt))) return false;\n  if (army.archivedAt !== undefined && (typeof army.archivedAt !== "string" || !Number.isFinite(Date.parse(army.archivedAt)))) return false;
   if (army.agents.length > 100 || army.childArmyIds.length > 25) return false;
   return army.agents.every((agent) => !!agent && typeof agent === "object" &&
-    typeof agent.id === "string" && SAFE_ID.test(agent.id) &&
+    validId(agent.id) &&
     typeof agent.name === "string" && typeof agent.role === "string" &&
     typeof agent.objective === "string" && Array.isArray(agent.capabilityLabels) &&
     agent.capabilityLabels.every((label) => typeof label === "string") &&
     (agent.modelRouteId === undefined || typeof agent.modelRouteId === "string")) &&
-    army.childArmyIds.every((id) => typeof id === "string" && SAFE_ID.test(id));
+    army.childArmyIds.every((id) => validId(id));
 }
 
 /**
@@ -50,7 +50,7 @@ export class FileArmyRepository implements ArmyRepository {
   }
 
   private file(ownerId: string, armyId: ArmyId): string {
-    if (!SAFE_ID.test(armyId)) throw new Error("Unsafe army ID.");
+    if (!validId(armyId)) throw new Error("Unsafe army ID.");
     return path.join(this.ownerDirectory(ownerId), digest(armyId) + ".json");
   }
 
@@ -109,7 +109,7 @@ export class FileArmyRepository implements ArmyRepository {
   }
 
   async get(ownerId: string, armyId: ArmyId): Promise<ArmyDefinition | undefined> {
-    return this.readFile(ownerId, armyId);
+    const army = await this.readFile(ownerId, armyId);\n    return army?.archivedAt ? undefined : army;
   }
 
   async list(ownerId: string): Promise<ArmyDefinition[]> {
@@ -127,7 +127,7 @@ export class FileArmyRepository implements ArmyRepository {
       if (Buffer.byteLength(raw, "utf8") > MAX_RECORD_BYTES) continue;
       let parsed: unknown;
       try { parsed = JSON.parse(raw); } catch { continue; }
-      if (validDefinition(parsed) && digest(parsed.id) + ".json" === name) armies.push(parsed);
+      if (validDefinition(parsed) && !parsed.archivedAt && digest(parsed.id) + ".json" === name) armies.push(parsed);
     }
     return armies.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   }
@@ -154,8 +154,23 @@ export class FileArmyRepository implements ArmyRepository {
   async archive(ownerId: string, armyId: ArmyId, expectedVersion: number): Promise<boolean> {
     return this.serialize(async () => {
       const current = await this.readFile(ownerId, armyId);
-      if (!current || current.version !== expectedVersion) return false;
-      await rm(this.file(ownerId, armyId));
+      if (!current || current.archivedAt || current.version !== expectedVersion) return false;
+      const archived: ArmyDefinition = {
+        ...current,
+        version: current.version + 1,
+        updatedAt: new Date().toISOString(),
+        archivedAt: new Date().toISOString(),
+      };
+      const target = this.file(ownerId, armyId);
+      const temporary = target + "." + randomUUID() + ".tmp";
+      try {
+        const handle = await open(temporary, "wx", 0o600);
+        try { await handle.writeFile(JSON.stringify(archived), "utf8"); await handle.sync(); }
+        finally { await handle.close(); }
+        await rename(temporary, target);
+      } finally {
+        await rm(temporary, { force: true });
+      }
       return true;
     });
   }
