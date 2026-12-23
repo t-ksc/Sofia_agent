@@ -11,6 +11,8 @@ Python is the primary application/runtime target. Rust is a separate native core
 - Bounded Brain execution with dependency-ordered plans, cancellation, timeouts, state events, and execution limits.
 - Rust core crate with mirrored effect classification, SHA-256 helper, and unit tests; Python fallback remains available.
 - FastAPI health endpoint.
+- Opt-in desktop host tools for screen capture, allowlisted app launch, and approved input control; authority is bound to a local host principal.
+- Versioned skill package registry and verified-only skill dispatcher with trusted approval checks, bounded execution, cancellation, and trace events.
 - Browser tool adapter with URL policy, bounded page operations, session cleanup, and a Playwright runtime that only launches through an explicitly verified SSRF-resistant egress proxy.
 
 ## Still to port
