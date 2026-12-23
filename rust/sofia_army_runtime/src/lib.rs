@@ -117,8 +117,13 @@ pub fn validate_army_agents(
     agents: &[AgentSpec],
 ) -> Result<(), ValidationError> {
     validate_army(army)?;
-    let by_id: HashMap<&str, &AgentSpec> =
-        agents.iter().map(|agent| (agent.id.as_str(), agent)).collect();
+    let mut by_id: HashMap<&str, &AgentSpec> = HashMap::new();
+    for agent in agents {
+        validate_agent(agent)?;
+        if by_id.insert(agent.id.as_str(), agent).is_some() {
+            return Err(ValidationError::DuplicateAgentId(agent.id.clone()));
+        }
+    }
 
     for id in &army.agent_ids {
         let agent = by_id.get(id.as_str()).ok_or_else(|| {
@@ -168,30 +173,36 @@ pub fn validate_hierarchy(armies: &[ArmySpec]) -> Result<(), ValidationError> {
         }
     }
 
-    // 0 = unseen, 1 = visiting, 2 = complete.
-    fn visit<'a>(
-        id: &'a str,
-        by_id: &HashMap<&'a str, &'a ArmySpec>,
-        marks: &mut HashMap<&'a str, u8>,
-    ) -> Result<(), ValidationError> {
-        match marks.get(id).copied().unwrap_or(0) {
-            1 => return Err(ValidationError::HierarchyCycle(id.to_owned())),
-            2 => return Ok(()),
-            _ => {}
+    // Iterative three-colour DFS avoids call-stack exhaustion on deeply nested
+    // user-created hierarchies. 0 = unseen, 1 = visiting, 2 = complete.
+    let mut marks: HashMap<&str, u8> = HashMap::new();
+    for army in armies {
+        if marks.get(army.id.as_str()).copied().unwrap_or(0) == 2 {
+            continue;
         }
-        marks.insert(id, 1);
-        if let Some(army) = by_id.get(id) {
-            for child_id in &army.child_army_ids {
-                visit(child_id.as_str(), by_id, marks)?;
+        let mut stack: Vec<(&str, bool)> = vec![(army.id.as_str(), false)];
+        while let Some((id, exiting)) = stack.pop() {
+            if exiting {
+                marks.insert(id, 2);
+                continue;
+            }
+            match marks.get(id).copied().unwrap_or(0) {
+                1 => return Err(ValidationError::HierarchyCycle(id.to_owned())),
+                2 => continue,
+                _ => {}
+            }
+            marks.insert(id, 1);
+            stack.push((id, true));
+            if let Some(current) = by_id.get(id) {
+                for child_id in current.child_army_ids.iter().rev() {
+                    match marks.get(child_id.as_str()).copied().unwrap_or(0) {
+                        1 => return Err(ValidationError::HierarchyCycle(child_id.clone())),
+                        2 => {}
+                        _ => stack.push((child_id.as_str(), false)),
+                    }
+                }
             }
         }
-        marks.insert(id, 2);
-        Ok(())
-    }
-
-    let mut marks = HashMap::new();
-    for army in armies {
-        visit(army.id.as_str(), &by_id, &mut marks)?;
     }
     Ok(())
 }
@@ -249,6 +260,16 @@ mod tests {
         assert!(matches!(
             validate_army_agents(&army("army-a", vec![]), &[value]),
             Err(ValidationError::AgentTenantMismatch { .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_duplicate_agent_definitions() {
+        let value = army("army-a", vec![]);
+        let duplicate = agent("army-a");
+        assert!(matches!(
+            validate_army_agents(&value, &[duplicate.clone(), duplicate]),
+            Err(ValidationError::DuplicateAgentId(_))
         ));
     }
 
