@@ -9,7 +9,7 @@ on:
       - "pyproject.toml"
       - ".github/workflows/python-rust.yml"
   push:
-    branches: [migration/python-rust-platform]
+    branches: [main, migration/python-rust-platform]
 
 permissions:
   contents: read
