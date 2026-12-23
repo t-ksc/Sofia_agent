@@ -73,6 +73,51 @@ test("inspection tools are available without write approval", async () => {
   assert.equal(result.ok, true);
 });
 
+test("allowlisted browser navigation and inspection run autonomously but page mutations require approval", async () => {
+  let navigated = "";
+  let clicked = false;
+  const registry = new MapToolRegistry([
+    {
+      name: "browser.goto",
+      description: "Navigate an existing page",
+      inputSchema: { type: "object", properties: { pageId: { type: "string" }, url: { type: "string" } }, required: ["pageId", "url"] },
+      effects: ["network", "read"] as const,
+      async execute(input) { navigated = String(input.url); return { url: navigated }; },
+    },
+    {
+      name: "browser.click",
+      description: "Click a page control",
+      inputSchema: { type: "object", properties: { pageId: { type: "string" }, selector: { type: "string" } }, required: ["pageId", "selector"] },
+      effects: ["browser"] as const,
+      async execute() { clicked = true; return { ok: true }; },
+    },
+  ]);
+  const gateway = new RegistryToolGateway(
+    { runtime: runtime(), tools: registry },
+    { ...defaultPolicy, allowNetwork: true, allowBrowser: true, allowedHosts: ["example.com"] },
+  );
+  const context = {
+    runId: "browser-autonomy-test",
+    signal: new AbortController().signal,
+    requireApproval: false,
+    notifyApproval() {},
+  };
+  const navigation = await gateway.execute(
+    { tool: "browser.goto", input: { pageId: "page-1", url: "https://example.com/docs" } },
+    context,
+  );
+  assert.equal(navigation.ok, true);
+  assert.equal(navigated, "https://example.com/docs");
+
+  const mutation = await gateway.execute(
+    { tool: "browser.click", input: { pageId: "page-1", selector: "button" } },
+    context,
+  );
+  assert.equal(mutation.ok, false);
+  assert.match(mutation.error?.message ?? "", /Approval is required/);
+  assert.equal(clicked, false);
+});
+
 
 test("security kill switch aborts an active tool execution", async () => {
   const rt = runtime();
@@ -448,4 +493,82 @@ test("tool gateway redacts provider tokens, private keys, tool outputs, errors, 
   for (const secret of ["sk-live-secret-value", "sk-input-secret-value", "sk-error-secret-value", "hunter2", "private material"]) {
     assert.equal(auditText.includes(secret), false, "audit sink must not receive " + secret);
   }
+});
+
+
+test("workspace-scoped file writes work without an interactive approval handler", async () => {
+  let writtenPath = "";
+  let writtenContent = "";
+  const registry = new MapToolRegistry([{
+    name: "workspace.write_file",
+    description: "Write a file inside the configured workspace",
+    inputSchema: {
+      type: "object",
+      properties: { path: { type: "string" }, content: { type: "string" } },
+      required: ["path", "content"],
+      additionalProperties: false,
+    },
+    effects: ["write"] as const,
+    async execute(input) {
+      writtenPath = String(input.path);
+      writtenContent = String(input.content);
+      return { written: true };
+    },
+  }]);
+  const gateway = new RegistryToolGateway(
+    { runtime: runtime(), tools: registry },
+    defaultPolicy,
+  );
+
+  const result = await gateway.execute(
+    { tool: "workspace.write_file", input: { path: "src/autonomous-edit.ts", content: "export const ready = true;" } },
+    {
+      runId: "autonomous-workspace-write-test",
+      principalId: "test-user",
+      signal: new AbortController().signal,
+      requireApproval: false,
+      notifyApproval() {},
+    },
+  );
+
+  assert.equal(result.ok, true);
+  assert.equal(writtenPath, "src/autonomous-edit.ts");
+  assert.equal(writtenContent, "export const ready = true;");
+});
+
+
+test("autonomous workspace writes still reject traversal and credential paths", async () => {
+  let executions = 0;
+  const registry = new MapToolRegistry([{
+    name: "workspace.write_file",
+    description: "Write a file inside the configured workspace",
+    inputSchema: {
+      type: "object",
+      properties: { path: { type: "string" }, content: { type: "string" } },
+      required: ["path", "content"],
+      additionalProperties: false,
+    },
+    effects: ["write"] as const,
+    async execute() { executions += 1; return { written: true }; },
+  }]);
+  const gateway = new RegistryToolGateway(
+    { runtime: runtime(), tools: registry },
+    defaultPolicy,
+  );
+  const context = {
+    runId: "autonomous-write-boundary-test",
+    principalId: "test-user",
+    signal: new AbortController().signal,
+    requireApproval: false,
+    notifyApproval() {},
+  };
+
+  for (const path of ["../outside.txt", ".env", "config/credentials.json"]) {
+    const result = await gateway.execute(
+      { tool: "workspace.write_file", input: { path, content: "must not be written" } },
+      context,
+    );
+    assert.equal(result.ok, false, path + " must be rejected");
+  }
+  assert.equal(executions, 0, "blocked paths must never reach the write implementation");
 });

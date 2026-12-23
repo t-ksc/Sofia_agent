@@ -65,7 +65,23 @@ export class RegistryToolGateway implements ToolGateway {
       await this.audit?.record({id:randomUUID(),at:new Date().toISOString(),runId:context.runId,principalId:context.principalId,toolName:call.tool,actionHash:assessment.actionHash,risk:assessment.risk,decision:"deny",reason:"Risk exceeds policy maximum.",input:redactSecrets(input)});
       return{ok:false,data:null,evidenceId,error:{category:"permission_error",message:"Action risk exceeds Sofia security policy."}};
     }
-    const requiresApproval=permission.requireApproval===true||assessment.requireApproval||descriptor.effects.some(x=>x==="write"||x==="shell"||x==="destructive"||x==="browser");
+    // Safe, workspace-scoped file edits are already constrained by assertSafePath,
+    // secret-path blocking, immutable input snapshots, and the configured workspace root.
+    // Do not deadlock autonomous coding when no interactive approval UI is configured.
+    // Shell, network, browser interaction, destructive actions, and critical writes
+    // continue to require explicit approval.
+    const scopedWorkspaceWrite = ["workspace.write_file", "workspace.apply_patch", "desktop.workspace.write_file"].includes(call.tool)
+      && descriptor.effects.includes("write")
+      && !descriptor.effects.some((effect) => effect === "shell" || effect === "network" || effect === "browser" || effect === "destructive");
+    // Allow autonomous, read-only browser setup/navigation/inspection after the
+    // network URL allowlist and public-address checks pass. Page mutations remain
+    // approval-gated because clicks and form input can submit or alter remote data.
+    const scopedBrowserRead = ["browser.open", "browser.goto", "browser.observe", "browser.screenshot", "browser.close"].includes(call.tool)
+      && (call.tool !== "browser.goto" || descriptor.effects.includes("network"))
+      && !descriptor.effects.some((effect) => effect === "shell" || effect === "destructive");
+    const requiresApproval = permission.requireApproval === true
+      || (assessment.requireApproval && !(scopedWorkspaceWrite && assessment.risk === "medium") && !scopedBrowserRead)
+      || descriptor.effects.some((effect) => effect === "shell" || effect === "destructive" || (effect === "browser" && !scopedBrowserRead));
     const capabilitySecret=this.policy.capabilitySecret;
     const capability=capabilitySecret?issueCapability({principalId:context.principalId??"anonymous",runId:context.runId,tool:call.tool,effects:descriptor.effects,risk:assessment.risk},capabilitySecret):undefined;
     if(capabilitySecret && capability && !verifyCapability(capability,{principalId:context.principalId??"anonymous",runId:context.runId,tool:call.tool,effects:descriptor.effects,risk:assessment.risk},capabilitySecret)) return{ok:false,data:null,evidenceId,error:{category:"permission_error",message:"Capability verification failed."}};

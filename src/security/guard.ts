@@ -123,7 +123,7 @@ function isGitNetworkCommand(input: Record<string, unknown>): boolean {
 export function assessAction(action: Omit<SecurityAction, "actionHash" | "risk">, blockedPaths: readonly string[] = [], allowedHosts: readonly string[] = []): SecurityDecision {
   const hash = actionHash(action.runId, action.toolName, action.input, action.principalId);
   const pathValue = typeof action.input.path === "string" ? action.input.path : undefined;
-  if (action.effects.includes("network") || action.effects.includes("browser")) {
+  if (action.effects.includes("network")) {
     const explicitUrl = typeof action.input.url === "string" ? action.input.url : undefined;
     const discoveredUrls = collectHttpUrls(action.input).filter((url) => url !== explicitUrl);
     const urls = [...(explicitUrl ? [explicitUrl] : []), ...discoveredUrls];
