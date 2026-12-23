@@ -3,7 +3,9 @@ import { chmod, link, mkdir, open, readFile, readdir, rename, rm } from "node:fs
 import path from "node:path";
 import type { ArmyDefinition, ArmyId, ArmyRepository } from "./types.js";
 
-function validId(value: unknown): value is string {\n  return typeof value === "string" && value.length > 0 && value.length <= 128 && value.trim() === value;\n}
+function validId(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= 128 && value.trim() === value;
+}
 const MAX_RECORD_BYTES = 2_000_000;
 
 function digest(value: string): string {
@@ -18,7 +20,8 @@ function validDefinition(value: unknown, expectedId?: string): value is ArmyDefi
   if (typeof army.commanderAgentId !== "string" || !Array.isArray(army.agents) || !Array.isArray(army.childArmyIds)) return false;
   if (army.schemaVersion !== 1 || !Number.isSafeInteger(army.version) || (army.version ?? 0) < 1) return false;
   if (typeof army.createdAt !== "string" || !Number.isFinite(Date.parse(army.createdAt))) return false;
-  if (typeof army.updatedAt !== "string" || !Number.isFinite(Date.parse(army.updatedAt))) return false;\n  if (army.archivedAt !== undefined && (typeof army.archivedAt !== "string" || !Number.isFinite(Date.parse(army.archivedAt)))) return false;
+  if (typeof army.updatedAt !== "string" || !Number.isFinite(Date.parse(army.updatedAt))) return false;
+  if (army.archivedAt !== undefined && (typeof army.archivedAt !== "string" || !Number.isFinite(Date.parse(army.archivedAt)))) return false;
   if (army.agents.length > 100 || army.childArmyIds.length > 25) return false;
   return army.agents.every((agent) => !!agent && typeof agent === "object" &&
     validId(agent.id) &&
@@ -109,7 +112,8 @@ export class FileArmyRepository implements ArmyRepository {
   }
 
   async get(ownerId: string, armyId: ArmyId): Promise<ArmyDefinition | undefined> {
-    const army = await this.readFile(ownerId, armyId);\n    return army?.archivedAt ? undefined : army;
+    const army = await this.readFile(ownerId, armyId);
+    return army?.archivedAt ? undefined : army;
   }
 
   async list(ownerId: string): Promise<ArmyDefinition[]> {
