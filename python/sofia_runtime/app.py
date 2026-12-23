@@ -8,6 +8,7 @@ from typing import Any
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+from .brain import PlanVerifier
 from .config import Settings
 from .model import create_brain
 from .tools import RegistryToolGateway
@@ -23,12 +24,13 @@ def create_app(
     *,
     gateway: RegistryToolGateway | None = None,
     brain: Any | None = None,
+    verifier: PlanVerifier | None = None,
 ) -> FastAPI:
     """Build an API; execution is unavailable until an explicit gateway and auth secret exist."""
     runtime_settings = settings or Settings()
     composed_brain = brain
     if composed_brain is None and gateway is not None and runtime_settings.model_is_configured:
-        composed_brain = create_brain(runtime_settings, gateway)
+        composed_brain = create_brain(runtime_settings, gateway, verifier=verifier)
 
     application = FastAPI(title="Sofia Agent", version="0.3.0")
     application.state.settings = runtime_settings
