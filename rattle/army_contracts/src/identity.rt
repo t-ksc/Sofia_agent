@@ -1,0 +1,18 @@
+//! Initial Rattle source for the Universal Agent Army proof workstream.
+//! No functional proof is claimed by this file; contracts are added only after
+//! the pinned AnTT specification environment is reproducible.
+
+pub struct TenantIdentity {
+    pub value: u64,
+}
+
+pub struct ArmyIdentity {
+    pub value: u64,
+    pub tenant: TenantIdentity,
+}
+
+pub struct AgentIdentity {
+    pub value: u64,
+    pub tenant: TenantIdentity,
+    pub army: ArmyIdentity,
+}
