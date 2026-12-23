@@ -1,0 +1,12 @@
+[package]
+name = "sofia-army-runtime"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Deterministic domain validation primitives for Sofia Universal Agent Army"
+
+[lib]
+name = "sofia_army_runtime"
+path = "src/lib.rs"
+
+[dependencies]
