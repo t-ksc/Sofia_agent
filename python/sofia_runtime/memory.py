@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import math
 import os
 import re
 import tempfile
@@ -116,7 +117,9 @@ class FileUserMemoryStore:
 
     async def save(self, user_id: str, entry: UserMemoryEntry) -> None:
         _user_key(user_id)
-        if entry.kind not in _ALLOWED_KINDS or entry.source != "explicit-user-request" or not entry.id:
+        if (entry.kind not in _ALLOWED_KINDS or entry.source != "explicit-user-request"
+                or not entry.id or not entry.content or not math.isfinite(float(entry.confidence))
+                or not isinstance(entry.uses, int) or entry.uses < 0):
             raise ValueError("Invalid user memory entry.")
         if _contains_injection(entry.content):
             raise ValueError("Memory entry rejected by prompt-injection guard.")
