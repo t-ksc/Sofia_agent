@@ -8,6 +8,7 @@ class Settings(BaseSettings):
 
     environment: str = "development"
     state_dir: str = "/var/lib/sofia"
+    tool_root: str = ""
     api_host: str = "0.0.0.0"
     api_port: int = 8000
     log_level: str = "INFO"
