@@ -782,3 +782,87 @@ def test_army_checkpoint_supports_more_completed_agents_than_report_window(tmp_p
         assert brain.calls[0] == f"{job['id']}:army:supervision"
 
     asyncio.run(scenario())
+
+
+
+def test_expired_army_job_resumes_checkpoint_only_after_owner_reconciliation(tmp_path):
+    import hashlib
+    import json
+
+    from sofia_runtime.army import ArmyAgent, ArmyDefinition, SQLiteArmyStore
+    from sofia_runtime.worker import DurableWorker
+
+    class Brain:
+        def __init__(self):
+            self.calls = []
+
+        async def run(self, task, *, principal_id=None, run_id=None, cancelled=None):
+            self.calls.append(run_id)
+            if run_id.endswith(":supervision"):
+                return {"completed": True, "summary": '{"status":"complete","rework_targets":[]}'}
+            return {"completed": True, "summary": f"completed {run_id}"}
+
+    async def scenario():
+        jobs = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        armies = SQLiteArmyStore(str(tmp_path / "armies.sqlite3"))
+        definition = ArmyDefinition(
+            id="root", name="Root", commander_agent_id="lead",
+            agents=[
+                ArmyAgent(id="lead", name="Lead", role="commander", objective="Coordinate"),
+                ArmyAgent(id="analyst", name="Analyst", role="analyst", objective="Analyze"),
+            ],
+        )
+        await armies.create("owner", definition)
+        job = await jobs.submit(
+            "resume after review", principal_id="owner",
+            payload={"kind": "army_execution", "army_id": "root"},
+        )
+        assert await jobs.claim(job["id"], worker_id="worker-a", lease_seconds=0.02)
+        identity = [
+            {
+                "army_id": "root", "agent_id": agent.id, "name": agent.name,
+                "role": agent.role, "objective": agent.objective,
+                "depends_on_agent_ids": [], "capability_labels": [],
+                "model_profile": "default",
+            }
+            for agent in definition.agents
+        ]
+        checkpoint = {
+            "version": 2,
+            "task_fingerprint": hashlib.sha256(
+                "resume after review".encode("utf-8")
+            ).hexdigest(),
+            "plan_fingerprint": hashlib.sha256(json.dumps(
+                identity, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+            ).encode("utf-8")).hexdigest(),
+            "completed_agents": [{"army_id": "root", "agent_id": "lead"}],
+            "reports": [{"army_id": "root", "agent_id": "lead", "summary": "lead finished"}],
+        }
+        assert await jobs.save_checkpoint(job["id"], worker_id="worker-a", checkpoint=checkpoint)
+        await asyncio.sleep(0.04)
+        assert await jobs.claim_next(worker_id="worker-b", lease_seconds=60) is None
+        expired = await jobs.get(job["id"])
+        assert expired["status"] == "failed"
+        assert "outcome is uncertain" in expired["error"]
+        assert not await jobs.requeue_after_reconciliation(
+            job["id"], principal_id="owner", confirmed_no_side_effect=False,
+            reconciliation_note="No side effects confirmed",
+        )
+        assert await jobs.requeue_after_reconciliation(
+            job["id"], principal_id="owner", confirmed_no_side_effect=True,
+            reconciliation_note="Reviewed external systems; no side effects occurred",
+        )
+        brain = Brain()
+        worker = DurableWorker(
+            jobs, brain, worker_id="worker-b", army_store=armies, lease_seconds=60,
+        )
+        result = await worker.run_once()
+        assert result and result["state"] == "finished"
+        assert brain.calls == [
+            f"{job['id']}:army:1",
+            f"{job['id']}:army:supervision",
+        ]
+        completed = await jobs.get(job["id"])
+        assert completed["status"] == "completed"
+
+    asyncio.run(scenario())
