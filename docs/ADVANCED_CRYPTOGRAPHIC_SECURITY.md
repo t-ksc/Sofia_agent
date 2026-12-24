@@ -61,11 +61,12 @@ Every encrypted record stores `version`, `algorithm`, `key_id`, `nonce`, and `ci
 - Tests: tampering, wrong key/context, rotation compatibility, and native primitive round trips.
 - Encrypted blob storage: owner- and namespace-bound records, hashed filesystem identifiers, atomic private-file writes, authenticated reads, and key-ring rotation support.
 - Encrypted user-memory adapter: drop-in implementation of the existing memory-store interface; legacy plaintext files trigger an explicit migration error rather than being silently hidden or overwritten.
+- Brain durable checkpoints: opt-in AES-256-GCM file encryption with checkpoint/namespace/key-ID AAD binding, private file permissions, key-ring decrypt-old/write-new rotation, strict UUID record IDs, and explicit rejection of legacy plaintext checkpoints when encryption is enabled.
 - Tests: storage plaintext absence, owner/namespace isolation, tampering, rotation, and legacy-memory migration guard.
 
 ## Remaining phases
 
-- Phase 2 (in progress): encrypted blob storage and an opt-in encrypted user-memory adapter are implemented. Remaining integrations: Brain checkpoints/events, audit persistence, Browser profiles, Desktop pairing/device vault, job snapshots, and production key-provider interfaces.
+- Phase 2 (in progress): encrypted blob storage, opt-in encrypted user memory, and opt-in encrypted Brain checkpoints are implemented. Remaining integrations: Brain events, audit persistence, Browser profiles, Desktop pairing/device vault, job snapshots, and production key-provider interfaces.
 - Phase 3: integrate TypeScript API and Agent Army message signing with interoperable envelope contracts, identity binding, and distributed replay protection.
 - Phase 4: production KMS/secret-manager adapter, key rotation jobs, encrypted backups, incident response and restore drills.
 - Phase 5: evaluate and adopt FIPS 203 ML-KEM / FIPS 204 ML-DSA implementations; interoperability, downgrade prevention, hybrid key establishment, and crypto agility testing.
@@ -82,3 +83,16 @@ npm run build
 ```
 
 This phase adds primitives and a facade. It does not claim that every existing store or transport is encrypted until the relevant adapters in Phases 2–4 are implemented and verified.
+
+
+## TypeScript Brain checkpoint encryption
+
+Set `SOFIA_CHECKPOINT_KEYRING` to a JSON object mapping key IDs to canonical base64-encoded 32-byte keys, and `SOFIA_CHECKPOINT_ACTIVE_KEY_ID` to the key ID used for new checkpoints. Keep this JSON in Railway secret variables or an external secret manager; never commit it.
+
+Example shape (placeholder only; do not use this value as a real key):
+
+```json
+{"checkpoint-2026-01":"<base64-encoded-32-byte-secret>","checkpoint-2026-02":"<base64-encoded-32-byte-secret>"}
+```
+
+During rotation, retain old key IDs in the keyring and switch the active ID to the new key. Reads select the key ID stored in each envelope. When encryption is enabled, legacy plaintext checkpoint files are rejected explicitly; perform a reviewed migration or clear disposable checkpoint state before enabling it. When the keyring is not configured, the existing legacy storage mode remains active for backward compatibility.
