@@ -99,3 +99,17 @@ can prioritize work using actual repository shape.
 
 All proposals remain in `proposed` until the authenticated owner approves them. Analysis
 does not start execution or modify repository files.
+
+
+## Repository planning layer
+
+Repository inventory and task planning are separate components:
+
+- `RepositoryScanner` performs bounded, read-only inventory and marker detection.
+- `RepositoryDevelopmentPlanner` converts inventory signals into deterministic, bounded
+  work proposals with stable idempotency keys and risk labels.
+- The API persists those proposals in the owner-scoped development ledger, with approval
+  required. The planner does not call a model, execute code, or modify repository files.
+
+This separation allows a future reasoning model to enrich candidate plans without gaining
+execution authority or bypassing owner approval.
