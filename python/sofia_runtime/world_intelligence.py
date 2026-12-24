@@ -204,7 +204,7 @@ class WorldIntelligenceStore:
     def search(self, query: str, limit: int = 20) -> list[IntelligenceItem]:
         """Search a bounded recent evidence window; every result retains provenance."""
         normalized = query.casefold().strip()
-        terms = tuple(dict.fromkeys(re.findall(r"[\\w-]{2,}", normalized)))
+        terms = tuple(dict.fromkeys(re.findall(r"[\w-]{2,}", normalized)))
         if not terms:
             raise ValueError("query must contain at least one term of two or more characters")
         if len(normalized) > 200:
