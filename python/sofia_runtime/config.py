@@ -23,6 +23,8 @@ class Settings(BaseSettings):
 
     api_bearer_token: SecretStr = SecretStr("")
     audit_secret: SecretStr = SecretStr("")
+    # Optional per-agent HMAC keyring, provisioned as a deployment secret.
+    agent_message_keyring_json: SecretStr = SecretStr("")
     api_principal_id: str = "api-client"
 
     model_provider: str = "openai-compatible"
