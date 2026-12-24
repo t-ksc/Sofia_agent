@@ -1,34 +1,60 @@
 # Agent Army message identity and replay protection
 
-Status: additive security primitive; not yet wired into the production Army worker path.
+Status: implemented as an opt-in single-host transport; not production-ready for multi-host Railway.
 
-## What this module provides
+## What is implemented
 
 - Per-agent HMAC-SHA256 signing keys with key IDs and an overlap window for rotation.
-- Signatures bind tenant, army, run, sender, recipient, message ID, validity interval, and payload.
-- Verification rejects altered payloads, wrong tenant/army/run/audience, unknown key IDs, expired messages, and malformed envelopes.
-- `SQLiteReplayGuard` records accepted message IDs in a transaction with a unique key, so separate local worker processes sharing the same database cannot accept the same message twice.
-- Replay records are retained until their signed expiry; expired records are pruned during the next consume operation.
+- Signatures bind tenant, root army, run, sender, recipient, message ID, validity interval, and payload.
+- SQLiteAgentMessageBus persists signed messages in an outbox/inbox table and delivers them to the intended recipient.
+- A deterministic idempotency key prevents duplicate outbox rows when a worker retries the same handoff.
+- SQLiteReplayGuard atomically consumes message IDs across local worker processes sharing the same SQLite database.
+- DurableWorker._run_army sends each agent's bounded summary to the next agent and verifies the received envelope before adding it to that agent's task context.
+- Worker messaging is opt-in. When no keyring secret is configured, the existing bounded untrusted-summary handoff remains in place.
+- Agent IDs must be globally unique within an expanded army plan when authenticated messaging is enabled.
 
-## Integration boundary
+## Deployment configuration
 
-This is message authentication, not authorization. A valid signature does not grant tools, model access, or execution rights. The receiving agent must still execute through Sofia Brain and the existing Tool Gateway, which re-authorizes every tool call.
+Provision SOFIA_AGENT_MESSAGE_KEYRING_JSON as a deployment secret. Never commit this value to GitHub, log it, or expose it to agent prompts.
 
-The first replay adapter is single-host SQLite. All local workers must share the same database file. Multi-host Railway deployments require a shared transactional database adapter with the same atomic `consume_once` semantics; a process-local set is not sufficient.
+The JSON value has this structure; every value shown below is illustrative and the base64 value must decode to a unique random secret of at least 32 bytes:
 
-The module is intentionally not enabled by default. Before wiring it into `DurableWorker._run_army`, add deployment-managed per-agent secrets, a key provisioning/rotation path, durable shared replay storage, and explicit migration/rollout tests. Never commit HMAC keys to the repository or expose them to user-defined agent prompts.
+~~~json
+{
+  "agents": {
+    "researcher-01": {
+      "active_key_id": "v1",
+      "keys": {
+        "v1": "BASE64_ENCODED_RANDOM_SECRET"
+      }
+    },
+    "builder-01": {
+      "active_key_id": "v1",
+      "keys": {
+        "v1": "ANOTHER_BASE64_ENCODED_RANDOM_SECRET"
+      }
+    }
+  }
+}
+~~~
 
-## Key rotation
+The keyring must include every agent ID that can send or receive an authenticated handoff in the expanded plan. Keep agent IDs unique across nested armies. During rotation, retain old key IDs for verification and switch only the active signing key.
 
-For each agent, retain old verification keys while setting the new key ID as active for signing. Remove an old key only after every message signed with it has expired and all relevant workers have loaded the new keyring.
+## Security and deployment boundary
+
+A valid signature authenticates the sender and message scope; it does not grant tools, model access, or execution rights. Every tool call still passes through Sofia Brain and the existing Tool Gateway, including owner authorization, policy, approval, and audit controls.
+
+The current bus and replay guard use a shared local SQLite file. They support multiple worker processes on one host, not multiple Railway hosts with independent disks. Do not enable multi-replica execution with this adapter. Before scaling horizontally, replace it with a shared transactional database implementation that atomically persists the inbox/outbox state and replay consumption.
+
+Delivery is fail-closed: corrupt, expired, mismatched, unknown-key, tampered, or replayed envelopes are rejected. A process crash between replay consumption and marking the inbox row delivered can leave a message undelivered; this is intentionally not silently retried as a fresh message. A future shared-store adapter should make verification, replay consumption, and inbox acknowledgement one transaction.
 
 ## Validation
 
-Tests cover valid delivery, replay rejection across separate guard instances, signature tampering, tenant/army/run/recipient binding, expiry, unknown senders, and verification during key rotation. Run:
+Run from the python/ directory:
 
-```bash
-python -m pytest python/tests/test_agent_identity.py
-ruff check python/sofia_runtime/agent_identity.py python/tests/test_agent_identity.py
-```
+~~~bash
+python -m pytest tests/test_agent_identity.py tests/test_agent_message_bus.py
+ruff check sofia_runtime/agent_identity.py sofia_runtime/agent_message_bus.py tests/test_agent_identity.py tests/test_agent_message_bus.py
+~~~
 
-Do not mark this subsystem production-ready until those tests pass and the worker integration and multi-host replay adapter are implemented.
+Do not mark this subsystem production-ready until tests pass, Railway secrets are provisioned, the single-host versus multi-host deployment topology is confirmed, and restart/concurrency recovery tests are complete.
