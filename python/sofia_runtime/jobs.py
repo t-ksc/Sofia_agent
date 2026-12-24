@@ -128,6 +128,7 @@ class SQLiteJobStore:
             raise KeyError(job_id)
         value = dict(row)
         value["payload"] = json.loads(value.pop("payload_json"))
+        value["checkpoint"] = json.loads(value.pop("checkpoint_json") or "{}")
         value["result"] = json.loads(value.pop("result_json")) if value["result_json"] else None
         value.pop("result_json")
         return value
