@@ -88,7 +88,7 @@ def test_rejects_non_text_content_and_unknown_operations():
     validator = PatchProposalValidator()
     with pytest.raises(PatchProposalError, match="NUL"):
         validator.validate({"edits": [
-            {"operation": "create", "path": "a.py", "content": "x\\x00y"},
+            {"operation": "create", "path": "a.py", "content": chr(0)},
         ]})
     with pytest.raises(PatchProposalError, match="Unsupported"):
         validator.validate({"edits": [
