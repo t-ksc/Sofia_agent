@@ -13,12 +13,14 @@ function setup() {
   let sessionCloseCount = 0;
   let pageCloseCount = 0;
   let pageCounter = 0;
-  const makePage = (id: string) => ({
+  const makePage = (id: string) => {
+    let currentUrl = "about:blank";
+    return {
     id,
-    url: async () => "about:blank",
+    url: async () => currentUrl,
     title: async () => "",
     content: async () => "",
-    goto: async () => {},
+    goto: async (url: string) => { currentUrl = url; },
     click: async () => {},
     type: async () => {},
     select: async () => {},
@@ -30,7 +32,8 @@ function setup() {
     reload: async () => {},
     screenshot: async () => "",
     close: async () => { pageCloseCount++; },
-  } satisfies BrowserPage);
+  } satisfies BrowserPage;
+  };
   const runtime = {
     launch: async () => {
       launchCount++;
@@ -52,6 +55,15 @@ function setup() {
     counts: () => ({ launchCount, sessionCloseCount, pageCloseCount }),
   };
 }
+
+test("browser.goto and browser.navigate accept snake-case page_id", async () => {
+  for (const name of ["browser.goto", "browser.navigate"]) {
+    const harness = setup();
+    const opened = await harness.tool("browser.open").execute({}, {} as never) as { pageId: string };
+    const result = await harness.tool(name).execute({ page_id: opened.pageId, url: "https://example.com/" }, {} as never) as { url: string };
+    assert.equal(result.url, "https://example.com/");
+  }
+});
 
 test("browser.close closes only the requested page when pageId is provided", async () => {
   const harness = setup();
