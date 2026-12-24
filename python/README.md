@@ -290,10 +290,13 @@ minimum/maximum bounds. It is a planning component only: it does not spawn,
 terminate, or resize Railway processes. A deployment-specific scaling adapter
 must review and apply a plan.
 
-Important integration boundary: this increment adds the durable ledger and
-planner primitives, but does not yet atomically couple a reservation to
-`SQLiteJobStore.claim_next/claim`. Hosts must not treat the ledger as enforced
-job admission control until that integration and its concurrency tests land.
+Per-job reservations are now coupled to `SQLiteJobStore.claim_next/claim` in
+the same SQLite transaction as the job lease. Active reservations are released
+when the worker finalizes a job or schedules a retry. Lease expiry marks the
+reservation uncertain and retains its capacity until the owner reconciliation
+path explicitly confirms no side effect. The standalone ledger remains useful
+for independent integrations, but the job store's reservation table is the
+admission-control source of truth for durable jobs.
 
 
 ### Supervisor health and interruption inspection API
@@ -342,3 +345,42 @@ as jobs; all workers must share that database for durable queue coordination.
 Expired leases retain uncertain reservations until owner reconciliation proves
 that the old execution had no side effect. This accounting does not measure
 actual host usage and does not itself autoscale Railway processes.
+
+
+## Worker lifecycle registry
+
+`sofia_runtime.worker_lifecycle.SQLiteWorkerPoolManager` persists pool
+definitions and worker process state in SQLite. Register a pool before its
+workers, then register each process with a capacity and labels that are subsets
+of the pool configuration:
+
+```python
+from sofia_runtime.resource_pool import ResourceVector, WorkerPoolSpec
+from sofia_runtime.worker_lifecycle import SQLiteWorkerPoolManager
+
+manager = SQLiteWorkerPoolManager("data/workers.sqlite3")
+manager.upsert_pool(WorkerPoolSpec(
+    pool_id="cpu",
+    capacity=ResourceVector(cpu_millicores=8000, memory_mib=16384),
+    min_workers=1,
+    max_workers=8,
+    labels=frozenset({"python", "browser"}),
+))
+manager.register_worker(
+    worker_id="cpu-process-1",
+    pool_id="cpu",
+    capacity=ResourceVector(cpu_millicores=2000, memory_mib=4096),
+    labels=("python",),
+)
+manager.heartbeat(worker_id="cpu-process-1")
+```
+
+Lifecycle states are `starting`, `active`, `draining`, `stopped`, and
+`unhealthy`. A worker in `draining` cannot heartbeat back into active state;
+it must finish its drain/stop cycle. `mark_stale()` flags missing heartbeats as
+unhealthy, but does not kill or restart a process and does not release uncertain
+job reservations. A stopped or unhealthy worker ID can be registered again for
+a new process incarnation. Pool status reports configured bounds and counts by
+state. This registry is observability/control-plane state only: process launch,
+termination, health probes beyond heartbeat, and Railway autoscaling still
+require an explicit deployment adapter.
