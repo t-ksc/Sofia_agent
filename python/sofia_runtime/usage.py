@@ -6,7 +6,6 @@ prices, and it is not wired into the Brain/provider request path yet.
 from __future__ import annotations
 
 import asyncio
-import math
 import sqlite3
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
@@ -81,7 +80,7 @@ class SQLiteProviderUsageLedger:
                     total_tokens INTEGER,
                     cost_amount TEXT,
                     cost_currency TEXT,
-                    created_at REAL NOT NULL DEFAULT (unixepoch('subsec')),
+                    created_at REAL NOT NULL DEFAULT (CAST(strftime('%s','now') AS REAL)),
                     UNIQUE(principal_id, idempotency_key)
                 )
             """)
