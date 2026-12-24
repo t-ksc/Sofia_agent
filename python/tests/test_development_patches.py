@@ -106,3 +106,18 @@ def test_rejects_total_content_limit_and_malformed_operation():
         PatchProposalValidator().validate({"edits": [
             {"operation": [], "path": "a.py", "content": "x"},
         ]})
+
+
+def test_patch_digest_is_stable_and_content_sensitive():
+    validator = PatchProposalValidator()
+    first = {"edits": [
+        {"operation": "create", "path": "src/new.py", "content": "VALUE = 1\\n"},
+    ]}
+    reordered_equivalent = {"edits": [
+        {"content": "VALUE = 1\\n", "path": "src/new.py", "operation": "create"},
+    ]}
+    changed = {"edits": [
+        {"operation": "create", "path": "src/new.py", "content": "VALUE = 2\\n"},
+    ]}
+    assert validator.digest(first) == validator.digest(reordered_equivalent)
+    assert validator.digest(first) != validator.digest(changed)
