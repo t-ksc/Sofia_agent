@@ -66,3 +66,10 @@ Do not mark this subsystem production-ready until tests pass, Railway secrets ar
 Agent definitions may declare `depends_on_agent_ids` within the same army. The commander is the root prerequisite and cannot itself depend on another agent. Definitions reject missing, duplicate, self-referential, and cyclic dependencies. Execution plans use a deterministic topological order so prerequisites appear before dependent agents.
 
 Capability allocation includes the complete prerequisite closure for every selected specialist. Dependencies count against the configured agent limit and are retained in execution order; if the limit cannot fit a specialist and its prerequisites, that specialist is omitted. Performance metrics only rank agents with matching declared capability labels and never override dependency requirements or permissions. The worker passes prerequisite IDs into each agent's task context and runs the plan sequentially, so a dependent agent is not started before its prerequisites have completed in the plan.
+
+
+## Durable job checkpoints
+
+Army progress checkpoints are stored in the jobs database, scoped to the authenticated principal, bounded to 256 KB, and writable only while the calling worker owns a non-expired lease. The plan identity includes agent roles, objectives, capabilities, dependencies, and model profiles; a changed plan invalidates the checkpoint and requires owner review. Completed-agent reports are treated as untrusted reference data and are checked against the recorded completed-agent set before reuse.
+
+Checkpoint resume is currently disabled when authenticated message-bus delivery is active. Inbox replay recovery must be made idempotent across worker restarts before combining those two modes. Do not enable that combination by bypassing replay protection.
