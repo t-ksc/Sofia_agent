@@ -38,6 +38,7 @@ class AgentTask:
     max_agent_load: int = 64
     priority: int = 0
     required_labels: tuple[str, ...] = ()
+    resource_requirements: dict[str, int] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,6 +206,8 @@ class AgentArmy:
                 for label in task.required_labels
             ):
                 raise ValueError("required_labels must be a tuple of up to 32 non-empty labels")
+            from .resource_pool import ResourceVector
+            ResourceVector.from_mapping(task.resource_requirements)
             if task.payload and any(key in task.payload for key in (
                 "team_id", "agent_id", "agent_principal_id",
                 "agent_role", "owner_principal_id", "capability_scope",
@@ -277,6 +280,7 @@ class AgentArmy:
                     "timeout_seconds": task.timeout_seconds,
                     "priority": task.priority,
                     "required_labels": task.required_labels,
+                    "resource_requirements": task.resource_requirements,
                     "payload": {
                         **(task.payload or {}),
                         "team_id": team_id,
