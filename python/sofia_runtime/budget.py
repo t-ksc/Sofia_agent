@@ -73,6 +73,23 @@ class SQLiteBudgetLedger:
         if not isinstance(owner_id, str) or not owner_id.strip():
             raise ValueError("owner_id is required")
 
+    async def ensure_default_policy(self, owner_id: str, *, window_seconds: int = 86400) -> None:
+        """Install an unlimited compatibility policy only when no owner policy exists."""
+        self._validate_owner(owner_id)
+        if isinstance(window_seconds, bool) or not isinstance(window_seconds, int) or window_seconds < 1:
+            raise ValueError("window_seconds must be a positive integer")
+
+        def write() -> None:
+            with self._connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                db.execute("""
+                    INSERT OR IGNORE INTO sofia_budget_policies
+                    (owner_id,window_seconds,max_requests,max_tokens,updated_at)
+                    VALUES(?,?,NULL,NULL,?)
+                """, (owner_id, window_seconds, time.time()))
+                db.execute("COMMIT")
+        await asyncio.to_thread(write)
+
     async def configure(self, policy: BudgetPolicy) -> dict[str, Any]:
         self._validate_owner(policy.owner_id)
         if isinstance(policy.window_seconds, bool) or not isinstance(policy.window_seconds, int) or policy.window_seconds < 1:
