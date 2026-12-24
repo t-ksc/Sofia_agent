@@ -5,6 +5,8 @@ import { createSofiaApi } from "./server.js";
 import { MemorySessionStore } from "../session/store.js";
 import { ModelRouter } from "../models/router.js";
 import type { ModelRoute } from "../models/types.js";
+import type { ArmyDefinition, ArmyRepository } from "../army/types.js";
+import type { AgentDependencies } from "../agent/types.js";
 
 const route: ModelRoute = {
   id: "api-session-test",
@@ -143,6 +145,84 @@ test("API rejects unknown model routes before starting a run", async () => {
     });
     assert.equal(response.status, 400);
     assert.deepEqual(await response.json(), { error: "invalid_model_route" });
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});
+
+
+test("Army execution reports exhausted tool quota as 429", async () => {
+  const records = new Map<string, ArmyDefinition>();
+  const repository: ArmyRepository = {
+    async create(ownerId, army) { records.set(ownerId + ":" + army.id, structuredClone(army)); },
+    async get(ownerId, armyId) {
+      const army = records.get(ownerId + ":" + armyId);
+      return army ? structuredClone(army) : undefined;
+    },
+    async list(ownerId) {
+      return [...records.entries()].filter(([key]) => key.startsWith(ownerId + ":")).map(([, army]) => structuredClone(army));
+    },
+    async replace(ownerId, army, expectedVersion) {
+      const key = ownerId + ":" + army.id;
+      const current = records.get(key);
+      if (!current || current.version !== expectedVersion) return false;
+      records.set(key, structuredClone(army));
+      return true;
+    },
+    async archive(ownerId, armyId, expectedVersion) {
+      const key = ownerId + ":" + armyId;
+      const current = records.get(key);
+      if (!current || current.version !== expectedVersion) return false;
+      records.delete(key);
+      return true;
+    },
+  };
+  const brainFactory = ((options: { signal?: AbortSignal; onEvent?: (event: { type: string; runId: string }) => void }) => ({
+    run: async () => {
+      options.onEvent?.({ type: "brain.tool.started", runId: "army-quota-test" });
+      options.signal?.throwIfAborted();
+      throw new Error("Expected quota abort.");
+    },
+  })) as unknown as NonNullable<AgentDependencies["brainFactory"]>;
+  const server = createSofiaApi({
+    provider: { generate: async () => ({ text: "unused" }) },
+    router: { select: () => route, markUnhealthy: () => undefined },
+    reviewer: { review: async () => ({ approved: true, reason: "unused" }) },
+    brainFactory,
+  }, {
+    apiKeys: { "army-key": ["army:write", "army:execute"] },
+    armyRepository: repository,
+    maxToolCallsPerKeyPerDay: 0,
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const baseUrl = "http://127.0.0.1:" + address.port;
+  const headers = { authorization: "Bearer army-key", "content-type": "application/json" };
+  try {
+    const created = await fetch(baseUrl + "/v1/armies", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        id: "quota-army",
+        name: "Quota test",
+        commanderAgentId: "lead",
+        agents: [{ id: "lead", role: "commander", name: "Lead", objective: "Plan", capabilityLabels: [] }],
+      }),
+    });
+    assert.equal(created.status, 201);
+
+    const executed = await fetch(baseUrl + "/v1/armies/quota-army/execute", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ task: "Run a quota test" }),
+    });
+    assert.equal(executed.status, 429);
+    assert.deepEqual(await executed.json(), {
+      error: "quota_exceeded",
+      message: "API tool-call quota exceeded.",
+    });
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }
