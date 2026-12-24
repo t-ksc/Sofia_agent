@@ -298,3 +298,40 @@ test("Anthropic thinking-only recovery explicitly disables provider-default thin
     globalThis.fetch = originalFetch;
   }
 });
+
+
+for (const protocol of ["openai-compatible", "anthropic-messages"] as const) {
+  test(`${protocol} structured Brain requests return JSON instead of provider-native tool calls`, async () => {
+    const originalFetch = globalThis.fetch;
+    let requestedBody: Record<string, unknown> = {};
+    globalThis.fetch = async (_input, init) => {
+      requestedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response(protocol === "anthropic-messages"
+        ? JSON.stringify({ content: [{ type: "text", text: "{\\"ok\\":true}" }], usage: { input_tokens: 5, output_tokens: 3 } })
+        : JSON.stringify({ choices: [{ message: { content: "{\\"ok\\":true}" } }], usage: { prompt_tokens: 5, completion_tokens: 3 } }),
+        { status: 200, headers: { "content-type": "application/json" } });
+    };
+    try {
+      const gateway = new SofiaModelGateway({ coding: {
+        baseUrl: protocol === "anthropic-messages" ? "https://api.anthropic.com/v1" : "https://api.deepseek.com",
+        apiKey: "test", model: "test-model", protocol,
+      } });
+      const result = await gateway.generate({
+        task: "plan", kind: "analysis", step: 1,
+        context: JSON.stringify({ phase: "plan", instructions: "Return JSON", acceptanceCriteria: [], toolSchemas: [] }),
+        tools: [{ type: "function", function: {
+          name: "browser.navigate", description: "Navigate", parameters: { type: "object", properties: {} },
+        } }],
+      }, route);
+      assert.equal(result.text, "{\\"ok\\":true}");
+      assert.equal("tools" in requestedBody, false);
+      if (protocol === "openai-compatible") {
+        assert.deepEqual(requestedBody.response_format, { type: "json_object" });
+      } else {
+        assert.match(String(requestedBody.system), /exactly one valid JSON object/);
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+}
