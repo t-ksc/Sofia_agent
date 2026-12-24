@@ -122,7 +122,7 @@ AgentTask(
 )
 ```
 
-Resource-aware placement now includes per-job CPU millicore, memory MiB, GPU count, and GPU-memory MiB requirements. Configure each DurableWorker with a trusted `worker_capacity=ResourceVector(...)`; claims reserve capacity in the same SQLite transaction that grants the job lease. Explicit claims use the same enforcement. Completion and retry release active reservations; lease expiry changes reservations to uncertain and keeps capacity consumed until owner-confirmed no-side-effect reconciliation. Workers sharing a database still have independent capacity budgets by worker ID. The worker-pool planner remains advisory and does not spawn or terminate processes. Leader result synthesis is not implemented yet.
+Resource-aware placement now includes per-job CPU millicore, memory MiB, GPU count, and GPU-memory MiB requirements. Configure each DurableWorker with a trusted `worker_capacity=ResourceVector(...)`; claims reserve capacity in the same SQLite transaction that grants the job lease. Explicit claims use the same enforcement. Completion and retry release active reservations; lease expiry changes reservations to uncertain and keeps capacity consumed until owner-confirmed no-side-effect reconciliation. Workers on the same physical host must share one stable `resource_pool_id` so their reservations consume a common capacity budget; different hosts use different IDs. The default pool ID is the worker ID, which is suitable only when each worker ID represents an isolated resource budget. The worker-pool planner remains advisory and does not spawn or terminate processes. Leader result synthesis is not implemented yet.
 
 ## Durable retries and execution deadlines
 
@@ -323,7 +323,9 @@ from sofia_runtime.worker import DurableWorker
 
 worker = DurableWorker(
     store, brain,
-    worker_id="gpu-worker-1",
+    worker_id="gpu-worker-process-1",
+    # Reuse one stable pool ID across all worker processes on this host.
+    resource_pool_id="gpu-host-1",
     worker_capacity=ResourceVector(
         cpu_millicores=4000, memory_mib=8192,
         gpu_count=1, gpu_memory_mib=16384,
