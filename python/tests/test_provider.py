@@ -151,3 +151,39 @@ def test_provider_rejects_remote_image_urls_in_multimodal_messages() -> None:
             }])
         await client.aclose()
     asyncio.run(scenario())
+
+
+def test_planner_inspects_browser_screenshot_with_vision_model() -> None:
+    from sofia_runtime.provider import OpenAICompatiblePlanner
+
+    async def scenario():
+        async def handler(request):
+            body = json.loads(request.content)
+            content = body["messages"][1]["content"]
+            assert content[0]["type"] == "text"
+            assert content[1]["image_url"]["url"] == "data:image/png;base64,cG5n"
+            return httpx.Response(200, json={"choices": [{"message": {"content": "Visible: Sign in button at upper right."}}]})
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        provider = OpenAICompatibleProvider(
+            ModelConfig("test", "https://example.test/v1", "key", "vision-model"), client=client
+        )
+        result = await OpenAICompatiblePlanner(provider).inspect_screenshot("cG5n")
+        assert "Sign in" in result
+        await client.aclose()
+    asyncio.run(scenario())
+
+
+def test_planner_rejects_invalid_screenshot_before_provider_call() -> None:
+    from sofia_runtime.provider import OpenAICompatiblePlanner
+
+    async def scenario():
+        client = httpx.AsyncClient(transport=httpx.MockTransport(
+            lambda _request: (_ for _ in ()).throw(AssertionError("provider must not be called"))
+        ))
+        provider = OpenAICompatibleProvider(
+            ModelConfig("test", "https://example.test/v1", "key", "model"), client=client
+        )
+        with pytest.raises(ValueError, match="valid base64"):
+            await OpenAICompatiblePlanner(provider).inspect_screenshot("not base64!")
+        await client.aclose()
+    asyncio.run(scenario())
