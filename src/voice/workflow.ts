@@ -1,3 +1,4 @@
+import { normalizeSofiaThai } from "../persona/sofia-persona.js";
 export interface VoiceAudioInput {
   bytes: Uint8Array;
   mimeType: string;
@@ -107,7 +108,7 @@ export class VoiceWorkflow {
     if (!reply || typeof reply.text !== "string" || !reply.text.trim()) throw new Error("Sofia agent returned an empty voice reply");
     const result: VoiceTurnResult = {
       transcript,
-      replyText: reply.text.slice(0, this.maxTranscriptChars),
+      replyText: normalizeSofiaThai(reply.text).slice(0, this.maxTranscriptChars),
       ...(reply.value === undefined ? {} : { agentValue: reply.value }),
     };
 

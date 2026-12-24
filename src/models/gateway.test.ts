@@ -298,3 +298,25 @@ test("Anthropic thinking-only recovery explicitly disables provider-default thin
     globalThis.fetch = originalFetch;
   }
 });
+
+
+test("ordinary OpenAI-compatible chat receives Sofia's universal persona", async () => {
+  const originalFetch = globalThis.fetch;
+  let requestedBody: Record<string, unknown> = {};
+  globalThis.fetch = async (_input, init) => {
+    requestedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    return new Response(JSON.stringify({ choices: [{ message: { content: "สวัสดีค่ะ" } }] }), { status: 200 });
+  };
+  try {
+    const gateway = new SofiaModelGateway({
+      coding: { baseUrl: "https://api.example.test/v1", apiKey: "test", model: "test-model" },
+    });
+    await gateway.generate({ task: "hello", kind: "analysis", step: 1 }, route);
+    const messages = requestedBody.messages as Array<{ role: string; content: string }>;
+    assert.equal(messages[0]?.role, "system");
+    assert.match(messages[0]?.content ?? "", /female AI assistant/);
+    assert.match(messages[0]?.content ?? "", /language the user is currently using/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
