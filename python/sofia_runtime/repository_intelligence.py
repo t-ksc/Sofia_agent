@@ -21,6 +21,17 @@ _TEXT_SUFFIXES = {
 }
 
 
+def _is_sensitive_name(name: str) -> bool:
+    lowered = name.lower()
+    return (
+        lowered.startswith(".env")
+        or "secret" in lowered
+        or "credential" in lowered
+        or "private_key" in lowered
+        or lowered.endswith((".pem", ".key", ".p12", ".pfx"))
+    )
+
+
 class RepositoryScanner:
     """Read-only, bounded scanner. It never follows symlinks or executes repository code."""
 
@@ -51,7 +62,7 @@ class RepositoryScanner:
             )
             for name in sorted(files):
                 path = current_path / name
-                if path.is_symlink() or name.lower() in _SKIP_NAMES:
+                if path.is_symlink() or name.lower() in _SKIP_NAMES or _is_sensitive_name(name):
                     continue
                 if path.suffix.lower() not in _TEXT_SUFFIXES:
                     continue
