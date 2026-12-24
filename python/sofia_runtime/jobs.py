@@ -81,6 +81,20 @@ class SQLiteJobStore:
                 db.execute("ALTER TABLE sofia_jobs ADD COLUMN failure_class TEXT")
             db.execute("CREATE INDEX IF NOT EXISTS sofia_jobs_status_created ON sofia_jobs(status, created_at)")
             db.execute("""
+                CREATE TABLE IF NOT EXISTS sofia_job_attempts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    job_id TEXT NOT NULL,
+                    principal_id TEXT NOT NULL,
+                    attempt_number INTEGER NOT NULL,
+                    event TEXT NOT NULL,
+                    failure_class TEXT,
+                    detail TEXT,
+                    created_at REAL NOT NULL,
+                    FOREIGN KEY(job_id) REFERENCES sofia_jobs(id) ON DELETE CASCADE
+                )
+            """)
+            db.execute("CREATE INDEX IF NOT EXISTS sofia_job_attempts_owner ON sofia_job_attempts(job_id,principal_id,created_at)")
+            db.execute("""
                 CREATE TABLE IF NOT EXISTS sofia_job_checkpoints (
                     job_id TEXT PRIMARY KEY,
                     principal_id TEXT NOT NULL,
@@ -222,6 +236,10 @@ class SQLiteJobStore:
                 if cursor.rowcount != 1:
                     db.rollback()
                     return None
+                owner = db.execute("SELECT principal_id,attempt_count FROM sofia_jobs WHERE id=?", (row["id"],)).fetchone()
+                if owner and owner["principal_id"]:
+                    db.execute("INSERT INTO sofia_job_attempts(job_id,principal_id,attempt_number,event,created_at) VALUES(?,?,?,?,?)",
+                               (row["id"], owner["principal_id"], owner["attempt_count"], "started", now))
                 db.commit()
             return self.get_sync(row["id"])
         return await asyncio.to_thread(write)
@@ -260,6 +278,10 @@ class SQLiteJobStore:
                          AND (next_attempt_at IS NULL OR next_attempt_at<=?)""",
                     (worker_id, now + lease_seconds, now, job_id, now),
                 )
+                owner = db.execute("SELECT principal_id,attempt_count FROM sofia_jobs WHERE id=?", (job_id,)).fetchone()
+                if owner and owner["principal_id"]:
+                    db.execute("INSERT INTO sofia_job_attempts(job_id,principal_id,attempt_number,event,created_at) VALUES(?,?,?,?,?)",
+                               (job_id, owner["principal_id"], owner["attempt_count"], "started", now))
                 db.commit()
             return self.get_sync(job_id)
         return await asyncio.to_thread(write)
@@ -313,6 +335,15 @@ class SQLiteJobStore:
                      error, failure_class, now + delay if retry else None, now,
                      job_id, worker_id, now),
                 )
+                if row and row is not None:
+                    owner = db.execute("SELECT principal_id FROM sofia_jobs WHERE id=?", (job_id,)).fetchone()
+                    if owner and owner["principal_id"]:
+                        event = "retry_scheduled" if retry else status
+                        db.execute(
+                            "INSERT INTO sofia_job_attempts(job_id,principal_id,attempt_number,event,failure_class,detail,created_at) VALUES(?,?,?,?,?,?,?)",
+                            (job_id, owner["principal_id"], attempts, event, failure_class,
+                             (error or "")[:1000], now),
+                        )
                 db.commit()
                 return True
         return await asyncio.to_thread(write)
@@ -372,6 +403,20 @@ class SQLiteJobStore:
                 db.commit()
                 return cursor.rowcount == 1
         return await asyncio.to_thread(write)
+
+    async def get_attempts(self, job_id: str, *, principal_id: str, limit: int = 100) -> list[dict[str, Any]]:
+        bounded = max(1, min(limit, 200))
+        def read() -> list[dict[str, Any]]:
+            with self._connect() as db:
+                rows = db.execute(
+                    """SELECT a.attempt_number,a.event,a.failure_class,a.detail,a.created_at
+                       FROM sofia_job_attempts a JOIN sofia_jobs j ON j.id=a.job_id
+                       WHERE a.job_id=? AND a.principal_id=? AND j.principal_id=?
+                       ORDER BY a.id DESC LIMIT ?""",
+                    (job_id, principal_id, principal_id, bounded),
+                ).fetchall()
+            return [dict(row) for row in reversed(rows)]
+        return await asyncio.to_thread(read)
 
     async def list(self, *, principal_id: str, limit: int = 100) -> list[dict[str, Any]]:
         bounded = max(1, min(limit, 500))

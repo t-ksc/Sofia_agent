@@ -849,3 +849,23 @@ def test_job_reconciliation_api_requires_owner_confirmation_and_is_owner_scoped(
     assert response.json()["status"] == "queued"
     assert response.json()["reconciled_by"] == "test-owner"
     assert response.json()["reconciliation_note"] == payload["reconciliation_note"]
+
+
+
+def test_job_attempt_history_api_is_owner_scoped_and_reports_retries(tmp_path):
+    import asyncio
+    from sofia_runtime.jobs import SafeRetryableJobError
+
+    store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+    job = asyncio.run(store.submit("retry task", principal_id="test-owner"))
+    claim = asyncio.run(store.claim(job["id"], worker_id="worker-1", lease_seconds=60))
+    assert claim is not None
+    assert asyncio.run(store.finish(job["id"], worker_id="worker-1", error="safe pre-dispatch", failure_class="retryable"))
+    client = TestClient(create_app(settings(state_dir=str(tmp_path)), job_store=store))
+    response = client.get(f"/v1/jobs/{job['id']}/attempts", headers=auth())
+    assert response.status_code == 200
+    attempts = response.json()["attempts"]
+    assert [item["event"] for item in attempts] == ["started", "retry_scheduled"]
+    assert attempts[-1]["failure_class"] == "retryable"
+    other = TestClient(create_app(settings(api_principal_id="other-owner", state_dir=str(tmp_path / "other")), job_store=store))
+    assert other.get(f"/v1/jobs/{job['id']}/attempts", headers=auth()).status_code == 404

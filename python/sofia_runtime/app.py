@@ -521,6 +521,18 @@ def create_app(
         principal_id = authenticated_principal(authorization)
         return {"jobs": await get_store().list(principal_id=principal_id, limit=limit)}
 
+    @application.get("/v1/jobs/{job_id}/attempts", tags=["jobs"])
+    async def get_job_attempts(
+        job_id: str,
+        authorization: str | None = Header(default=None),
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> dict[str, Any]:
+        principal_id = authenticated_principal(authorization)
+        await owned_job(job_id, principal_id)
+        return {"job_id": job_id, "attempts": await get_store().get_attempts(
+            job_id, principal_id=principal_id, limit=limit,
+        )}
+
     @application.get("/v1/jobs/{job_id}", tags=["jobs"])
     async def get_job(
         job_id: str,
