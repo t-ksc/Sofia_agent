@@ -294,3 +294,20 @@ Important integration boundary: this increment adds the durable ledger and
 planner primitives, but does not yet atomically couple a reservation to
 `SQLiteJobStore.claim_next/claim`. Hosts must not treat the ledger as enforced
 job admission control until that integration and its concurrency tests land.
+
+
+### Supervisor health and interruption inspection API
+
+Authenticated owner-only inspection endpoints are available when AgentArmy is
+configured:
+
+- `GET /v1/supervisor/jobs` lists only the configured owner's interrupted jobs
+  whose worker lease expired with an uncertain execution outcome.
+- `GET /v1/supervisor/agents` reports each registered agent's lifecycle status,
+  last heartbeat age, and health classification (`healthy`, `stale`, `not_seen`,
+  `paused`, or `revoked`).
+
+Both endpoints are read-only. They do not restart agents, requeue jobs, or infer
+that a missing heartbeat proves a process has stopped. Lease-expired jobs remain
+failed pending explicit owner reconciliation; agent heartbeat health is a
+signal for operator review, not an automatic failover trigger.
