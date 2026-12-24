@@ -512,3 +512,43 @@ def test_army_execution_endpoint_requires_worker(tmp_path):
         json={"task": "run"},
     )
     assert response.status_code == 503
+
+
+
+def test_job_reconciliation_endpoint_is_owner_authenticated_and_requires_explicit_confirmation(tmp_path):
+    import asyncio
+
+    store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+    job = asyncio.run(store.submit(
+        "resume army", principal_id="test-owner",
+        payload={"kind": "army_execution", "army_id": "army-a"},
+    ))
+    assert asyncio.run(store.claim(job["id"], worker_id="old-worker", lease_seconds=0.01))
+    assert asyncio.run(store.checkpoint_step_started(
+        job["id"], worker_id="old-worker", army_id="army-a", step_id="army-a:lead",
+    ))
+    import time
+    time.sleep(0.03)
+    assert asyncio.run(store.claim_next(worker_id="reaper", lease_seconds=30)) is None
+
+    client = TestClient(create_app(settings(state_dir=str(tmp_path)), job_store=store))
+    endpoint = f"/v1/jobs/{job['id']}/reconcile"
+    body = {
+        "confirmed_no_side_effect": True,
+        "reconciliation_note": "Verified no external side effects occurred",
+    }
+    assert client.post(endpoint, json=body).status_code == 401
+    assert client.post(endpoint, headers=auth(), json={
+        **body, "confirmed_no_side_effect": False,
+    }).status_code == 409
+
+    other = TestClient(create_app(
+        settings(api_principal_id="other-owner", state_dir=str(tmp_path / "other")),
+        job_store=store,
+    ))
+    assert other.post(endpoint, headers=auth(), json=body).status_code == 404
+
+    resumed = client.post(endpoint, headers=auth(), json=body)
+    assert resumed.status_code == 200
+    assert resumed.json()["status"] == "queued"
+    assert resumed.json()["checkpoint"]["reconciliation_history"][-1]["principal_id"] == "test-owner"
