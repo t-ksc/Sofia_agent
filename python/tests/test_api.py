@@ -970,7 +970,7 @@ def test_job_reconciliation_resume_api_is_authenticated_owner_scoped_and_explici
     client = TestClient(create_app(
         settings(state_dir=str(tmp_path)), job_store=jobs,
     ))
-    path = f"/v1/jobs/{job['id']}/requeue-after-reconciliation"
+    path = f"/v1/jobs/{job['id']}/reconcile"
     payload = {
         "confirmed_no_side_effect": True,
         "reconciliation_note": "Reviewed external systems; no side effects occurred",
@@ -982,7 +982,7 @@ def test_job_reconciliation_resume_api_is_authenticated_owner_scoped_and_explici
     )
     assert denied.status_code == 422
     resumed = client.post(path, headers=auth(), json=payload)
-    assert resumed.status_code == 202
+    assert resumed.status_code == 200
     assert resumed.json()["status"] == "queued"
     assert resumed.json()["reconciled_by"] == "test-owner"
 
@@ -990,3 +990,29 @@ def test_job_reconciliation_resume_api_is_authenticated_owner_scoped_and_explici
         api_principal_id="other-owner", state_dir=str(tmp_path / "other"),
     ), job_store=jobs))
     assert other.post(path, headers=auth(), json=payload).status_code == 404
+
+
+
+def test_job_attempt_history_api_is_owner_scoped_and_reports_retries(tmp_path):
+    import asyncio
+    from sofia_runtime.jobs import SafeRetryableJobError
+
+    store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+    job = asyncio.run(store.submit("retry task", principal_id="test-owner"))
+    claim = asyncio.run(store.claim(job["id"], worker_id="worker-1", lease_seconds=60))
+    assert claim is not None
+    assert asyncio.run(store.finish(
+        job["id"], worker_id="worker-1", error="safe pre-dispatch",
+        failure_class="retryable",
+    ))
+    client = TestClient(create_app(settings(state_dir=str(tmp_path)), job_store=store))
+    response = client.get(f"/v1/jobs/{job['id']}/attempts", headers=auth())
+    assert response.status_code == 200
+    attempts = response.json()["attempts"]
+    assert [item["event"] for item in attempts] == ["started", "retry_scheduled"]
+    assert attempts[-1]["failure_class"] == "retryable"
+    assert client.get(f"/v1/jobs/{job['id']}/attempts").status_code == 401
+    other = TestClient(create_app(settings(
+        api_principal_id="other-owner", state_dir=str(tmp_path / "other"),
+    ), job_store=store))
+    assert other.get(f"/v1/jobs/{job['id']}/attempts", headers=auth()).status_code == 404
