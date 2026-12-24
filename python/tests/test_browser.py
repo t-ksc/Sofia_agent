@@ -31,7 +31,10 @@ def test_browser_tools_are_network_effects_and_fail_closed_without_proxy() -> No
             raise AssertionError("must not launch without protected egress")
 
     tools = create_browser_tools(Runtime())
-    assert {tool.name for tool in tools} >= {"browser.open", "browser.goto", "browser.observe", "browser.close_session"}
+    assert {tool.name for tool in tools} >= {
+        "browser.open", "browser.goto", "browser.observe", "browser.close_session",
+        "browser.select", "browser.scroll", "browser.press", "browser.history", "browser.screenshot",
+    }
     assert all(tool.effects == (ToolEffect.BROWSER, ToolEffect.NETWORK) for tool in tools)
 
     async def check():
@@ -84,6 +87,20 @@ async def test_browser_tool_lifecycle_uses_runtime_and_closes_session() -> None:
             return None
         async def fill(self, _selector, _value):
             return None
+        async def select(self, _selector, _value):
+            return None
+        async def scroll(self, _x, _y):
+            return None
+        async def press(self, _selector, _key):
+            return None
+        async def back(self):
+            return None
+        async def forward(self):
+            return None
+        async def reload(self):
+            return None
+        async def screenshot(self):
+            return "cG5n"
         async def close(self):
             return None
 
@@ -113,6 +130,14 @@ async def test_browser_tool_lifecycle_uses_runtime_and_closes_session() -> None:
     assert result == {"url": "https://example.com/", "title": "Example"}
     observed = await tools["browser.observe"].execute({"page_id": page_id}, context)
     assert observed["content"] == "Example domain"
+    await tools["browser.select"].execute({"page_id": page_id, "selector": "select", "value": "one"}, context)
+    await tools["browser.scroll"].execute({"page_id": page_id, "x": 0, "y": 250}, context)
+    await tools["browser.press"].execute({"page_id": page_id, "key": "Enter"}, context)
+    await tools["browser.history"].execute({"page_id": page_id, "action": "back"}, context)
+    await tools["browser.history"].execute({"page_id": page_id, "action": "forward"}, context)
+    await tools["browser.history"].execute({"page_id": page_id, "action": "reload"}, context)
+    screenshot = await tools["browser.screenshot"].execute({"page_id": page_id}, context)
+    assert screenshot == {"image_base64": "cG5n", "media_type": "image/png"}
     closed = await tools["browser.close_session"].execute({}, context)
     assert closed == {"ok": True}
     assert runtime.instance.closed is True
