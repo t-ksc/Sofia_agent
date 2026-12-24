@@ -280,3 +280,71 @@ def test_provider_records_usage_even_when_completion_content_is_invalid():
         assert captured[0]["total_tokens"] == 9
 
     asyncio.run(scenario())
+
+
+def test_provider_reserves_before_dispatch_and_settles_reported_tokens():
+    from sofia_runtime.usage import UsageAttribution, reset_usage_attribution, set_usage_attribution
+
+    async def scenario():
+        events = []
+        async def reserve(event):
+            events.append(("reserve", event))
+            return event["reservation_id"]
+        async def settle(event):
+            events.append(("settle", event))
+        async def handler(request):
+            assert any(kind == "reserve" for kind, _ in events)
+            return httpx.Response(200, json={
+                "choices": [{"message": {"content": "ok"}}],
+                "usage": {"prompt_tokens": 21, "completion_tokens": 9, "total_tokens": 30},
+            })
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        provider = OpenAICompatibleProvider(
+            ModelConfig("test", "https://example.test/v1", "secret", "model"),
+            client=client, on_budget_reserve=reserve, on_budget_settle=settle,
+        )
+        token = set_usage_attribution(UsageAttribution("owner-budget", "run-budget", "agent"))
+        try:
+            assert await provider.complete([{"role": "user", "content": "hello"}], max_tokens=64) == "ok"
+        finally:
+            reset_usage_attribution(token)
+            await client.aclose()
+        assert [kind for kind, _ in events] == ["reserve", "settle"]
+        reservation = events[0][1]
+        settlement = events[1][1]
+        assert reservation["principal_id"] == "owner-budget"
+        assert reservation["reserved_tokens"] >= 64 + len("hello".encode("utf-8"))
+        assert settlement["reservation_id"] == reservation["reservation_id"]
+        assert settlement["actual_tokens"] == 30
+
+    asyncio.run(scenario())
+
+
+def test_provider_releases_reservation_after_definite_client_rejection():
+    from sofia_runtime.usage import UsageAttribution, reset_usage_attribution, set_usage_attribution
+
+    async def scenario():
+        events = []
+        async def reserve(event):
+            events.append(("reserve", event))
+            return event["reservation_id"]
+        async def release(event):
+            events.append(("release", event))
+        client = httpx.AsyncClient(transport=httpx.MockTransport(
+            lambda _request: httpx.Response(400, json={"error": "invalid"})
+        ))
+        provider = OpenAICompatibleProvider(
+            ModelConfig("test", "https://example.test/v1", "secret", "model"),
+            client=client, on_budget_reserve=reserve, on_budget_release=release,
+        )
+        token = set_usage_attribution(UsageAttribution("owner-budget", "run-budget", "agent"))
+        try:
+            with pytest.raises(ProviderError, match="rejected"):
+                await provider.complete([{"role": "user", "content": "hello"}])
+        finally:
+            reset_usage_attribution(token)
+            await client.aclose()
+        assert [kind for kind, _ in events] == ["reserve", "release"]
+        assert events[0][1]["reservation_id"] == events[1][1]["reservation_id"]
+
+    asyncio.run(scenario())
