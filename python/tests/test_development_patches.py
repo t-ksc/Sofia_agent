@@ -94,3 +94,15 @@ def test_rejects_non_text_content_and_unknown_operations():
         validator.validate({"edits": [
             {"operation": "chmod", "path": "a.py", "content": "x"},
         ]})
+
+
+def test_rejects_total_content_limit_and_malformed_operation():
+    with pytest.raises(PatchProposalError, match="total content"):
+        PatchProposalValidator(max_total_bytes=3).validate({"edits": [
+            {"operation": "create", "path": "a.py", "content": "12"},
+            {"operation": "create", "path": "b.py", "content": "34"},
+        ]})
+    with pytest.raises(PatchProposalError, match="Unsupported"):
+        PatchProposalValidator().validate({"edits": [
+            {"operation": [], "path": "a.py", "content": "x"},
+        ]})
