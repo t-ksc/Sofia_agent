@@ -13,13 +13,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from .army import ArmyConflictError, ArmyDefinition, ArmyNotFoundError, SQLiteArmyStore
 from .audit import SQLiteHMACAuditSink
 from .approvals import SQLiteApprovalStore
-from .audit import SQLiteHMACAuditSink
 from .brain import PlanVerifier
 from .config import Settings
 from .events import SQLiteRunEventStore
 from .jobs import SQLiteJobStore
 from .model import create_brain
 from .runtime import compose_project_gateway
+from .sandbox import BubblewrapProcessRunner
 from .security import ExecutionPolicy, load_policy_from_env
 from .tools import ApprovalHandler, AuditSink, RegistryToolGateway
 from .worker import DurableWorker
@@ -73,6 +73,14 @@ def create_app(
     project_runtime = None
     persistent_audit = None
     persistent_approvals = None
+    process_runner = None
+    if runtime_settings.sandbox_enabled:
+        if not runtime_settings.tool_root.strip():
+            raise ValueError("SOFIA_SANDBOX_ENABLED requires SOFIA_TOOL_ROOT")
+        process_runner = BubblewrapProcessRunner(
+            bwrap_path=runtime_settings.sandbox_bwrap_path or None,
+            prlimit_path=runtime_settings.sandbox_prlimit_path or None,
+        )
     if gateway is None and runtime_settings.tool_root.strip():
         if tool_audit is None and runtime_settings.audit_secret.get_secret_value():
             persistent_audit = SQLiteHMACAuditSink(
@@ -93,6 +101,7 @@ def create_app(
             policy=tool_policy or load_policy_from_env(),
             approval=tool_approval,
             audit=tool_audit,
+            process_runner=process_runner,
         )
 
     def get_army_store() -> SQLiteArmyStore:
@@ -173,6 +182,7 @@ def create_app(
     application.state.project_runtime = project_runtime
     application.state.security_audit = persistent_audit
     application.state.tool_approvals = persistent_approvals
+    application.state.process_runner = process_runner
     application.state.brain = composed_brain
     application.state.job_store = store
     application.state.worker = active_worker
