@@ -807,3 +807,12 @@ def test_worker_executes_only_allocated_capability_agents(tmp_path):
     stored = asyncio.run(jobs.get_owned(queued.json()["id"], principal_id="test-owner"))
     assert stored["result"]["plan"]["allocation"]["selected_agent_ids"] == ["lead", "analyst"]
     assert stored["result"]["plan"]["allocation"]["omitted_specialist_count"] == 1
+
+
+def test_army_api_accepts_agent_workflow_dependencies(tmp_path):
+    client = TestClient(create_app(settings(state_dir=str(tmp_path))))
+    payload = _army_payload()
+    payload["agents"][1]["depends_on_agent_ids"] = ["lead"]
+    response = client.post("/v1/armies", headers=auth(), json=payload)
+    assert response.status_code == 201
+    assert response.json()["definition"]["agents"][1]["depends_on_agent_ids"] == ["lead"]
