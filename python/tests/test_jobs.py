@@ -155,6 +155,8 @@ def test_durable_worker_executes_brain_and_persists_result(tmp_path) -> None:
         persisted = await store.get(job["id"])
         assert outcome and outcome["state"] == "finished"
         assert persisted["status"] == "completed"
+        assert persisted["checkpoint"]["phase"] == "brain_completed"
+        assert persisted["checkpoint"]["recovery"] == "finalize_persisted_result_only"
         assert brain.calls[0][0:3] == ("build feature", "owner", job["id"])
         assert brain.calls[0][3] is not None
         assert await worker.run_once() is None
