@@ -489,3 +489,55 @@ def test_army_scheduler_caps_each_owner_army_and_skips_blocked_queue_entries(tmp
 
     asyncio.run(scenario())
 
+def test_army_scheduler_uses_snapshotted_concurrency_and_reserves_owner_budget(tmp_path):
+    import asyncio
+
+    store = SQLiteJobStore(str(tmp_path / "scheduler-budget.sqlite3"))
+
+    async def scenario():
+        first = await store.submit(
+            "first allocation", principal_id="owner-a",
+            payload={
+                "kind": "army_execution", "army_id": "army-a",
+                "scheduler_max_concurrency": 2, "scheduler_budget_units": 70,
+            },
+        )
+        second = await store.submit(
+            "second allocation", principal_id="owner-a",
+            payload={
+                "kind": "army_execution", "army_id": "army-a",
+                "scheduler_max_concurrency": 2, "scheduler_budget_units": 40,
+            },
+        )
+        other = await store.submit(
+            "other army allocation", principal_id="owner-a",
+            payload={
+                "kind": "army_execution", "army_id": "army-b",
+                "scheduler_max_concurrency": 4, "scheduler_budget_units": 40,
+            },
+        )
+
+        claimed_first = await store.claim_next(
+            worker_id="worker-1", max_running_per_army=4,
+            max_reserved_budget_units=100,
+        )
+        assert claimed_first["id"] == first["id"]
+
+        # Army-A has room by concurrency, but not enough remaining owner budget.
+        # The scheduler must skip it and admit Army-B instead.
+        claimed_other = await store.claim_next(
+            worker_id="worker-2", max_running_per_army=4,
+            max_reserved_budget_units=100,
+        )
+        assert claimed_other["id"] == other["id"]
+
+        # Both allocations now consume 110 units, so the queued 40-unit Army-A
+        # job cannot be admitted until one lease finishes.
+        assert await store.claim_next(
+            worker_id="worker-3", max_running_per_army=4,
+            max_reserved_budget_units=100,
+        ) is None
+        assert (await store.get(second["id"]))["status"] == "queued"
+
+    asyncio.run(scenario())
+
