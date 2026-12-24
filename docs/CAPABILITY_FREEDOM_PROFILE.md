@@ -68,3 +68,12 @@ desktop scopes and provide a genuine user approval UI for interactive actions.
 5. Run Python tests, TypeScript typecheck, tests, and build.
 6. Verify the actual Railway deployment environment separately before enabling these
    capabilities in production.
+
+
+## Bounded specialist teams
+
+- Brain recovery now invokes a small parallel specialist team: the task-specific lead plus security and verification perspectives.
+- Team size is capped at three and also by the remaining Brain model-call budget.
+- A failed specialist aborts sibling work; all specialists share the run cancellation signal.
+- Only the lead specialist may propose an action. The primary Brain checks the live tool catalog and sends the proposal through the normal Tool Gateway.
+- This is not an unrestricted Agent Army. User-defined team templates, per-agent token/tool/time budgets, durable shared traces, conflict resolution, and distributed scheduling remain separate implementation work.
