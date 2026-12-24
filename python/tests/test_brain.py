@@ -551,3 +551,67 @@ def test_brain_closes_browser_session_after_cancellation() -> None:
         assert cleanup_calls == [("owner", "run-cancel")]
 
     asyncio.run(scenario())
+
+
+
+def test_brain_inspects_browser_screenshot_and_replans_from_visual_evidence() -> None:
+    class VisionPlanner:
+        def __init__(self):
+            self.calls = 0
+            self.inspected = []
+
+        async def inspect_screenshot(self, image_base64, *, media_type="image/png"):
+            self.inspected.append((image_base64, media_type))
+            return "Visible dialog: Continue button at the center."
+
+        async def plan(self, task, *, available_tools):
+            self.calls += 1
+            if self.calls == 1:
+                return ExecutionPlan("observe", "inspect page", (
+                    PlanStep("shot-1", "capture page", ToolCall("browser.screenshot", {"page_id": "p1"})),
+                ))
+            assert "Visible dialog: Continue button at the center." in task
+            assert "base64-secret" not in task
+            return ExecutionPlan("act", "continue based on screenshot", (
+                PlanStep("click-2", "click visible Continue button", ToolCall(
+                    "browser.click", {"page_id": "p1", "selector": "button.continue"}
+                )),
+            ))
+
+    async def screenshot(_input, _context):
+        return {"image_base64": "base64-secret", "media_type": "image/png"}
+
+    async def click(_input, _context):
+        return {"clicked": True}
+
+    screenshot_tool = SofiaTool(
+        "browser.screenshot", "Capture screenshot",
+        {"type": "object", "properties": {"page_id": {"type": "string"}},
+         "required": ["page_id"], "additionalProperties": False},
+        screenshot,
+    )
+    click_tool = SofiaTool(
+        "browser.click", "Click element",
+        {"type": "object", "properties": {
+            "page_id": {"type": "string"}, "selector": {"type": "string"}},
+         "required": ["page_id", "selector"], "additionalProperties": False},
+        click,
+    )
+    planner = VisionPlanner()
+    gateway = RegistryToolGateway(
+        registry=ToolRegistry([screenshot_tool, click_tool]), policy=ExecutionPolicy(),
+    )
+    result = asyncio.run(SofiaBrain(
+        planner=planner, gateway=gateway,
+    ).run("click Continue"))
+
+    assert result.completed
+    assert planner.inspected == [("base64-secret", "image/png")]
+    assert planner.calls == 2
+    assert [item["step_id"] for item in result.observations] == ["shot-1", "click-2"]
+    assert result.observations[0]["visual_observation"] == (
+        "Visible dialog: Continue button at the center."
+    )
+    assert result.observations[0]["data"] == {
+        "media_type": "image/png", "image_inspected": True,
+    }
