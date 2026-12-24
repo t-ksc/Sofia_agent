@@ -485,6 +485,8 @@ def test_app_composes_bubblewrap_only_when_explicitly_enabled(tmp_path, monkeypa
     prlimit = tmp_path / "prlimit"
     bwrap.write_text("placeholder", encoding="utf-8")
     prlimit.write_text("placeholder", encoding="utf-8")
+    bwrap.chmod(0o755)
+    prlimit.chmod(0o755)
     app = create_app(settings(
         state_dir=str(tmp_path / "state"),
         tool_root=str(root),
