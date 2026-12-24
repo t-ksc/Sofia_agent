@@ -13,9 +13,10 @@ test("rejects untrusted branch names before invoking git", async () => {
 test("fetches exact issue branch and provides idempotent cleanup", async () => {
   const calls: string[][] = [];
   const resolve = createGitHubDevelopmentWorktreeResolver({
-    repoRoot: process.cwd(), tempRoot: tmpdir(),
+    repoRoot: process.cwd(), tempRoot: tmpdir(), expectedRemoteUrl: "https://github.com/example/sofia.git",
     runGit: async args => {
       calls.push(args);
+      if (args[0] === "remote") return "https://github.com/example/sofia.git";
       if (args[0] === "rev-parse") return "a".repeat(40);
       return "";
     },
@@ -31,13 +32,30 @@ test("fetches exact issue branch and provides idempotent cleanup", async () => {
 test("cleans up when checkout verification fails", async () => {
   const calls: string[][] = [];
   const resolve = createGitHubDevelopmentWorktreeResolver({
-    repoRoot: "/repo", tempRoot: "/tmp",
+    repoRoot: "/repo", tempRoot: "/tmp", expectedRemoteUrl: "https://github.com/example/sofia",
     runGit: async args => {
       calls.push(args);
+      if (args[0] === "remote") return "https://github.com/example/sofia.git";
       if (args[0] === "rev-parse") return calls.filter(call => call[0] === "rev-parse").length === 1 ? "a".repeat(40) : "b".repeat(40);
       return "";
     },
   });
   await assert.rejects(resolve("agent/issue-7-repair", new AbortController().signal), /did not match/);
   assert.ok(calls.some(args => args[0] === "worktree" && args[1] === "remove"));
+});
+
+
+test("refuses a repository whose origin differs from the host-approved GitHub URL", async () => {
+  const calls: string[][] = [];
+  const resolve = createGitHubDevelopmentWorktreeResolver({
+    repoRoot: "/repo", tempRoot: "/tmp",
+    expectedRemoteUrl: "https://github.com/approved/sofia",
+    runGit: async args => {
+      calls.push(args);
+      if (args[0] === "remote") return "https://github.com/attacker/other.git";
+      return "";
+    },
+  });
+  await assert.rejects(resolve("agent/issue-42-repair", new AbortController().signal), /does not match/);
+  assert.equal(calls.some(args => args[0] === "fetch"), false);
 });
