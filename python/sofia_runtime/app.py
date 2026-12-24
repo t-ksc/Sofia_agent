@@ -20,7 +20,7 @@ from .events import SQLiteRunEventStore
 from .jobs import SQLiteJobStore
 from .model import create_brain
 from .runtime import compose_project_gateway
-from .browser import PlaywrightBrowserRuntime
+from .browser import PlaywrightBrowserRuntime, create_browser_tools
 from .sandbox import BubblewrapProcessRunner
 from .security import ExecutionPolicy, load_policy_from_env
 from .tools import ApprovalHandler, AuditSink, RegistryToolGateway
@@ -117,6 +117,13 @@ def create_app(
             process_runner=process_runner,
             browser_runtime=browser_runtime,
         )
+
+    # Hosts may inject a pre-composed gateway. Add browser tools to that same
+    # policy/approval/audit boundary rather than silently leaving the runtime unused.
+    if gateway is not None and browser_runtime is not None:
+        for browser_tool in create_browser_tools(browser_runtime):
+            if gateway.registry.get(browser_tool.name) is None:
+                gateway.registry.register(browser_tool)
 
     def get_army_store() -> SQLiteArmyStore:
         nonlocal armies
