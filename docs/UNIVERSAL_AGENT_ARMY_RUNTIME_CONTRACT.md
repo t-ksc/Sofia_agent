@@ -18,7 +18,11 @@ so callers do not mistake declarative fields for active runtime controls.
 - Cancellation and durable-job lease monitoring are checked between agent
   runs. Team reports are bounded before being passed to later agents.
 - A root commander performs a bounded final supervision pass; limited rework
-  and final supervision are also bounded.
+  and final supervision are also bounded. Rework directives identify nested
+  agents by the composite `army_id` + `agent_id`; legacy agent-only references
+  are accepted only when globally unambiguous. Rework, initial execution, and
+  final supervision retain owner/run/agent attribution through the same Brain
+  adapter path.
 - Capability-based dynamic allocation keeps the root commander and selects only
   agents that explicitly declare the requested capability. When owner-scoped
   execution history is available, completion rate and duration rank specialists
