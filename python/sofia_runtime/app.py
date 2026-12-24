@@ -74,12 +74,14 @@ def create_app(
     persistent_audit = None
     persistent_approvals = None
     process_runner = None
+    effective_tool_policy = tool_policy or load_policy_from_env()
     if runtime_settings.sandbox_enabled:
         if not runtime_settings.tool_root.strip():
             raise ValueError("SOFIA_SANDBOX_ENABLED requires SOFIA_TOOL_ROOT")
         process_runner = BubblewrapProcessRunner(
             bwrap_path=runtime_settings.sandbox_bwrap_path or None,
             prlimit_path=runtime_settings.sandbox_prlimit_path or None,
+            blocked_paths=effective_tool_policy.blocked_paths,
         )
     if gateway is None and runtime_settings.tool_root.strip():
         if tool_audit is None and runtime_settings.audit_secret.get_secret_value():
@@ -98,7 +100,7 @@ def create_app(
             tool_approval = persistent_approvals
         project_runtime, gateway = compose_project_gateway(
             runtime_settings.tool_root,
-            policy=tool_policy or load_policy_from_env(),
+            policy=effective_tool_policy,
             approval=tool_approval,
             audit=tool_audit,
             process_runner=process_runner,
