@@ -97,7 +97,8 @@ Measure source coverage, freshness, citation precision, duplicate rate, false-po
 - [ ] Scheduled collection through existing durable jobs.
 - [x] LLM synthesis service with claim-level citation validation and deterministic fallback.
 - [x] Authenticated synthesis API using the existing configured provider; provider injection is supported for tests.
-- [x] Read-only Brain research proposal endpoint with tool allowlisting and no execution.\n- [ ] Human-approved GitHub proposal workflow.
+- [x] Read-only Brain research proposal endpoint with tool allowlisting and no execution.
+- [ ] Human-approved GitHub proposal workflow.
 - [ ] Private Telegram reporting smoke test.
 - [ ] Operational metrics and evaluation baseline.
 
