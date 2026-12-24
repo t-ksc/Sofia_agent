@@ -409,3 +409,36 @@ def test_durable_worker_resumes_army_after_owner_reconciliation(tmp_path):
         assert ":army:1" in brain.calls[0][2]
         assert len(persisted["checkpoint"]["completed"]) == 2
     asyncio.run(scenario())
+
+
+def test_checkpoint_execution_plan_is_lease_fenced_and_immutable(tmp_path):
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        job = await store.submit(
+            "run team", principal_id="owner",
+            payload={"kind": "army_execution", "army_id": "army-a"},
+        )
+        roster = [{
+            "step_id": "army-a:lead", "army_id": "army-a",
+            "agent_id": "lead", "name": "Lead", "role": "commander",
+        }]
+        assert not await store.checkpoint_execution_plan(
+            job["id"], worker_id="wrong-worker", army_id="army-a", planned_steps=roster,
+        )
+        assert await store.claim(job["id"], worker_id="worker-a", lease_seconds=30)
+        assert await store.checkpoint_execution_plan(
+            job["id"], worker_id="worker-a", army_id="army-a", planned_steps=roster,
+        )
+        assert await store.checkpoint_execution_plan(
+            job["id"], worker_id="worker-a", army_id="army-a", planned_steps=roster,
+        )
+        with pytest.raises(ValueError, match="Execution plan changed"):
+            await store.checkpoint_execution_plan(
+                job["id"], worker_id="worker-a", army_id="army-a",
+                planned_steps=roster + [{
+                    "step_id": "army-a:extra", "army_id": "army-a",
+                    "agent_id": "extra", "name": "Extra", "role": "analyst",
+                }],
+            )
+    asyncio.run(scenario())
+
