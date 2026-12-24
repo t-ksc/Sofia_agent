@@ -11,6 +11,7 @@ from fastapi import FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from .army import ArmyConflictError, ArmyDefinition, ArmyNotFoundError, SQLiteArmyStore
+from .audit import SQLiteHMACAuditSink
 from .brain import PlanVerifier
 from .config import Settings
 from .events import SQLiteRunEventStore
@@ -58,9 +59,16 @@ def create_app(
     run_events = event_store
     armies = army_store
     project_runtime = None
+    persistent_audit = None
     if gateway is None and runtime_settings.tool_root.strip():
+        if tool_audit is None and runtime_settings.audit_secret.get_secret_value():
+            persistent_audit = SQLiteHMACAuditSink(
+                str(Path(runtime_settings.state_dir) / "security-audit.sqlite3"),
+                runtime_settings.audit_secret.get_secret_value(),
+            )
+            tool_audit = persistent_audit
         if runtime_settings.environment.lower() == "production" and tool_audit is None:
-            raise ValueError("Production project tools require an injected audit sink")
+            raise ValueError("Production project tools require SOFIA_AUDIT_SECRET or an injected audit sink")
         project_runtime, gateway = compose_project_gateway(
             runtime_settings.tool_root,
             policy=tool_policy or load_policy_from_env(),
@@ -141,6 +149,7 @@ def create_app(
     application.state.settings = runtime_settings
     application.state.gateway = gateway
     application.state.project_runtime = project_runtime
+    application.state.security_audit = persistent_audit
     application.state.brain = composed_brain
     application.state.job_store = store
     application.state.worker = active_worker
