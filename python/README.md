@@ -158,3 +158,12 @@ health = await supervisor.inspect_agents(owner_principal_id="owner-123")
 Health is reported as `healthy`, `stale`, `not_seen`, `paused`, or
 `revoked`. A never-started agent is `not_seen`, not falsely marked stale.
 The supervisor does not automatically restart, resume, or reassign agents.
+
+
+## Agent resource and priority scheduling
+
+Durable jobs accept an integer priority from -100 to 100 (default 0). Eligible jobs are claimed by priority descending, then creation time and job ID ascending for deterministic FIFO ordering among equal priorities. Dependency readiness and retry backoff remain mandatory gates.
+
+Jobs may declare up to 32 required resource labels (for example, `gpu`, `cuda`, or `browser`). A `DurableWorker` advertises its trusted host labels through `worker_labels`; the SQLite claim transaction selects only jobs whose required labels are a subset of that worker's labels. A worker with no labels can still claim ordinary jobs but cannot claim resource-constrained jobs. A mismatched job remains queued for a compatible worker; it is not silently executed on an incapable host.
+
+Priority is strict, so sustained high-priority traffic can delay lower-priority work. Per-owner quotas, resource quantity reservations (CPU/RAM/GPU memory), cluster-wide worker discovery, and starvation aging are not implemented in this increment. Resource labels are scheduling hints supplied by the authenticated owner/host configuration, not security capabilities; tool authorization remains independently enforced by the capability policy.
