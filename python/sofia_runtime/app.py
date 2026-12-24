@@ -11,7 +11,7 @@ from fastapi import FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from .army import ArmyConflictError, ArmyDefinition, ArmyNotFoundError, SQLiteArmyStore
-from .army_metrics import SQLiteArmyMetricsStore, build_agent_recommendations
+from .army_metrics import (\n    SQLiteArmyMetricsStore, build_agent_recommendations, build_capability_matches,\n)
 from .audit import SQLiteHMACAuditSink
 from .approvals import SQLiteApprovalStore
 from .brain import PlanVerifier
@@ -45,6 +45,11 @@ class ApprovalDecisionRequest(BaseModel):
 class ArmyExecuteRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     task: str = Field(min_length=1, max_length=20_000)
+
+
+class ArmyMatchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    task_type: str = Field(min_length=1, max_length=100, pattern=r"^[\w][\w .-]*$")
 
 
 class JobSubmitRequest(BaseModel):
@@ -416,6 +421,27 @@ def create_app(
             "metrics": metrics,
             "recommendations": build_agent_recommendations(metrics, allowed_agent_ids),
             "selection_policy": "advisory_only",
+        }
+
+    @application.post("/v1/armies/{army_id}/match", tags=["armies"])
+    async def match_army_capabilities(
+        army_id: str,
+        request: ArmyMatchRequest,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        """Return advisory capability matches from the caller's own army only."""
+        principal_id = authenticated_principal(authorization)
+        try:
+            record = await get_army_store().get(principal_id, army_id)
+        except ArmyNotFoundError:
+            raise HTTPException(status_code=404, detail="Army not found") from None
+        metrics = await get_army_metrics_store().summary(
+            owner_id=principal_id, army_id=army_id,
+        )
+        agents = [agent.model_dump() for agent in record["definition"].agents]
+        return {
+            "army_id": army_id,
+            **build_capability_matches(agents, request.task_type, metrics),
         }
 
     @application.post("/v1/armies/{army_id}/execute", status_code=202, tags=["armies"])

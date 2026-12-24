@@ -171,3 +171,80 @@ def build_agent_recommendations(
         "advisory_only": True,
         "execution_order_changed": False,
     }
+
+
+
+def build_capability_matches(
+    agents: list[dict[str, Any]],
+    task_type: str,
+    metrics: list[dict[str, Any]] | None = None,
+    *,
+    min_attempts: int = 3,
+) -> dict[str, Any]:
+    """Match declared capabilities exactly; observed outcomes are a secondary tie-breaker."""
+    if not isinstance(task_type, str) or not task_type.strip() or len(task_type) > 100:
+        raise ValueError("task_type must be a non-empty string of at most 100 characters")
+    if not 1 <= min_attempts <= 100:
+        raise ValueError("min_attempts must be between 1 and 100")
+
+    requested = " ".join(task_type.casefold().split())
+    metric_by_id = {
+        item.get("agent_id"): item for item in (metrics or [])
+        if isinstance(item, dict) and isinstance(item.get("agent_id"), str)
+    }
+    matches: list[dict[str, Any]] = []
+    without_capability: list[str] = []
+    for position, agent in enumerate(agents):
+        if not isinstance(agent, dict) or not isinstance(agent.get("id"), str):
+            continue
+        labels = agent.get("capability_labels", [])
+        if not isinstance(labels, list):
+            labels = []
+        declared = [
+            label.strip() for label in labels
+            if isinstance(label, str) and label.strip()
+        ]
+        matched = [label for label in declared if " ".join(label.casefold().split()) == requested]
+        if not matched:
+            if not declared:
+                without_capability.append(agent["id"])
+            continue
+        observed = metric_by_id.get(agent["id"], {})
+        attempts = observed.get("attempts", 0)
+        if not isinstance(attempts, int) or attempts < 0:
+            attempts = 0
+        has_evidence = attempts >= min_attempts
+        matches.append({
+            "agent_id": agent["id"],
+            "name": agent.get("name", ""),
+            "role": agent.get("role", ""),
+            "matched_capabilities": matched,
+            "observed_attempts": attempts,
+            "performance_tiebreaker": ({
+                "completion_rate": float(observed.get("completion_rate", 0.0)),
+                "average_duration_ms": int(observed.get("average_duration_ms", 0)),
+            } if has_evidence else None),
+            "_position": position,
+        })
+    matches.sort(key=lambda item: (
+        -(item["performance_tiebreaker"]["completion_rate"]
+          if item["performance_tiebreaker"] is not None else -1.0),
+        item["performance_tiebreaker"]["average_duration_ms"]
+        if item["performance_tiebreaker"] is not None else 2**63 - 1,
+        item["_position"],
+    ))
+    for rank, item in enumerate(matches, start=1):
+        item["rank"] = rank
+        item.pop("_position")
+    return {
+        "task_type": task_type.strip(),
+        "matches": matches,
+        "agents_without_declared_capabilities": without_capability,
+        "no_match": not matches,
+        "minimum_attempts_for_performance": min_attempts,
+        "matching_policy": "exact_declared_capability",
+        "performance_is_secondary": True,
+        "advisory_only": True,
+        "execution_order_changed": False,
+        "permissions_or_approvals_bypassed": False,
+    }

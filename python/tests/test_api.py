@@ -686,3 +686,48 @@ def test_army_performance_endpoint_exposes_advisory_ranking_only(tmp_path):
         army_store=army_store,
     ))
     assert other.get("/v1/armies/army-one/performance", headers=auth()).status_code == 404
+
+
+
+def test_army_capability_match_endpoint_is_authenticated_and_owner_scoped(tmp_path):
+    from sofia_runtime.army import SQLiteArmyStore
+    from sofia_runtime.army_metrics import SQLiteArmyMetricsStore
+
+    army_store = SQLiteArmyStore(str(tmp_path / "armies.sqlite3"))
+    client = TestClient(create_app(
+        settings(state_dir=str(tmp_path)), army_store=army_store,
+    ))
+    payload = _army_payload()
+    payload["agents"][0]["capability_labels"] = ["research"]
+    assert client.post("/v1/armies", headers=auth(), json=payload).status_code == 201
+    metrics = SQLiteArmyMetricsStore(str(tmp_path / "armies.sqlite3"))
+    for _ in range(3):
+        asyncio.run(metrics.record(
+            owner_id="test-owner", army_id="army-one", agent_id="lead",
+            phase="execution", status="completed", duration_ms=90,
+        ))
+    matched = client.post(
+        "/v1/armies/army-one/match", headers=auth(),
+        json={"task_type": "research"},
+    )
+    assert matched.status_code == 200
+    result = matched.json()
+    assert result["matches"][0]["agent_id"] == "lead"
+    assert result["matches"][0]["performance_tiebreaker"]["completion_rate"] == 1.0
+    assert result["advisory_only"] is True
+    assert result["permissions_or_approvals_bypassed"] is False
+    assert client.post(
+        "/v1/armies/army-one/match", json={"task_type": "research"},
+    ).status_code == 401
+    assert client.post(
+        "/v1/armies/army-one/match", headers=auth(),
+        json={"task_type": "research", "owner_id": "forged"},
+    ).status_code == 422
+    other = TestClient(create_app(
+        settings(api_principal_id="other-owner", state_dir=str(tmp_path / "other")),
+        army_store=army_store,
+    ))
+    assert other.post(
+        "/v1/armies/army-one/match", headers=auth(),
+        json={"task_type": "research"},
+    ).status_code == 404

@@ -126,3 +126,38 @@ def test_execution_plan_rejects_missing_child_and_cycles():
     cyclic = definition("cycle", children=["cycle"])
     with pytest.raises(ValueError, match="cycle"):
         build_execution_plan("cycle", {"cycle": cyclic})
+
+
+
+def test_capability_matching_uses_declared_labels_and_performance_only_as_tiebreaker():
+    from sofia_runtime.army_metrics import build_capability_matches
+
+    agents = [
+        {"id": "first", "name": "First", "role": "analyst", "capability_labels": ["research"]},
+        {"id": "second", "name": "Second", "role": "researcher", "capability_labels": ["research"]},
+        {"id": "unknown", "name": "Unknown", "role": "generalist", "capability_labels": ["writing"]},
+        {"id": "legacy", "name": "Legacy", "role": "generalist"},
+    ]
+    metrics = [
+        {"agent_id": "first", "attempts": 2, "completion_rate": 1.0, "average_duration_ms": 1},
+        {"agent_id": "second", "attempts": 5, "completion_rate": 0.8, "average_duration_ms": 100},
+    ]
+    result = build_capability_matches(agents, " Research ", metrics)
+    assert [item["agent_id"] for item in result["matches"]] == ["second", "first"]
+    assert result["matches"][0]["performance_tiebreaker"]["completion_rate"] == 0.8
+    assert result["matches"][1]["performance_tiebreaker"] is None
+    assert result["agents_without_declared_capabilities"] == ["legacy"]
+    assert result["no_match"] is False
+    assert result["advisory_only"] is True
+    assert result["execution_order_changed"] is False
+    assert all(item["agent_id"] != "unknown" for item in result["matches"])
+
+
+def test_capability_matching_is_exact_and_handles_no_match():
+    from sofia_runtime.army_metrics import build_capability_matches
+
+    result = build_capability_matches([
+        {"id": "agent", "capability_labels": ["data-analysis"]},
+    ], "analysis")
+    assert result["matches"] == []
+    assert result["no_match"] is True
