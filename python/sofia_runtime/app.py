@@ -10,7 +10,10 @@ from typing import Any
 from fastapi import FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from .army import ArmyConflictError, ArmyDefinition, ArmyNotFoundError, SQLiteArmyStore, build_execution_plan
+from .army import (
+    ArmyConflictError, ArmyDefinition, ArmyNotFoundError, SQLiteArmyStore,
+    build_execution_plan,
+)
 from .audit import SQLiteHMACAuditSink
 from .approvals import SQLiteApprovalStore
 from .audit import SQLiteHMACAuditSink
