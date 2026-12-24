@@ -314,7 +314,7 @@ async def test_agent_task_persists_priority_and_resource_requirements():
     store = FakeStore()
     result = await AgentArmy(store).create_team(
         owner_principal_id="owner", parent_policy=CapabilityPolicy(),
-        agents=(AgentSpec("lead", "Coordinator"), AgentSpec("gpu-worker", "GPU worker", parent_agent_id="lead")),
+        agents=(AgentSpec("lead", "Coordinator"), AgentSpec("gpu-worker", "GPU worker", parent_agent_id="lead", labels=("gpu", "cuda"))),
         tasks=(AgentTask("gpu-worker", "Run model inference", priority=80,
                          required_labels=("gpu", "cuda")),),
     )
