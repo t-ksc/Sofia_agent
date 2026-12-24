@@ -124,6 +124,17 @@ AgentTask(
 
 Resource-aware placement and leader result synthesis are not implemented yet.
 
+## Durable retries and execution deadlines
+
+Each durable job supports a bounded execution deadline and opt-in retry policy.
+Retries require `retry_safe=True`, are limited to 1–10 total attempts, and use
+persisted exponential backoff capped at 60 seconds. Default behavior is one
+attempt. A timeout is treated as a failure; it is retried only when the task
+author explicitly asserts repeat safety. Worker lease expiry is different:
+its outcome is uncertain and is never retried automatically, even when the
+job is marked retry-safe. Use owner reconciliation after checking external
+systems for side effects.
+
 ## Agent liveness and supervision
 
 The durable Agent Directory records an owner-scoped heartbeat for each active
