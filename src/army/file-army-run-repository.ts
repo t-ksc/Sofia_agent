@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { chmod, link, mkdir, open, readFile, readdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import type { ArmyRunRecord, ArmyRunRepository } from "./army-run-types.js";
+import { redactSecrets } from "../security/guard.js";
 
 const MAX_RECORD_BYTES = 2_000_000;
 const digest = (value: string): string => createHash("sha256").update(value).digest("hex");
@@ -77,7 +78,7 @@ export class FileArmyRunRepository implements ArmyRunRepository {
     const temporary = path.join(directory, "." + randomUUID() + ".tmp");
     try {
       const handle = await open(temporary, "wx", 0o600);
-      try { await handle.writeFile(JSON.stringify(record), "utf8"); await handle.sync(); }
+      try { await handle.writeFile(JSON.stringify(redactSecrets(record)), "utf8"); await handle.sync(); }
       finally { await handle.close(); }
       if (createOnly) await link(temporary, target);
       else await rename(temporary, target);
