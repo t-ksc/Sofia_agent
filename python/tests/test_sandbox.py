@@ -84,3 +84,26 @@ def test_sandbox_rejects_blocked_path_symlinks(tmp_path):
     runner = _runner(tmp_path)
     with pytest.raises(PermissionError, match="symlinks"):
         runner.build_command(["python", "-V"], str(tmp_path))
+
+
+
+def test_sandbox_rejects_symlinked_parent_of_blocked_path(tmp_path):
+    outside = tmp_path.parent / "outside-secret-dir"
+    outside.mkdir()
+    (outside / "secrets").mkdir()
+    (tmp_path / ".sofia").symlink_to(outside, target_is_directory=True)
+    runner = _runner(tmp_path)
+    with pytest.raises(PermissionError, match="symlinks"):
+        runner.build_command(["python", "-V"], str(tmp_path))
+
+
+def test_sandbox_rejects_root_service_identity(tmp_path, monkeypatch):
+    monkeypatch.setattr("sofia_runtime.sandbox.os.geteuid", lambda: 0)
+    bwrap = tmp_path / "bwrap"
+    prlimit = tmp_path / "prlimit"
+    bwrap.write_text("placeholder", encoding="utf-8")
+    prlimit.write_text("placeholder", encoding="utf-8")
+    bwrap.chmod(0o755)
+    prlimit.chmod(0o755)
+    with pytest.raises(SandboxUnavailableError, match="non-root"):
+        BubblewrapProcessRunner(bwrap_path=str(bwrap), prlimit_path=str(prlimit))
