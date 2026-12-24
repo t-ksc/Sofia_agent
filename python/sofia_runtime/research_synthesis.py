@@ -28,10 +28,16 @@ class ResearchClaim:
 
 
 @dataclass(frozen=True, slots=True)
+class ResearchDisagreement:
+    statement: str
+    evidence_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class ResearchSynthesis:
     status: str
     claims: tuple[ResearchClaim, ...]
-    disagreements: tuple[str, ...]
+    disagreements: tuple[ResearchDisagreement, ...]
     limitations: tuple[str, ...]
     evidence_count: int
     provider_error: str | None = None
@@ -40,7 +46,7 @@ class ResearchSynthesis:
         return {
             "status": self.status,
             "claims": [asdict(claim) for claim in self.claims],
-            "disagreements": list(self.disagreements),
+            "disagreements": [asdict(item) for item in self.disagreements],
             "limitations": list(self.limitations),
             "evidence_count": self.evidence_count,
             "provider_error": self.provider_error,
@@ -113,7 +119,8 @@ class ResearchSynthesizer:
             "evidence_ids (non-empty array of supplied evidence_id values), uncertainty "
             "(string). Every factual assertion must be a separate claim with citations. "
             "Do not invent facts, sources, dates, or evidence IDs. Preserve genuine conflicts "
-            "as separate claims and describe them in disagreements. Mark forecasts and "
+            "as separate claims and describe them in disagreements as objects with statement "
+            "and evidence_ids. Mark forecasts and "
             "inferences explicitly; do not present them as facts. If evidence is insufficient, "
             "return no claim rather than guessing."
         )
@@ -173,11 +180,20 @@ class ResearchSynthesizer:
                     evidence_ids=tuple(evidence_ids),
                     uncertainty=uncertainty.strip(),
                 ))
-            disagreements: list[str] = []
+            disagreements: list[ResearchDisagreement] = []
             for value in raw_disagreements:
-                if not isinstance(value, str) or len(value) > 1000:
-                    raise ResearchSynthesisError("Disagreement entries must be bounded strings")
-                disagreements.append(value.strip())
+                if not isinstance(value, dict):
+                    raise ResearchSynthesisError("Disagreements must be structured objects")
+                statement = value.get("statement")
+                evidence_ids = value.get("evidence_ids")
+                if not isinstance(statement, str) or not statement.strip() or len(statement) > 1000:
+                    raise ResearchSynthesisError("Disagreement statement is missing or too long")
+                if (not isinstance(evidence_ids, list) or not evidence_ids
+                        or any(not isinstance(item_id, str) for item_id in evidence_ids)):
+                    raise ResearchSynthesisError("Every disagreement requires evidence IDs")
+                if len(set(evidence_ids)) != len(evidence_ids) or not set(evidence_ids) <= known_ids:
+                    raise ResearchSynthesisError("Disagreement cites unknown or duplicate evidence IDs")
+                disagreements.append(ResearchDisagreement(statement.strip(), tuple(evidence_ids)))
             return ResearchSynthesis(
                 status="complete",
                 claims=tuple(claims),
