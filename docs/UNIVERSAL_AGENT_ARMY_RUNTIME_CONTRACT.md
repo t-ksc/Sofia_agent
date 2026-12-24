@@ -33,9 +33,11 @@ so callers do not mistake declarative fields for active runtime controls.
   adapter path.
 - Capability-based dynamic allocation keeps the root commander and selects only
   agents that explicitly declare the requested capability. When owner-scoped
-  execution history is available, completion rate and duration rank specialists
-  only after a minimum evidence threshold; otherwise original plan order is
-  preserved. Historical metrics never grant permissions or change tool access.
+  execution/rework history is available, completion rate and duration rank
+  specialists only after a minimum evidence threshold; otherwise original plan
+  order is preserved. Commander supervision observations are stored separately
+  and excluded from execution-performance evidence. Historical metrics never
+  grant permissions or change tool access.
 - Provider request/token admission is enforced before each model invocation for
   composed planner and verifier providers, including profile-resolved Army
   brains. Actual provider-reported token usage settles the reservation; definite
