@@ -528,7 +528,11 @@ def test_job_reconciliation_endpoint_is_owner_authenticated_and_requires_explici
         job["id"], worker_id="old-worker", army_id="army-a", step_id="army-a:lead",
     ))
     import time
-    time.sleep(0.03)
+    with store._connect() as db:
+        db.execute(
+            "UPDATE sofia_jobs SET lease_expires_at=? WHERE id=?",
+            (time.time() - 1, job["id"]),
+        )
     assert asyncio.run(store.claim_next(worker_id="reaper", lease_seconds=30)) is None
 
     client = TestClient(create_app(settings(state_dir=str(tmp_path)), job_store=store))
@@ -563,7 +567,7 @@ def test_job_recovery_inspection_is_owner_scoped_sanitized_and_read_only(tmp_pat
         "private task text must not leak", principal_id="test-owner",
         payload={"kind": "army_execution", "army_id": "army-a", "secret": "payload-secret"},
     ))
-    assert asyncio.run(store.claim(job["id"], worker_id="old-worker", lease_seconds=0.01))
+    assert asyncio.run(store.claim(job["id"], worker_id="old-worker", lease_seconds=30))
     assert asyncio.run(store.checkpoint_step_started(
         job["id"], worker_id="old-worker", army_id="army-a", step_id="army-a:lead",
     ))
