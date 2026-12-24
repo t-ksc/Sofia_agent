@@ -483,3 +483,47 @@ def test_brain_cancellation_interrupts_recovery_planner() -> None:
         assert planner.recovery_stopped.is_set()
 
     asyncio.run(scenario())
+
+
+def test_brain_reconciles_browser_navigation_after_lost_acknowledgement() -> None:
+    class BrowserPlanner:
+        def __init__(self):
+            self.calls = 0
+
+        async def plan(self, _task, *, available_tools):
+            self.calls += 1
+            return ExecutionPlan("initial", "open example", (
+                PlanStep("goto-example", "navigate", ToolCall(
+                    "browser.goto", {"page_id": "page-1", "url": "https://example.com"},
+                )),
+            ))
+
+    state = {"url": "about:blank"}
+    async def navigate(_input, _context):
+        state["url"] = "https://example.com/"
+        raise RuntimeError("navigation acknowledgement lost after commit")
+
+    async def observe(_input, _context):
+        return {"url": state["url"], "title": "Example Domain", "content": "Example"}
+
+    browser_tools = [
+        SofiaTool("browser.goto", "Navigate", {
+            "type": "object", "properties": {
+                "page_id": {"type": "string"}, "url": {"type": "string"},
+            }, "required": ["page_id", "url"], "additionalProperties": False,
+        }, navigate),
+        SofiaTool("browser.observe", "Observe", {
+            "type": "object", "properties": {"page_id": {"type": "string"}},
+            "required": ["page_id"], "additionalProperties": False,
+        }, observe),
+    ]
+    planner = BrowserPlanner()
+    gateway = RegistryToolGateway(
+        registry=ToolRegistry(browser_tools),
+        policy=ExecutionPolicy(allow_network=True, allow_browser=True, allowed_hosts=("example.com",)),
+    )
+    result = asyncio.run(SofiaBrain(planner=planner, gateway=gateway).run("open example.com"))
+    assert result.completed
+    assert result.observations[0]["ok"] is True
+    assert result.observations[0]["reconciled"] is True
+    assert planner.calls == 1
