@@ -81,3 +81,51 @@ def test_digest_reads_persistent_evidence_store(tmp_path):
     assert body["item_count"] == 1
     assert body["items"][0]["source_id"] == "test-source"
     assert len(body["items"][0]["evidence_hash"]) == 64
+
+
+def test_intelligence_search_is_authenticated_and_returns_evidence_provenance(tmp_path):
+    source = IntelligenceSource(
+        source_id="test-source",
+        name="Test Source",
+        feed_url="https://example.org/feed.xml",
+        allowed_host="example.org",
+        topics=("agent",),
+        enabled=True,
+    )
+    store = WorldIntelligenceStore(tmp_path / "world.sqlite3")
+    store.add_items(source, [{
+        "title": "Agent security research",
+        "url": "https://example.org/article",
+        "summary": "A research update",
+        "published_at": None,
+    }], "2026-12-24T00:00:00+00:00")
+    client = TestClient(create_app(
+        make_settings(tmp_path),
+        world_intelligence_sources=(source,),
+        world_intelligence_store=store,
+    ))
+
+    unauthorized = client.get("/v1/intelligence/search", params={"q": "agent"})
+    assert unauthorized.status_code == 401
+
+    response = client.get(
+        "/v1/intelligence/search",
+        params={"q": "agent security"},
+        headers={"Authorization": "Bearer test-secret"},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["result_count"] == 1
+    assert body["items"][0]["source_id"] == "test-source"
+    assert len(body["items"][0]["evidence_hash"]) == 64
+    assert body["scope"] == "most recent 500 stored evidence records"
+
+
+def test_intelligence_search_rejects_query_without_search_terms(tmp_path):
+    client = TestClient(create_app(make_settings(tmp_path)))
+    response = client.get(
+        "/v1/intelligence/search",
+        params={"q": "!!"},
+        headers={"Authorization": "Bearer test-secret"},
+    )
+    assert response.status_code == 422
