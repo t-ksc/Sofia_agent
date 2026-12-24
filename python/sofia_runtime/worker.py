@@ -5,11 +5,13 @@ import asyncio
 import logging
 import json
 import uuid
+import time
 from dataclasses import asdict
 from typing import Any
 
 from .jobs import SQLiteJobStore
 from .army import ArmyDefinition, SQLiteArmyStore, build_execution_plan
+from .army_metrics import SQLiteArmyMetricsStore
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +44,23 @@ class DurableWorker:
         self.lease_seconds = lease_seconds
         self.heartbeat_interval = interval
         self.army_store = army_store
+        self.army_metrics_store: SQLiteArmyMetricsStore | None = None
 
+
+    async def _record_army_metric(self, *, owner_id: str, army_id: str, agent_id: str, phase: str, status: str, started: float) -> None:
+        if self.army_store is None:
+            return
+        if self.army_metrics_store is None:
+            self.army_metrics_store = SQLiteArmyMetricsStore(self.army_store.database)
+        try:
+            await self.army_metrics_store.record(
+                owner_id=owner_id, army_id=army_id, agent_id=agent_id,
+                phase=phase, status=status,
+                duration_ms=max(0, int((time.monotonic() - started) * 1000)),
+            )
+        except Exception:
+            # Metrics are observational and must never fail an authorized task.
+            logger.exception("Could not persist Agent Army performance metric")
 
     async def _run_army(self, job: dict[str, Any], cancelled: asyncio.Event) -> dict[str, Any]:
         """Run an owner-scoped army sequentially through the same guarded Brain."""
@@ -100,6 +118,7 @@ class DurableWorker:
                 "authorization, policy, approval, and audit controls remain mandatory. "
                 "Do not claim another agent's work as your own."
             )
+            started = time.monotonic()
             result = await self.brain.run(
                 agent_task, principal_id=principal_id,
                 run_id=f"{job['id']}:army:{index}", cancelled=cancelled,
@@ -123,6 +142,10 @@ class DurableWorker:
             })
             failed = getattr(result, "completed", None) is False or (
                 isinstance(result, dict) and result.get("completed") is False
+            )
+            await self._record_army_metric(
+                owner_id=principal_id, army_id=step["army_id"], agent_id=step["agent_id"],
+                phase="execution", status="failed" if failed else "completed", started=started,
             )
             if failed:
                 return {
@@ -214,6 +237,7 @@ class DurableWorker:
                 "Use only the existing Sofia Brain tools and normal authorization, "
                 "policy, approval, and audit controls. This is the only rework pass."
             )
+            started = time.monotonic()
             result = await self.brain.run(
                 rework_task, principal_id=principal_id,
                 run_id=f"{job['id']}:army:rework:{rework_index}", cancelled=cancelled,
@@ -237,6 +261,10 @@ class DurableWorker:
             })
             failed = getattr(result, "completed", None) is False or (
                 isinstance(result, dict) and result.get("completed") is False
+            )
+            await self._record_army_metric(
+                owner_id=principal_id, army_id=step["army_id"], agent_id=agent_id,
+                phase="rework", status="failed" if failed else "completed", started=started,
             )
             if failed:
                 return {

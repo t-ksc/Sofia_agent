@@ -115,6 +115,9 @@ def create_app(
             application.state.army_store = armies
         return armies
 
+    def get_army_metrics_store() -> SQLiteArmyMetricsStore:
+        return SQLiteArmyMetricsStore(str(Path(runtime_settings.state_dir) / "armies.sqlite3"))
+
     def get_event_store() -> SQLiteRunEventStore:
         nonlocal run_events
         if run_events is None:
@@ -180,6 +183,8 @@ def create_app(
         raise ValueError("API and DurableWorker must share the same SQLiteJobStore instance")
     if active_worker is not None and getattr(active_worker, "army_store", None) is None:
         active_worker.army_store = get_army_store()
+    if active_worker is not None:
+        active_worker.army_metrics_store = get_army_metrics_store()
     application = FastAPI(title="Sofia Agent", version="0.5.0")
     application.state.settings = runtime_settings
     application.state.gateway = gateway
@@ -389,6 +394,25 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return {"id": army_id, "archived": True}
+
+    @application.get("/v1/armies/{army_id}/performance", tags=["armies"])
+    async def army_performance(
+        army_id: str,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        """Return owner-scoped observed execution metrics, never inferred accuracy."""
+        principal_id = authenticated_principal(authorization)
+        try:
+            await get_army_store().get(principal_id, army_id)
+        except ArmyNotFoundError:
+            raise HTTPException(status_code=404, detail="Army not found") from None
+        return {
+            "army_id": army_id,
+            "metrics": await get_army_metrics_store().summary(
+                owner_id=principal_id, army_id=army_id,
+            ),
+            "selection_policy": "advisory_only",
+        }
 
     @application.post("/v1/armies/{army_id}/execute", status_code=202, tags=["armies"])
     async def execute_army(

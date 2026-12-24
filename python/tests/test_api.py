@@ -592,3 +592,49 @@ def test_readiness_reports_missing_sandbox_when_shell_is_enabled(tmp_path):
     response = TestClient(app).get("/ready")
     assert response.status_code == 200
     assert "isolated_process_sandbox" in response.json()["missing"]
+
+
+
+def test_army_performance_metrics_are_owner_scoped_and_advisory(tmp_path):
+    from sofia_runtime.army_metrics import SQLiteArmyMetricsStore
+
+    store = SQLiteArmyMetricsStore(str(tmp_path / "metrics.sqlite3"))
+    asyncio.run(store.record(
+        owner_id="owner-a", army_id="army-a", agent_id="analyst",
+        phase="execution", status="completed", duration_ms=120,
+    ))
+    asyncio.run(store.record(
+        owner_id="owner-a", army_id="army-a", agent_id="analyst",
+        phase="rework", status="failed", duration_ms=240,
+    ))
+    asyncio.run(store.record(
+        owner_id="owner-b", army_id="army-a", agent_id="analyst",
+        phase="execution", status="completed", duration_ms=50,
+    ))
+
+    rows = asyncio.run(store.summary(owner_id="owner-a", army_id="army-a"))
+    assert len(rows) == 1
+    assert rows[0]["attempts"] == 2
+    assert rows[0]["completed"] == 1
+    assert rows[0]["failed"] == 1
+    assert rows[0]["rework_attempts"] == 1
+    assert rows[0]["completion_rate"] == 0.5
+    assert "not a measure of semantic accuracy" in rows[0]["evidence"]
+    assert asyncio.run(store.summary(owner_id="owner-b", army_id="army-a"))[0]["attempts"] == 1
+    assert asyncio.run(store.summary(owner_id="owner-c", army_id="army-a")) == []
+
+
+def test_army_metrics_reject_invalid_values(tmp_path):
+    from sofia_runtime.army_metrics import SQLiteArmyMetricsStore
+
+    store = SQLiteArmyMetricsStore(str(tmp_path / "metrics.sqlite3"))
+    with pytest.raises(ValueError):
+        asyncio.run(store.record(
+            owner_id="owner", army_id="army", agent_id="agent",
+            phase="permission-escalation", status="completed", duration_ms=1,
+        ))
+    with pytest.raises(ValueError):
+        asyncio.run(store.record(
+            owner_id="owner", army_id="army", agent_id="agent",
+            phase="execution", status="completed", duration_ms=-1,
+        ))
