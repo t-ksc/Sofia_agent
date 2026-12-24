@@ -17,6 +17,7 @@ from .army_metrics import (
 from .audit import SQLiteHMACAuditSink
 from .approvals import SQLiteApprovalStore
 from .brain import PlanVerifier
+from .budget import BudgetExceededError, BudgetPolicy, SQLiteBudgetLedger
 from .config import Settings
 from .events import SQLiteRunEventStore
 from .jobs import SQLiteJobStore
@@ -32,6 +33,13 @@ from .worker import DurableWorker
 class RunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     task: str = Field(min_length=1, max_length=20_000)
+
+
+class BudgetPolicyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    window_seconds: int = Field(ge=1, le=31_536_000)
+    max_requests: int | None = Field(default=None, ge=0)
+    max_tokens: int | None = Field(default=None, ge=0)
 
 
 class ArmyUpdateRequest(BaseModel):
@@ -82,6 +90,7 @@ def create_app(
     runtime_settings = settings or Settings()
     run_events = event_store
     usage_ledger: SQLiteProviderUsageLedger | None = None
+    budget_ledger: SQLiteBudgetLedger | None = None
     armies = army_store
     project_runtime = None
     persistent_audit = None
@@ -157,6 +166,42 @@ def create_app(
             application.state.provider_usage = usage_ledger
         return usage_ledger
 
+    def get_budget_ledger() -> SQLiteBudgetLedger:
+        nonlocal budget_ledger
+        if budget_ledger is None:
+            budget_ledger = SQLiteBudgetLedger(
+                str(Path(runtime_settings.state_dir) / "provider-budget.sqlite3")
+            )
+            application.state.provider_budget = budget_ledger
+        return budget_ledger
+
+    async def reserve_provider_budget(event: dict[str, Any]) -> str:
+        principal_id = event["principal_id"]
+        reservation_id = event["reservation_id"]
+        try:
+            await get_budget_ledger().reserve(
+                owner_id=principal_id,
+                reservation_id=reservation_id,
+                request_units=1,
+                reserved_tokens=event["reserved_tokens"],
+            )
+        except BudgetExceededError as exc:
+            raise HTTPException(status_code=429, detail=str(exc)) from exc
+        return reservation_id
+
+    async def settle_provider_budget(event: dict[str, Any]) -> None:
+        await get_budget_ledger().settle(
+            owner_id=event["principal_id"],
+            reservation_id=event["reservation_id"],
+            actual_tokens=event["actual_tokens"],
+        )
+
+    async def release_provider_budget(event: dict[str, Any]) -> None:
+        await get_budget_ledger().release(
+            owner_id=event["principal_id"],
+            reservation_id=event["reservation_id"],
+        )
+
     async def persist_provider_usage(event: dict[str, Any]) -> None:
         principal_id = event.get("principal_id")
         if not isinstance(principal_id, str) or not principal_id.strip():
@@ -183,9 +228,15 @@ def create_app(
         provider = getattr(planner, "provider", None)
         if provider is not None and hasattr(provider, "on_usage"):
             provider.on_usage = persist_provider_usage
+            provider.on_budget_reserve = reserve_provider_budget
+            provider.on_budget_settle = settle_provider_budget
+            provider.on_budget_release = release_provider_budget
         verifier_provider = getattr(getattr(target_brain, "verifier", None), "provider", None)
         if verifier_provider is not None and hasattr(verifier_provider, "on_usage"):
             verifier_provider.on_usage = persist_provider_usage
+            verifier_provider.on_budget_reserve = reserve_provider_budget
+            verifier_provider.on_budget_settle = settle_provider_budget
+            verifier_provider.on_budget_release = release_provider_budget
 
     composed_brain = brain
     if composed_brain is None and gateway is not None and runtime_settings.model_is_configured:
@@ -367,6 +418,26 @@ def create_app(
             run_id, principal_id=principal_id, after=after, limit=limit,
         )
         return {"run_id": run_id, "events": events}
+
+    @application.get("/v1/budget", tags=["budget"])
+    async def get_budget(
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal_id = authenticated_principal(authorization)
+        return await get_budget_ledger().snapshot(owner_id=principal_id)
+
+    @application.put("/v1/budget", tags=["budget"])
+    async def configure_budget(
+        request: BudgetPolicyRequest,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal_id = authenticated_principal(authorization)
+        return await get_budget_ledger().configure(BudgetPolicy(
+            owner_id=principal_id,
+            window_seconds=request.window_seconds,
+            max_requests=request.max_requests,
+            max_tokens=request.max_tokens,
+        ))
 
     @application.get("/v1/runs/{run_id}/usage", tags=["agent"])
     async def get_run_usage(
