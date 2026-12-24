@@ -251,3 +251,40 @@ def test_agent_team_api_requires_configured_army(tmp_path):
         },
     )
     assert response.status_code == 503
+
+
+
+def test_agent_team_api_supports_automatic_role_and_label_based_assignment(tmp_path):
+    import asyncio
+    from sofia_runtime.army import AgentArmy
+    from sofia_runtime.jobs import SQLiteJobStore
+
+    store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+    army = AgentArmy(store)
+    app = create_app(settings(state_dir=str(tmp_path)), brain=FakeBrain(), agent_army=army)
+    client = TestClient(app)
+    response = client.post(
+        "/v1/teams",
+        headers={"Authorization": "Bearer test-token"},
+        json={
+            "agents": [
+                {"agent_id": "lead", "role": "Coordinator", "labels": ["general"]},
+                {
+                    "agent_id": "python-worker",
+                    "role": "Developer",
+                    "parent_agent_id": "lead",
+                    "labels": ["python", "coding"],
+                },
+            ],
+            "tasks": [{
+                "task": "Implement Python module",
+                "preferred_role": "Developer",
+                "required_labels": ["python"],
+                "max_agent_load": 4,
+            }],
+        },
+    )
+    assert response.status_code == 200
+    jobs = asyncio.run(store.list(principal_id="test-principal", limit=10))
+    assert len(jobs) == 1
+    assert jobs[0]["execution_principal_id"] == "python-worker"
