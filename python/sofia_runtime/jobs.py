@@ -285,8 +285,8 @@ class SQLiteJobStore:
     async def claim(self, job_id: str, *, worker_id: str, lease_seconds: float = 30) -> dict[str, Any] | None:
         if not worker_id.strip():
             raise ValueError("worker_id must not be empty")
-        if lease_seconds <= 0:
-            raise ValueError("lease_seconds must be positive")
+        if not math.isfinite(lease_seconds) or lease_seconds <= 0:
+            raise ValueError("lease_seconds must be a finite positive number")
         now = time.time()
         def write() -> dict[str, Any] | None:
             with self._connect() as db:
