@@ -419,7 +419,8 @@ class SQLiteJobStore:
         return await asyncio.to_thread(write)
 
     async def claim(self, job_id: str, *, worker_id: str, lease_seconds: float = 30,
-                    worker_labels: tuple[str, ...] | list[str] = ()) -> dict[str, Any] | None:
+                    worker_labels: tuple[str, ...] | list[str] = (),
+                    worker_capacity: Any = None) -> dict[str, Any] | None:
         if not worker_id.strip():
             raise ValueError("worker_id must not be empty")
         if lease_seconds <= 0:
@@ -473,6 +474,10 @@ class SQLiteJobStore:
                         expiry = row["lease_expires_at"]
                         if expiry is None or expiry <= now:
                             db.execute(
+                                """UPDATE sofia_job_resource_reservations SET state='uncertain',updated_at=?
+                                   WHERE job_id=? AND state='active'""", (now, job_id),
+                            )
+                            db.execute(
                                 """UPDATE sofia_jobs SET status='failed',updated_at=?,lease_owner=NULL,
                                    lease_expires_at=NULL,
                                    error='Worker lease expired; execution outcome is uncertain. Manual reconciliation required; automatic replay blocked.'
@@ -485,11 +490,22 @@ class SQLiteJobStore:
                     else:
                         db.rollback()
                     return None
-                db.execute(
+                from .resource_pool import ResourceVector
+                capacity = worker_capacity or ResourceVector()
+                if not self._reserve_resources_in_transaction(
+                    db, job_id, worker_id, capacity, now,
+                ):
+                    db.rollback()
+                    return None
+                cursor = db.execute(
                     """UPDATE sofia_jobs SET status='running',lease_owner=?,lease_expires_at=?,
                        updated_at=?,error=NULL,attempt_count=attempt_count+1 WHERE id=? AND status='queued'""",
                     (worker_id, now + lease_seconds, now, job_id),
                 )
+                if cursor.rowcount != 1:
+                    db.execute("DELETE FROM sofia_job_resource_reservations WHERE job_id=? AND state='active'", (job_id,))
+                    db.rollback()
+                    return None
                 db.commit()
             return self.get_sync(job_id)
         return await asyncio.to_thread(write)
@@ -547,6 +563,11 @@ class SQLiteJobStore:
                         (status, json.dumps(result, default=str) if result is not None else None,
                          error, now, job_id, worker_id, now),
                     )
+                if cursor.rowcount == 1:
+                    db.execute(
+                        "DELETE FROM sofia_job_resource_reservations WHERE job_id=? AND worker_id=? AND state='active'",
+                        (job_id, worker_id),
+                    )
                 db.commit()
                 return cursor.rowcount == 1
         return await asyncio.to_thread(write)
@@ -603,6 +624,11 @@ class SQLiteJobStore:
                          AND error LIKE 'Worker lease expired; execution outcome is uncertain.%'""",
                     (now, now, principal_id, note, job_id, principal_id),
                 )
+                if cursor.rowcount == 1:
+                    db.execute(
+                        "DELETE FROM sofia_job_resource_reservations WHERE job_id=? AND state='uncertain'",
+                        (job_id,),
+                    )
                 db.commit()
                 return cursor.rowcount == 1
         return await asyncio.to_thread(write)
