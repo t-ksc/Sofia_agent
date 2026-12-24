@@ -1,3 +1,4 @@
+import { SOFIA_PERSONA_INSTRUCTIONS } from "../persona/sofia-persona.js";
 import type {
   ChatMessage,
   ModelProvider,
@@ -313,12 +314,15 @@ export class SofiaModelGateway implements ModelProvider {
           },
           ...messages,
         ]
-      : messages;
+      : [
+          { role: "system", content: SOFIA_PERSONA_INSTRUCTIONS },
+          ...messages,
+        ];
     let endpoint: string;
     let requestHeaders: Record<string, string>;
     let body: Record<string, unknown>;
     if (protocol === "anthropic-messages") {
-      const converted = anthropicMessages(messages, brainStructuredOutput);
+      const converted = anthropicMessages(outboundMessages, brainStructuredOutput);
       endpoint = config.baseUrl.replace(/\/+$/, "") + "/messages";
       requestHeaders = {
         ...config.headers,
