@@ -102,6 +102,13 @@ export class SqliteReplayProtector {
       this.db.prepare(
         "DELETE FROM agent_message_replays WHERE namespace = ? AND expires_at <= ?",
       ).run(this.namespace, now);
+      const existing = this.db.prepare(
+        "SELECT 1 AS found FROM agent_message_replays WHERE namespace = ? AND nonce_hash = ?",
+      ).get(this.namespace, nonceHash);
+      if (existing) {
+        this.db.exec("COMMIT");
+        return false;
+      }
       const count = this.db.prepare(
         "SELECT COUNT(*) AS count FROM agent_message_replays WHERE namespace = ?",
       ).get(this.namespace) as { count: number };
@@ -112,12 +119,13 @@ export class SqliteReplayProtector {
         "INSERT OR IGNORE INTO agent_message_replays(namespace, nonce_hash, expires_at, created_at) VALUES (?, ?, ?, ?)",
       ).run(this.namespace, nonceHash, now + this.ttlMs, now);
       this.db.exec("COMMIT");
-      this.restrictPermissions();
-      return Number(result.changes) === 1;
+      if (Number(result.changes) !== 1) return false;
     } catch (error) {
       this.db.exec("ROLLBACK");
       throw error;
     }
+    this.restrictPermissions();
+    return true;
   }
 
   size(now = Date.now()): number {
