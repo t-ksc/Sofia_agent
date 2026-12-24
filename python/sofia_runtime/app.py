@@ -17,6 +17,7 @@ from .brain import PlanVerifier
 from .config import Settings
 from .events import SQLiteRunEventStore
 from .development import DevelopmentTaskError, DevelopmentTaskStore
+from .repository_intelligence import RepositoryScanner
 from .jobs import SQLiteJobStore
 from .model import create_brain
 from .runtime import compose_project_gateway
@@ -487,6 +488,20 @@ def create_app(
             )
             application.state.development_store = development_tasks
         return development_tasks
+
+    @application.post("/v1/development/scan", tags=["development"])
+    async def scan_repository(
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        authenticated_principal(authorization)
+        if not runtime_settings.tool_root.strip():
+            raise HTTPException(status_code=503, detail="Repository scan root is not configured")
+        try:
+            return await asyncio.to_thread(
+                RepositoryScanner().scan, runtime_settings.tool_root,
+            )
+        except (OSError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail="Repository scan could not be completed") from exc
 
     @application.post("/v1/development/proposals", status_code=201, tags=["development"])
     async def propose_development_task(
