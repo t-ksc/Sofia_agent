@@ -138,3 +138,52 @@ async def test_team_rejects_multiple_roots_and_hierarchy_cycles():
             ),
             tasks=(AgentTask("one", "Work"),),
         )
+
+
+@pytest.mark.asyncio
+async def test_child_agent_cannot_receive_capability_not_delegated_by_parent():
+    store = FakeStore()
+    owner_policy = CapabilityPolicy((CapabilityGrant(
+        "owner", "repo.read", frozenset({"repo-a"}), frozenset({Effect.READ}),
+    ),))
+    with pytest.raises(PermissionError):
+        await AgentArmy(store).create_team(
+            owner_principal_id="owner",
+            parent_policy=owner_policy,
+            agents=(
+                AgentSpec("lead", "Coordinator"),
+                AgentSpec("child", "Researcher", (
+                    CapabilityGrant("child", "repo.read", frozenset({"repo-a"}),
+                                    frozenset({Effect.READ})),
+                ), parent_agent_id="lead"),
+            ),
+            tasks=(AgentTask("child", "Read repository"),),
+        )
+    assert store.records == []
+
+
+@pytest.mark.asyncio
+async def test_child_agent_receives_only_capabilities_granted_to_parent():
+    store = FakeStore()
+    owner_policy = CapabilityPolicy((CapabilityGrant(
+        "owner", "repo.read", frozenset({"repo-a"}), frozenset({Effect.READ}),
+    ),))
+    result = await AgentArmy(store).create_team(
+        owner_principal_id="owner",
+        parent_policy=owner_policy,
+        agents=(
+            AgentSpec("lead", "Coordinator", (
+                CapabilityGrant("lead", "repo.read", frozenset({"repo-a"}),
+                                frozenset({Effect.READ})),
+            )),
+            AgentSpec("child", "Researcher", (
+                CapabilityGrant("child", "repo.read", frozenset({"repo-a"}),
+                                frozenset({Effect.READ})),
+            ), parent_agent_id="lead"),
+        ),
+        tasks=(AgentTask("child", "Read repository"),),
+    )
+    assert result.delegated_policies["child"].authorize(
+        principal_id="child", capability="repo.read",
+        scope="repo-a", effect=Effect.READ,
+    ).decision.value == "allow"
