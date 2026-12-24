@@ -11,6 +11,7 @@ import { validateAgentRunInput } from "./validation.js";
 import type { RunRecord } from "./run-record-store.js";
 import { CronScheduler, type CronScheduleInput } from "../brain/cron-scheduler.js";
 import { createUserMemoryEntry, type UserMemoryKind } from "../brain/user-memory.js";
+import { createOwnerOnlyDevelopmentService } from "../autonomy/github-development-owner-gate.js";
 
 interface ActiveRun {
   id: string;
@@ -296,6 +297,45 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
       if (!auth) return json(res, 401, { error: "unauthorized" }, origin, config);
 
       const requestUrl = new URL(req.url ?? "/", "http://sofia.local");
+
+      // Platform self-development is a separate owner-only control plane.
+      // It is deliberately not registered as an ordinary model/tool capability.
+      if (requestUrl.pathname === "/v1/platform/self-development") {
+        const selfDevelopment = config.selfDevelopment;
+        if (!selfDevelopment) return json(res, 404, { error: "not_found" }, origin, config);
+        if (req.method !== "POST") return json(res, 405, { error: "method_not_allowed" }, origin, config);
+        if (auth.keyId !== selfDevelopment.ownerKeyId ||
+            !auth.scopes.includes("platform:self-develop")) {
+          return json(res, 403, { error: "forbidden", requiredScope: "platform:self-develop" }, origin, config);
+        }
+        const raw = await body(req, maxBytes);
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+          return json(res, 400, { error: "invalid_self_development_request" }, origin, config);
+        }
+        const input = raw as Record<string, unknown>;
+        if (typeof input.issueId !== "string" ||
+            (input.runId !== undefined && typeof input.runId !== "string")) {
+          return json(res, 400, { error: "invalid_self_development_request" }, origin, config);
+        }
+        const controller = new AbortController();
+        req.on("aborted", () => controller.abort(new Error("Owner request aborted.")));
+        try {
+          const service = createOwnerOnlyDevelopmentService({
+            ownerSubject: selfDevelopment.ownerKeyId,
+            getPrincipal: async () => ({ subject: auth.keyId, authenticated: true }),
+            runtime: selfDevelopment.runtime,
+          });
+          const result = await service.run({
+            issueId: input.issueId,
+            ...(typeof input.runId === "string" ? { runId: input.runId } : {}),
+          }, controller.signal);
+          return json(res, 200, { result }, origin, config);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "Self-development request failed.";
+          if (message.startsWith("Forbidden:")) return json(res, 403, { error: "forbidden" }, origin, config);
+          return json(res, 400, { error: "self_development_rejected" }, origin, config);
+        }
+      }
       const isMemoryRequest = requestUrl.pathname === "/v1/memory" || requestUrl.pathname.startsWith("/v1/memory/");
       if (isMemoryRequest) {
         if (!deps.userMemoryStore) return json(res, 503, { error: "user_memory_unavailable" }, origin, config);
