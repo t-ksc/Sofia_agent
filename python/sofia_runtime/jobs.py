@@ -491,6 +491,14 @@ class SQLiteJobStore:
                          AND error LIKE 'Worker lease expired; execution outcome is uncertain.%'""",
                     (now, now, principal_id, note, job_id, principal_id),
                 )
+                if cursor.rowcount == 1:
+                    db.execute(
+                        """INSERT INTO sofia_job_attempts
+                           (job_id,principal_id,attempt_number,event,detail,created_at)
+                           SELECT id,principal_id,attempt_count,'reconciled_requeue',?,?
+                           FROM sofia_jobs WHERE id=? AND principal_id=?""",
+                        (note[:1000], now, job_id, principal_id),
+                    )
                 db.commit()
                 return cursor.rowcount == 1
         return await asyncio.to_thread(write)
