@@ -5,7 +5,7 @@ import asyncio
 import hmac
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from fastapi import FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
@@ -25,6 +25,7 @@ from .runtime import compose_project_gateway
 from .sandbox import BubblewrapProcessRunner
 from .security import ExecutionPolicy, load_policy_from_env
 from .tools import ApprovalHandler, AuditSink, RegistryToolGateway
+from .usage import ProviderUsage, SQLiteProviderUsageLedger
 from .worker import DurableWorker
 
 
@@ -75,10 +76,12 @@ def create_app(
     tool_policy: ExecutionPolicy | None = None,
     tool_approval: ApprovalHandler | None = None,
     tool_audit: AuditSink | None = None,
+    brain_resolver: Callable[[str], Any | None] | None = None,
 ) -> FastAPI:
     """Build the authenticated API and durable owner-scoped job queue."""
     runtime_settings = settings or Settings()
     run_events = event_store
+    usage_ledger: SQLiteProviderUsageLedger | None = None
     armies = army_store
     project_runtime = None
     persistent_audit = None
@@ -145,13 +148,56 @@ def create_app(
             run_id, principal_id=runtime_settings.api_principal_id, event=event,
         )
 
+    def get_usage_ledger() -> SQLiteProviderUsageLedger:
+        nonlocal usage_ledger
+        if usage_ledger is None:
+            usage_ledger = SQLiteProviderUsageLedger(
+                str(Path(runtime_settings.state_dir) / "provider-usage.sqlite3")
+            )
+            application.state.provider_usage = usage_ledger
+        return usage_ledger
+
+    async def persist_provider_usage(event: dict[str, Any]) -> None:
+        principal_id = event.get("principal_id")
+        if not isinstance(principal_id, str) or not principal_id.strip():
+            return
+        await get_usage_ledger().record(ProviderUsage(
+            principal_id=principal_id,
+            idempotency_key=str(event["idempotency_key"]),
+            provider=str(event["provider"]),
+            model=str(event["model"]),
+            run_id=str(event["run_id"]),
+            agent_id=event.get("agent_id"),
+            request_id=event.get("request_id"),
+            input_tokens=event.get("input_tokens"),
+            output_tokens=event.get("output_tokens"),
+            total_tokens=event.get("total_tokens"),
+            cost_amount=event.get("cost_amount"),
+            cost_currency=event.get("cost_currency"),
+        ))
+
+    def attach_usage_observer(target_brain: Any | None) -> None:
+        if target_brain is None:
+            return
+        planner = getattr(target_brain, "planner", None)
+        provider = getattr(planner, "provider", None)
+        if provider is not None and hasattr(provider, "on_usage"):
+            provider.on_usage = persist_provider_usage
+        verifier_provider = getattr(getattr(target_brain, "verifier", None), "provider", None)
+        if verifier_provider is not None and hasattr(verifier_provider, "on_usage"):
+            verifier_provider.on_usage = persist_provider_usage
+
     composed_brain = brain
     if composed_brain is None and gateway is not None and runtime_settings.model_is_configured:
         composed_brain = create_brain(
             runtime_settings, gateway, verifier=verifier, on_event=persist_brain_event,
+            on_usage=persist_provider_usage,
         )
     def attach_event_observer(target_brain: Any | None) -> None:
-        if target_brain is None or getattr(target_brain, "_sofia_event_store_attached", False):
+        if target_brain is None:
+            return
+        attach_usage_observer(target_brain)
+        if getattr(target_brain, "_sofia_event_store_attached", False):
             return
         previous_observer = getattr(target_brain, "on_event", None)
 
@@ -173,6 +219,14 @@ def create_app(
     if worker is not None and getattr(worker, "brain", None) is not composed_brain:
         attach_event_observer(worker.brain)
 
+    def resolve_profile_brain(profile_id: str) -> Any | None:
+        if brain_resolver is None:
+            return None
+        selected = brain_resolver(profile_id)
+        if selected is not None:
+            attach_event_observer(selected)
+        return selected
+
     if worker_poll_interval <= 0:
         raise ValueError("worker_poll_interval must be positive")
     if runtime_settings.worker_enabled and runtime_settings.worker_poll_interval <= 0:
@@ -188,6 +242,7 @@ def create_app(
                 store, composed_brain,
                 lease_seconds=runtime_settings.worker_lease_seconds,
                 army_store=get_army_store(),
+                brain_resolver=resolve_profile_brain if brain_resolver is not None else None,
             )
     if active_worker is not None and active_worker.store is not store:
         raise ValueError("API and DurableWorker must share the same SQLiteJobStore instance")
@@ -195,6 +250,8 @@ def create_app(
         active_worker.army_store = get_army_store()
     if active_worker is not None:
         active_worker.army_metrics_store = get_army_metrics_store()
+    if active_worker is not None and brain_resolver is not None and getattr(active_worker, "brain_resolver", None) is None:
+        active_worker.brain_resolver = resolve_profile_brain
     application = FastAPI(title="Sofia Agent", version="0.5.0")
     application.state.settings = runtime_settings
     application.state.gateway = gateway
@@ -203,9 +260,11 @@ def create_app(
     application.state.tool_approvals = persistent_approvals
     application.state.process_runner = process_runner
     application.state.brain = composed_brain
+    application.state.brain_resolver = brain_resolver
     application.state.job_store = store
     application.state.worker = active_worker
     application.state.run_events = run_events
+    application.state.provider_usage = usage_ledger
     worker_stop = asyncio.Event()
     worker_task: asyncio.Task | None = None
 
@@ -308,6 +367,14 @@ def create_app(
             run_id, principal_id=principal_id, after=after, limit=limit,
         )
         return {"run_id": run_id, "events": events}
+
+    @application.get("/v1/runs/{run_id}/usage", tags=["agent"])
+    async def get_run_usage(
+        run_id: str,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal_id = authenticated_principal(authorization)
+        return await get_usage_ledger().summary(principal_id=principal_id, run_id=run_id)
 
 
     @application.get("/v1/armies", tags=["armies"])

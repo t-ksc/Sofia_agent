@@ -96,10 +96,11 @@ def test_execution_plan_orders_commander_and_expands_children_deterministically(
     parent = ArmyDefinition(
         id="parent", name="Parent", commander_agent_id="lead",
         agents=[
-            ArmyAgent(id="worker", name="Worker", role="builder", objective="Build"),
+            ArmyAgent(id="worker", name="Worker", role="builder", objective="Build", model_profile="research"),
             ArmyAgent(id="lead", name="Lead", role="commander", objective="Coordinate"),
         ],
         child_army_ids=["child"],
+        max_concurrency=3,
     )
     child = definition("child")
     plan = build_execution_plan("parent", {"parent": parent, "child": child})
@@ -109,6 +110,8 @@ def test_execution_plan_orders_commander_and_expands_children_deterministically(
     assert plan["agent_count"] == 3
     assert plan["army_count"] == 2
     assert plan["budget_units"] == parent.budget_units + child.budget_units
+    assert plan["max_concurrency"] == 3
+    assert plan["steps"][1]["model_profile"] == "research"
 
 
 def test_execution_plan_enforces_expansion_and_budget_limits():

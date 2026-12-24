@@ -3,11 +3,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import random
+import uuid
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 import httpx
+
+from .usage import get_usage_attribution
+
+logger = logging.getLogger(__name__)
 
 
 class ProviderError(RuntimeError):
@@ -30,13 +36,15 @@ class ModelConfig:
 
 class OpenAICompatibleProvider:
     """Works with OpenAI-compatible endpoints; never logs API keys or prompt bodies."""
-    def __init__(self, config: ModelConfig, *, client: httpx.AsyncClient | None = None) -> None:
+    def __init__(self, config: ModelConfig, *, client: httpx.AsyncClient | None = None,
+                 on_usage: Callable[[dict[str, Any]], Awaitable[None]] | None = None) -> None:
         if not config.base_url.startswith(("https://", "http://")):
             raise ValueError("Provider base_url must be HTTP(S)")
         if not config.api_key or not config.model:
             raise ValueError("Provider API key and model are required")
         self.config = config
         self._client = client
+        self.on_usage = on_usage
 
     async def complete(self, messages: list[dict[str, str]], *,
                        temperature: float = 0.2, max_tokens: int = 4096) -> str:
@@ -92,11 +100,67 @@ class OpenAICompatibleProvider:
                     raise ProviderError("Model provider returned an invalid chat-completion response") from exc
                 if not isinstance(content, str) or not content.strip():
                     raise ProviderError("Model provider returned empty content")
+                await self._report_usage(response, data)
                 return content
             raise ProviderError("Model provider retries exhausted", retryable=True)
         finally:
             if own_client:
                 await client.aclose()
+
+
+    async def _report_usage(self, response: httpx.Response, data: dict[str, Any]) -> None:
+        """Persist provider-reported metadata without inferring missing values."""
+        if self.on_usage is None:
+            return
+        attribution = get_usage_attribution()
+        if attribution is None or not attribution.principal_id:
+            return
+        raw_usage = data.get("usage")
+        raw_usage = raw_usage if isinstance(raw_usage, dict) else {}
+        input_tokens = raw_usage.get("prompt_tokens", raw_usage.get("input_tokens"))
+        output_tokens = raw_usage.get("completion_tokens", raw_usage.get("output_tokens"))
+        total_tokens = raw_usage.get("total_tokens")
+        for value in (input_tokens, output_tokens, total_tokens):
+            if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0):
+                logger.warning("Provider returned invalid token usage metadata; usage not recorded")
+                return
+        cost_amount = raw_usage.get("cost_amount", raw_usage.get("cost"))
+        cost_currency = raw_usage.get("cost_currency", raw_usage.get("currency"))
+        if cost_amount is not None and not isinstance(cost_amount, str):
+            if isinstance(cost_amount, (int, float)) and not isinstance(cost_amount, bool):
+                cost_amount = str(cost_amount)
+            else:
+                cost_amount = None
+        if not isinstance(cost_currency, str):
+            cost_currency = None
+        if cost_amount is None or cost_currency is None:
+            cost_amount = cost_currency = None
+        request_id = response.headers.get("x-request-id") or data.get("id")
+        if not isinstance(request_id, str) or not request_id.strip():
+            request_id = None
+        event = {
+            "principal_id": attribution.principal_id,
+            "run_id": attribution.run_id,
+            "agent_id": attribution.agent_id,
+            "provider": self.config.name,
+            "model": data.get("model") if isinstance(data.get("model"), str) else self.config.model,
+            "request_id": request_id,
+            "idempotency_key": (
+                f"{self.config.name}:{self.config.model}:{request_id}" if request_id
+                else f"{self.config.name}:unidentified:{uuid.uuid4()}"
+            ),
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "total_tokens": total_tokens,
+            "cost_amount": cost_amount,
+            "cost_currency": cost_currency,
+        }
+        try:
+            await self.on_usage(event)
+        except Exception:
+            # Accounting failures must not turn a successful paid provider response
+            # into a retryable model failure. The run remains usable but unmetered.
+            logger.exception("Could not persist provider usage observation")
 
 
 class OpenAICompatiblePlanner:

@@ -806,3 +806,40 @@ def test_worker_executes_only_allocated_capability_agents(tmp_path):
     stored = asyncio.run(jobs.get_owned(queued.json()["id"], principal_id="test-owner"))
     assert stored["result"]["plan"]["allocation"]["selected_agent_ids"] == ["lead", "analyst"]
     assert stored["result"]["plan"]["allocation"]["omitted_specialist_count"] == 1
+
+
+def test_run_usage_api_is_authenticated_and_owner_scoped(tmp_path):
+    import asyncio
+    from sofia_runtime.usage import ProviderUsage, SQLiteProviderUsageLedger
+
+    state = tmp_path / "state"
+    ledger = SQLiteProviderUsageLedger(str(state / "provider-usage.sqlite3"))
+
+    async def seed():
+        await ledger.record(ProviderUsage(
+            principal_id="test-owner",
+            idempotency_key="provider:req-1",
+            provider="provider",
+            model="model",
+            run_id="run-1",
+            agent_id="analyst",
+            input_tokens=10,
+            output_tokens=5,
+            total_tokens=15,
+        ))
+    asyncio.run(seed())
+
+    client = TestClient(create_app(settings(state_dir=str(state))))
+    assert client.get("/v1/runs/run-1/usage").status_code == 401
+    response = client.get("/v1/runs/run-1/usage", headers=auth())
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["requests"] == 1
+    assert payload["agents"][0]["agent_id"] == "analyst"
+    assert payload["agents"][0]["total_tokens"] == 15
+    assert payload["cost_is_complete"] is False
+
+    other = TestClient(create_app(settings(
+        api_principal_id="different-owner", state_dir=str(state),
+    )))
+    assert other.get("/v1/runs/run-1/usage", headers=auth()).json()["requests"] == 0
