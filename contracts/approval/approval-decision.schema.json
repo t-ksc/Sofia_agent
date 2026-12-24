@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sofia-agent.local/contracts/approval/approval-decision.schema.json",
+  "title": "Sofia Approval Decision",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "decision",
+    "actionHash"
+  ],
+  "properties": {
+    "decision": {
+      "type": "string",
+      "enum": [
+        "approve",
+        "deny"
+      ]
+    },
+    "actionHash": {
+      "type": "string",
+      "pattern": "^[a-fA-F0-9]{64}$"
+    }
+  }
+}

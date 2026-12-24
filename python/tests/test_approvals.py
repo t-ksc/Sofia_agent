@@ -22,10 +22,11 @@ def test_approval_is_bound_to_owner_and_consumed_once(tmp_path):
         assert len(requests) == 1
         assert requests[0]["input"] == {"content": "safe", "path": "src/main.py"}
         request_id = requests[0]["id"]
-        assert await store.decide(request_id, "other-owner", approve=True) is False
-        assert await store.decide(request_id, "owner", approve=True) is True
+        assert await store.decide(request_id, "other-owner", input_hash="a" * 64, approve=True) is False
+        assert await store.decide(request_id, "owner", input_hash="b" * 64, approve=True) is False
+        assert await store.decide(request_id, "owner", input_hash="a" * 64, approve=True) is True
         assert await pending is True
-        assert await store.decide(request_id, "owner", approve=True) is False
+        assert await store.decide(request_id, "owner", input_hash="a" * 64, approve=True) is False
         assert await store.list_pending("owner") == []
 
     asyncio.run(scenario())
