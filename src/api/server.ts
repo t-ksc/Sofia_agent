@@ -334,8 +334,14 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
             return json(res, result.status === "completed" ? 200 : 502, { execution: result }, origin, config);
           } catch (error) {
             const message = error instanceof Error ? error.message : "Army execution failed.";
-            const status = message === "Army not found." ? 404 : controller.signal.aborted ? 504 : 502;
-            return json(res, status, { error: status === 404 ? "army_not_found" : status === 504 ? "army_execution_timeout" : "army_execution_failed", message }, origin, config);
+            const quotaExceeded = message === "API tool-call quota exceeded."
+              || (controller.signal.aborted && controller.signal.reason instanceof Error && controller.signal.reason.message === "API tool-call quota exceeded.");
+            const status = message === "Army not found." ? 404 : quotaExceeded ? 429 : controller.signal.aborted ? 504 : 502;
+            const errorCode = status === 404 ? "army_not_found"
+              : status === 429 ? "quota_exceeded"
+              : status === 504 ? "army_execution_timeout"
+              : "army_execution_failed";
+            return json(res, status, { error: errorCode, message }, origin, config);
           } finally {
             clearTimeout(timer);
           }
