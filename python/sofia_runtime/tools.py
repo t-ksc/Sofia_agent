@@ -196,16 +196,26 @@ class RegistryToolGateway:
             await self._audit({"event": category, "tool": name,
                                "principal_id": context.principal_id, "run_id": context.run_id,
                                "evidence_id": evidence_id})
+            safe_read_only = all(effect.value == "read" for effect in effects) and name not in {
+                "browser.open", "browser.goto", "browser.navigate", "browser.close",
+                "browser.close_session", "browser.login", "browser.click", "browser.fill",
+                "browser.type", "browser.action", "browser.profile.revoke",
+            }
+            outcome = "not_started" if not execution_started else "safe_to_retry" if safe_read_only else "uncertain"
             return ToolResult(False, None, evidence_id,
-                              {"category": category, "message": str(exc)},
-                              "uncertain" if execution_started else "not_started")
+                              {"category": category, "message": str(exc)}, outcome)
         except Exception as exc:
             await self._audit({"event": "tool.denied_or_failed", "tool": name, "principal_id": context.principal_id,
                                "run_id": context.run_id, "evidence_id": evidence_id,
                                "error": type(exc).__name__})
             category = "permission_error" if isinstance(exc, PermissionError) else "tool_error"
-            return ToolResult(False, None, evidence_id, {"category": category, "message": str(exc)},
-                              "uncertain" if execution_started else "not_started")
+            safe_read_only = all(effect.value == "read" for effect in effects) and name not in {
+                "browser.open", "browser.goto", "browser.navigate", "browser.close",
+                "browser.close_session", "browser.login", "browser.click", "browser.fill",
+                "browser.type", "browser.action", "browser.profile.revoke",
+            }
+            outcome = "not_started" if not execution_started else "safe_to_retry" if safe_read_only else "uncertain"
+            return ToolResult(False, None, evidence_id, {"category": category, "message": str(exc)}, outcome)
 
     async def _request_approval(self, *, principal_id: str | None, tool: str,
                                input_hash: str, input_preview: Mapping[str, Any],
