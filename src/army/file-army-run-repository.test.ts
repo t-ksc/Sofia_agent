@@ -5,11 +5,17 @@ import path from "node:path";
 import test from "node:test";
 import { FileArmyRunRepository } from "./file-army-run-repository.js";
 import type { ArmyRunRecord } from "./army-run-types.js";
+import type { ArmyDefinition } from "./types.js";
 
 function record(ownerId: string, id: string): ArmyRunRecord {
   const now = new Date().toISOString();
+  const armySnapshot: ArmyDefinition = {
+    id: "army", name: "Army", description: "", commanderAgentId: "lead",
+    agents: [{ id: "lead", role: "commander", name: "Lead", objective: "Plan", capabilityLabels: [] }],
+    childArmyIds: [], schemaVersion: 1, version: 1, createdAt: now, updatedAt: now,
+  };
   return {
-    id, ownerId, armyId: "army", task: "Build safely",
+    id, ownerId, armyId: "army", armySnapshot, task: "Build safely",
     status: "queued", currentAgentIndex: 0, reports: [],
     version: 1, createdAt: now, updatedAt: now,
   };
