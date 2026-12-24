@@ -41,6 +41,8 @@ export class ApprovalBroker {
   readonly handle = (request: ApprovalRequest): Promise<boolean> => {
     const principalId = request.principalId?.trim();
     if (!principalId) return Promise.resolve(false);
+    const ownerPending = [...this.pending.values()].filter((entry) => entry.request.principalId === principalId).length;
+    if (ownerPending >= 32 || this.pending.size >= 1_024) return Promise.resolve(false);
 
     const id = randomUUID();
     const createdAt = new Date();
