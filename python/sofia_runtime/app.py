@@ -10,6 +10,8 @@ from fastapi import FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from .brain import PlanVerifier
+from .capabilities import CapabilityGrant, CapabilityPolicy, Effect
+from .capability_registry import SQLiteCapabilityRegistry
 from .config import Settings
 from .events import SQLiteRunEventStore
 from .model import create_brain
@@ -21,6 +23,16 @@ class RunRequest(BaseModel):
     task: str = Field(min_length=1, max_length=20_000)
 
 
+class CapabilityGrantRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    principal_id: str = Field(min_length=1, max_length=256)
+    capability: str = Field(min_length=2, max_length=128)
+    scopes: list[str] = Field(min_length=1, max_length=64)
+    effects: list[Effect] = Field(min_length=1, max_length=4)
+    approval_required: bool = False
+    expires_at: float | None = None
+
+
 def create_app(
     settings: Settings | None = None,
     *,
@@ -28,11 +40,16 @@ def create_app(
     brain: Any | None = None,
     verifier: PlanVerifier | None = None,
     event_store: SQLiteRunEventStore | None = None,
+    capability_registry: SQLiteCapabilityRegistry | None = None,
+    owner_capability_policy: CapabilityPolicy | None = None,
 ) -> FastAPI:
     """Build an API; execution is unavailable until an explicit gateway and auth secret exist."""
     runtime_settings = settings or Settings()
     run_events = event_store or SQLiteRunEventStore(
         str(Path(runtime_settings.state_dir) / "run-events.sqlite3")
+    )
+    grants_registry = capability_registry or SQLiteCapabilityRegistry(
+        str(Path(runtime_settings.state_dir) / "capabilities.sqlite3")
     )
 
     async def persist_brain_event(event: dict[str, Any]) -> None:
@@ -66,6 +83,7 @@ def create_app(
     application.state.gateway = gateway
     application.state.brain = composed_brain
     application.state.run_events = run_events
+    application.state.capability_registry = grants_registry
 
     def authenticate(authorization: str | None) -> None:
         expected = runtime_settings.api_bearer_token.get_secret_value()
@@ -123,6 +141,61 @@ def create_app(
             after=after, limit=limit,
         )
         return {"run_id": run_id, "events": events}
+
+
+    @application.post("/v1/capabilities/grants", tags=["capabilities"])
+    async def create_capability_grants(
+        request: CapabilityGrantRequest,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        authenticate(authorization)
+        if owner_capability_policy is None:
+            raise HTTPException(status_code=503, detail="Trusted owner capability policy is not configured")
+        try:
+            grant_ids = await grants_registry.grant(
+                owner_principal_id=runtime_settings.api_principal_id,
+                actor_principal_id=runtime_settings.api_principal_id,
+                parent_policy=owner_capability_policy,
+                grants=(CapabilityGrant(
+                    principal_id=request.principal_id,
+                    capability=request.capability,
+                    scopes=frozenset(request.scopes),
+                    effects=frozenset(request.effects),
+                    approval_required=request.approval_required,
+                ),),
+                expires_at=request.expires_at,
+            )
+        except (ValueError, PermissionError) as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        return {"grant_ids": grant_ids}
+
+    @application.delete("/v1/capabilities/grants/{grant_id}", tags=["capabilities"])
+    async def revoke_capability_grant(
+        grant_id: str,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, bool]:
+        authenticate(authorization)
+        revoked = await grants_registry.revoke(
+            grant_id,
+            owner_principal_id=runtime_settings.api_principal_id,
+            actor_principal_id=runtime_settings.api_principal_id,
+        )
+        if not revoked:
+            raise HTTPException(status_code=404, detail="Capability grant not found")
+        return {"revoked": True}
+
+    @application.get("/v1/capabilities/audit", tags=["capabilities"])
+    async def capability_audit(
+        authorization: str | None = Header(default=None),
+        limit: int = Query(default=100, ge=1, le=500),
+    ) -> dict[str, Any]:
+        authenticate(authorization)
+        entries = await grants_registry.audit_log(
+            owner_principal_id=runtime_settings.api_principal_id,
+            actor_principal_id=runtime_settings.api_principal_id,
+            limit=limit,
+        )
+        return {"entries": entries}
 
     return application
 
