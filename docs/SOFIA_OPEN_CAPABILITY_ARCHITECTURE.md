@@ -81,8 +81,9 @@ is not implemented.
 
 ## Integration sequence
 
-- Connect `SQLiteCapabilityRegistry.policy_for_owner()` to worker startup and a
-  safe refresh boundary so newly revoked grants take effect for subsequent calls.
+- Ensure every separately launched DurableWorker host calls
+  `SQLiteCapabilityRegistry.attach_policy_provider()` with its trusted owner
+  policy and the same durable registry.
 - Carry the same principal and delegated grant set through Agent Army creation,
   nested armies, and worker execution.
 - Expose owner-configurable concurrency and budget ceilings; never interpret
