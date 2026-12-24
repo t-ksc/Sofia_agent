@@ -32,19 +32,38 @@ def test_resource_ledger_reserves_atomically_and_releases_on_completion(tmp_path
 
 
 def test_uncertain_reservation_is_not_released_without_owner_reconciliation(tmp_path):
-    ledger = SQLiteResourceLedger(str(tmp_path / "resources.sqlite3"))
+    approvals = {("job-a", "owner-1")}
+    ledger = SQLiteResourceLedger(
+        str(tmp_path / "resources.sqlite3"),
+        approval_verifier=lambda job_id, approver: (job_id, approver) in approvals,
+    )
     request = ResourceVector(memory_mib=1024)
     capacity = ResourceVector(memory_mib=2048)
     assert ledger.reserve(job_id="job-a", worker_id="worker-a", request=request, capacity=capacity)
     assert ledger.mark_uncertain(job_id="job-a", worker_id="worker-a")
     assert not ledger.release(job_id="job-a", worker_id="worker-a")
     with pytest.raises(ValueError):
-        ledger.reconcile_release(job_id="job-a", owner_approved=False, note="owner says release")
+        ledger.reconcile_release(job_id="job-a", approved_by="owner-1", note="owner says release")
     assert ledger.reconcile_release(
-        job_id="job-a", owner_approved=True,
+        job_id="job-a", approved_by="owner-1",
         note="confirmed process has stopped safely",
     )
     assert ledger.usage(worker_id="worker-a") == ResourceVector()
+
+
+def test_uncertain_resource_release_rejects_unverified_approver(tmp_path):
+    ledger = SQLiteResourceLedger(str(tmp_path / "resources.sqlite3"))
+    assert ledger.reserve(
+        job_id="job-b", worker_id="worker-a",
+        request=ResourceVector(cpu_millicores=100),
+        capacity=ResourceVector(cpu_millicores=1000),
+    )
+    assert ledger.mark_uncertain(job_id="job-b", worker_id="worker-a")
+    with pytest.raises(ValueError):
+        ledger.reconcile_release(
+            job_id="job-b", approved_by="spoofed",
+            note="claimed approval but no verifier",
+        )
 
 
 def test_worker_pool_planner_accounts_for_capacity_and_labels():
