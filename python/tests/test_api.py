@@ -394,8 +394,11 @@ def test_tool_approval_api_is_authenticated_and_owner_scoped(tmp_path):
         assert listed.json()["approvals"][0]["toolName"] == "workspace.write_file"
 
         other = TestClient(create_app(
-            settings(api_principal_id="other-owner", state_dir=str(tmp_path / "other")),
-            gateway=object(),
+            settings(
+                api_principal_id="other-owner",
+                state_dir=str(tmp_path / "state"),
+                tool_root=str(root),
+            ),
         ))
         assert other.post(
             f"/v1/approvals/{request['id']}",
@@ -410,7 +413,7 @@ def test_tool_approval_api_is_authenticated_and_owner_scoped(tmp_path):
 
         decided = client.post(
             f"/v1/approvals/{request['id']}",
-            headers=auth(), json={"approve": True},
+            headers=auth(), json={"decision": "approve", "actionHash": request["input_hash"]},
         )
         assert decided.status_code == 200
         assert await pending_task is True
