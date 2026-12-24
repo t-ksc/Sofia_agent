@@ -10,6 +10,7 @@ from typing import Any
 
 from .agent_directory import SQLiteAgentDirectory
 from .jobs import SQLiteJobStore
+from .recovery import EffectState, RecoveryAdvisor
 
 UNCERTAIN_PREFIX = "Worker lease expired; execution outcome is uncertain."
 
@@ -33,6 +34,7 @@ class JobSupervisor:
         self.agent_directory = agent_directory
         self.max_scan = min(max_scan, 500)
         self.stale_after_seconds = stale_after_seconds
+        self.recovery_advisor = RecoveryAdvisor()
 
     async def inspect(self, *, owner_principal_id: str) -> dict[str, Any]:
         owner = owner_principal_id.strip()
@@ -75,6 +77,34 @@ class JobSupervisor:
             reconciliation_note=reconciliation_note,
         )
 
+
+    async def advise_recovery(
+        self,
+        job_id: str,
+        *,
+        owner_principal_id: str,
+        effect_state: EffectState,
+        checkpoint_available: bool = False,
+        failed_agent_unavailable: bool = False,
+    ) -> dict[str, Any]:
+        """Return an owner-scoped recovery proposal without mutating the job."""
+        owner = owner_principal_id.strip()
+        if not owner:
+            raise ValueError("owner_principal_id is required")
+        job = await self.store.get(job_id)
+        if job.get("principal_id") != owner:
+            raise KeyError(job_id)
+        if job.get("status") != "failed":
+            raise ValueError("recovery advice is available only for failed jobs")
+        proposal = self.recovery_advisor.advise(
+            job_id=job_id,
+            error=str(job.get("error") or "unclassified failure"),
+            effect_state=effect_state,
+            retry_safe=bool(job.get("retry_safe", False)),
+            checkpoint_available=checkpoint_available,
+            failed_agent_unavailable=failed_agent_unavailable,
+        )
+        return proposal.as_dict()
 
     async def inspect_agents(self, *, owner_principal_id: str) -> dict[str, Any]:
         """Report owner-scoped agent liveness without changing agent lifecycle state."""
