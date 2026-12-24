@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     audit_secret: SecretStr = SecretStr("")
     api_principal_id: str = "api-client"
     development_owner_principal_id: str = ""
+    development_owner_token: SecretStr = SecretStr("")
 
     model_provider: str = "openai-compatible"
     model_base_url: str = ""
