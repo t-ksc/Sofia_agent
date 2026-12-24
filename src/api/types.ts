@@ -1,6 +1,7 @@
 import type { AgentResult } from "../agent/types.js";
 import type { RunRecordStore } from "./run-record-store.js";
 import type { DiscordInteractionTransport } from "../integrations/messaging/discord-interaction-transport.js";
+import type { OwnerOnlyDevelopmentRuntime } from "../autonomy/github-development-owner-gate.js";
 
 export interface AgentRunInput {
   task: string;
@@ -54,6 +55,8 @@ export interface SofiaApiConfig {
   requestTimeoutMs?: number;
   maxConcurrentRunsPerKey?: number;
   securityAdminScope?: string;
+  /** Optional owner-only self-development runtime. Never expose to ordinary agent tools. */
+  selfDevelopment?: { ownerKeyId: string; runtime: OwnerOnlyDevelopmentRuntime };
   /** Optional durable run store; queued/running runs become failed after restart. */
   runStore?: RunRecordStore;
   /** Optional Discord interactions route; signature verification is delegated to the supplied transport. */
