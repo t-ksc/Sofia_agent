@@ -147,3 +147,62 @@ test("API rejects unknown model routes before starting a run", async () => {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }
 });
+
+
+test("platform self-development endpoint is restricted to the configured owner key", async () => {
+  const ownerToken = "owner-secret";
+  const ownerKeyId = createHash("sha256").update(ownerToken).digest("hex").slice(0, 32);
+  let runtimeCalls = 0;
+  const server = createSofiaApi({
+    provider: { generate: async () => ({ text: "unused" }) },
+    router: new ModelRouter([route]),
+    reviewer: { review: async () => ({ approved: true, reason: "unused" }) },
+  }, {
+    apiKeys: {
+      [ownerToken]: ["agent:run", "platform:self-develop"],
+      "ordinary-user-token": ["agent:run", "platform:self-develop"],
+    },
+    selfDevelopment: {
+      ownerKeyId,
+      runtime: {
+        run: async ({ issueId }) => {
+          runtimeCalls += 1;
+          return { stage: "rejected", issueId, evidence: [], detail: "test result" };
+        },
+      },
+    },
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const endpoint = "http://127.0.0.1:" + address.port + "/v1/platform/self-development";
+  const headers = { "content-type": "application/json" };
+  try {
+    const denied = await fetch(endpoint, {
+      method: "POST",
+      headers: { ...headers, authorization: "Bearer ordinary-user-token" },
+      body: JSON.stringify({ issueId: "42" }),
+    });
+    assert.equal(denied.status, 403);
+    assert.equal(runtimeCalls, 0);
+
+    const allowed = await fetch(endpoint, {
+      method: "POST",
+      headers: { ...headers, authorization: "Bearer " + ownerToken },
+      body: JSON.stringify({ issueId: "42" }),
+    });
+    assert.equal(allowed.status, 200);
+    assert.equal(runtimeCalls, 1);
+
+    const malformed = await fetch(endpoint, {
+      method: "POST",
+      headers: { ...headers, authorization: "Bearer " + ownerToken },
+      body: JSON.stringify({ issueId: "../main" }),
+    });
+    assert.equal(malformed.status, 400);
+    assert.equal(runtimeCalls, 1);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});
