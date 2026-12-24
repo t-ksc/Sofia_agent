@@ -11,7 +11,7 @@ Python is Sofia's primary application and runtime language. Rust is used for det
 - Bounded Brain execution with dependency-ordered plans, cancellation, timeouts, state events, and execution limits.
 - Rust core crate with mirrored effect classification and SHA-256 helper; Python fallback remains available.
 - FastAPI liveness/readiness, authenticated synchronous runs, and durable owner-scoped job API backed by SQLite.
-- Owner-scoped run checkpoints persisted with Brain state events; restart marks in-flight checkpoints interrupted and never resumes side effects automatically.
+- Owner-scoped run checkpoints persisted with Brain state events; checkpoints are diagnostic and never resume side effects automatically.
 - Optional in-process DurableWorker, enabled explicitly with `SOFIA_WORKER_ENABLED=true`.
 - Opt-in desktop host tools with local-principal authority.
 - Versioned skill registry and verified-only skill dispatcher.
@@ -27,7 +27,7 @@ Linux terminal execution requires `SOFIA_SANDBOX_ENABLED=true`, an existing `SOF
 
 Set `SOFIA_AUDIT_SECRET` to at least 32 random bytes to enable the SQLite HMAC audit chain at `SOFIA_STATE_DIR/security-audit.sqlite3`. HMAC detects tampering but does not encrypt event data. Keep the database access-restricted and store the key separately. Production project-tool composition fails closed without an audit sink.
 
-Check `GET /ready` before sending tasks; `GET /health` is liveness only. Inspect run history at `GET /v1/runs/{run_id}/events` and the latest durable checkpoint at `GET /v1/runs/{run_id}/checkpoint`. A checkpoint reports `resumable: false`; after process restart, in-flight runs are marked `interrupted`. This is intentional: Sofia never replays potentially side-effecting tools automatically.
+Check `GET /ready` before sending tasks; `GET /health` is liveness only. Inspect run history at `GET /v1/runs/{run_id}/events` and the latest durable checkpoint at `GET /v1/runs/{run_id}/checkpoint`. A checkpoint reports `resumable: false`. Store initialization does not infer process death or mutate active checkpoints; durable job leases detect expired workers, and uncertain side effects require explicit reconciliation. Sofia never replays potentially side-effecting tools automatically.
 
 ## Durable queue
 
