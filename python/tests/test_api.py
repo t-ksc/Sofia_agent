@@ -365,11 +365,11 @@ def test_job_events_require_authenticated_owner_and_use_sequence_cursor(tmp_path
     jobs = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
     events = SQLiteRunEventStore(str(tmp_path / "events.sqlite3"))
     job = asyncio.run(jobs.submit("inspect progress", principal_id="test-owner"))
-    __import__("asyncio").run(events.append(
+    asyncio.run(events.append(
         job["id"], principal_id="test-owner",
         event={"type": "brain.state", "state": "planning"},
     ))
-    __import__("asyncio").run(events.append(
+    asyncio.run(events.append(
         job["id"], principal_id="test-owner",
         event={"type": "brain.state", "state": "executing"},
     ))
