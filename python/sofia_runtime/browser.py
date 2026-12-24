@@ -110,6 +110,29 @@ class BrowserToolSession:
             raise ValueError("Unknown browser page")
         return page
 
+    async def refresh_pages(self) -> list[dict[str, str]]:
+        assert self.pages is not None
+        list_pages = getattr(self.session, "list_pages", None)
+        if self.session is not None and callable(list_pages):
+            known = {
+                id(getattr(page, "_page", page))
+                for page in self.pages.values()
+            }
+            for page in await list_pages():
+                identity = id(getattr(page, "_page", page))
+                if identity not in known:
+                    self.pages[str(uuid.uuid4())] = page
+                    known.add(identity)
+        result = []
+        for page_id, page in list(self.pages.items()):
+            try:
+                result.append({"page_id": page_id, "url": await page.url(),
+                               "title": await page.title()})
+            except Exception:
+                # Closed popup pages are pruned; other live pages remain usable.
+                self.pages.pop(page_id, None)
+        return result
+
     async def close(self) -> None:
         if self.session is not None:
             await self.session.close()
@@ -148,16 +171,7 @@ def create_browser_tools(runtime: BrowserRuntime) -> list[SofiaTool]:
 
     async def list_pages(_input: dict[str, Any], context: ToolContext) -> Any:
         state = state_for(context)
-        assert state.pages is not None
-        if state.session is not None:
-            known = {id(page._page) for page in state.pages.values() if isinstance(page, PlaywrightPage)}
-            for page in await state.session.list_pages():
-                if isinstance(page, PlaywrightPage) and id(page._page) not in known:
-                    state.pages[str(uuid.uuid4())] = page
-        pages = []
-        for page_id, page in list(state.pages.items()):
-            pages.append({"page_id": page_id, "url": await page.url(),
-                          "title": await page.title()})
+        pages = await state.refresh_pages()
         return {"pages": pages, "count": len(pages)}
 
     async def navigate(input: dict[str, Any], context: ToolContext) -> Any:
@@ -179,7 +193,9 @@ def create_browser_tools(runtime: BrowserRuntime) -> list[SofiaTool]:
             raise ValueError("Choose either selector or coordinates, not both")
         if has_selector:
             await page.click(input["selector"])
-            return {"ok": True, "mode": "selector"}
+            state = state_for(context)
+            pages = await state.refresh_pages()
+            return {"ok": True, "mode": "selector", "pages": pages}
         if has_x != has_y:
             raise ValueError("Coordinate click requires both x and y")
         x, y = input.get("x"), input.get("y")
@@ -188,7 +204,9 @@ def create_browser_tools(runtime: BrowserRuntime) -> list[SofiaTool]:
         if x < 0 or y < 0 or x > 10_000 or y > 10_000:
             raise ValueError("Browser click coordinates exceed the allowed range")
         await page.click_at(x, y)
-        return {"ok": True, "mode": "coordinate", "x": x, "y": y}
+        state = state_for(context)
+        pages = await state.refresh_pages()
+        return {"ok": True, "mode": "coordinate", "x": x, "y": y, "pages": pages}
 
     async def hover(input: dict[str, Any], context: ToolContext) -> Any:
         await state_for(context).page(input["page_id"]).hover(input["selector"])
