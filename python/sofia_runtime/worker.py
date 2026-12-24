@@ -521,9 +521,14 @@ class DurableWorker:
                 job["id"], worker_id=self.worker_id, error=f"{type(exc).__name__}: {exc}",
                 failure_class=failure_class,
             )
+            if not finished:
+                return {"job_id": job["id"], "state": "lease_lost", "error": str(exc)}
+            persisted = await self.store.get(job["id"])
             return {
                 "job_id": job["id"],
-                "state": "failed" if finished else "lease_lost",
+                "state": "retry_scheduled" if persisted["status"] == "queued" else "failed",
+                "failure_class": failure_class,
+                "attempt_count": persisted.get("attempt_count", 0),
                 "error": str(exc),
             }
         finally:
