@@ -1297,7 +1297,17 @@ test("Brain safely retries a persisted read-only tool after resume", async () =>
     dependencies: { reasoner: makeReasoner(), tools, allowShell: false, allowNetwork: false },
     limits: { maxSteps: 4, maxToolCalls: 10, maxReplans: 1, maxModelCalls: 4, maxTokens: 1000, maxContextTokens: 500, maxOutputTokens: 100, timeoutMs: 5000 },
   });
-  const report = await brain.run({ task: resumedSnapshot.task, resume: resumedSnapshot });
+  const report = await brain.run({
+    task: resumedSnapshot.task,
+    resume: resumedSnapshot,
+    acceptanceCriteria: [{
+      id: "files-listed", description: "Project files were listed",
+      probe: { tool: "workspace.list_files", input: { path: "." } },
+      evaluate(data) {
+        return { passed: Array.isArray(data) && data.includes("hello.txt"), detail: "hello.txt is present." };
+      },
+    }],
+  });
   assert.equal(report.completed, true, report.summary);
-  assert.equal(reads, 1, "the read-only step is safely retried exactly once");
+  assert.equal(reads, 2, "one safe retry plus one independent verification read");
 });
