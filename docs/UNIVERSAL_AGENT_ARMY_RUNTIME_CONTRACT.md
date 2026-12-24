@@ -18,7 +18,10 @@ so callers do not mistake declarative fields for active runtime controls.
 - Cancellation and durable-job lease monitoring are checked between agent
   runs. Team reports are bounded before being passed to later agents.
 - A root commander performs a bounded final supervision pass; limited rework
-  and final supervision are also bounded. Rework directives identify nested
+  and final supervision are also bounded. The durable job lifecycle completion
+  is reported separately from the supervisor's `task_status` (`complete`,
+  `partial`, `blocked`, or `unknown`), so a successfully executed job cannot
+  silently turn an incomplete task verdict into a claim of task success. Rework directives identify nested
   agents by the composite `army_id` + `agent_id`; legacy agent-only references
   are accepted only when globally unambiguous. Rework, initial execution, and
   final supervision retain owner/run/agent attribution through the same Brain
