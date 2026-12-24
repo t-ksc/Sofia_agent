@@ -147,9 +147,15 @@ def create_browser_tools(runtime: BrowserRuntime) -> list[SofiaTool]:
 
     async def click(input: dict[str, Any], context: ToolContext) -> Any:
         page = state_for(context).page(input["page_id"])
-        if "selector" in input:
+        has_selector = "selector" in input
+        has_x, has_y = "x" in input, "y" in input
+        if has_selector and (has_x or has_y):
+            raise ValueError("Choose either selector or coordinates, not both")
+        if has_selector:
             await page.click(input["selector"])
             return {"ok": True, "mode": "selector"}
+        if has_x != has_y:
+            raise ValueError("Coordinate click requires both x and y")
         x, y = input.get("x"), input.get("y")
         if not isinstance(x, int) or isinstance(x, bool) or not isinstance(y, int) or isinstance(y, bool):
             raise ValueError("Coordinate click requires integer x and y")
@@ -229,10 +235,15 @@ def create_browser_tools(runtime: BrowserRuntime) -> list[SofiaTool]:
                          ["page_id", "url"]), navigate, (ToolEffect.BROWSER, ToolEffect.NETWORK)),
         SofiaTool("browser.observe", "Read the current page URL, title and bounded text content.",
                   schema({"page_id": page_id}, ["page_id"]), observe, (ToolEffect.BROWSER, ToolEffect.NETWORK)),
-        SofiaTool("browser.click", "Click a selector or viewport coordinate on the current browser page.",
-                  schema({"page_id": page_id, "selector": selector,
-                          "x": {"type": "integer"}, "y": {"type": "integer"}},
-                         ["page_id"]),
+        SofiaTool("browser.click", "Click either a selector or a viewport coordinate on the current browser page.",
+                  {"type": "object", "properties": {"page_id": page_id, "selector": selector,
+                    "x": {"type": "integer", "minimum": 0, "maximum": 10000},
+                    "y": {"type": "integer", "minimum": 0, "maximum": 10000}},
+                   "required": ["page_id"], "additionalProperties": False,
+                   "oneOf": [
+                     {"required": ["selector"], "not": {"anyOf": [{"required": ["x"]}, {"required": ["y"]}]}},
+                     {"required": ["x", "y"], "not": {"required": ["selector"]}}
+                   ]},
                   click, (ToolEffect.BROWSER, ToolEffect.NETWORK)),
         SofiaTool("browser.fill", "Fill a form field on the current browser page.",
                   schema({"page_id": page_id, "selector": selector,
