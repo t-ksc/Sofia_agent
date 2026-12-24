@@ -161,7 +161,15 @@ class DurableWorker:
         shared_context: list[dict[str, str]] = []
         checkpoint = await self.store.get_checkpoint(job["id"], principal_id=principal_id)
         plan_identity = [
-            {"army_id": step["army_id"], "agent_id": step["agent_id"]}
+            {
+                "army_id": step["army_id"],
+                "agent_id": step["agent_id"],
+                "role": step["role"],
+                "objective": step["objective"],
+                "depends_on_agent_ids": step.get("depends_on_agent_ids", []),
+                "capability_labels": step.get("capability_labels", []),
+                "model_profile": step.get("model_profile", "default"),
+            }
             for step in plan["steps"]
         ]
         completed_keys: set[tuple[str, str]] = set()

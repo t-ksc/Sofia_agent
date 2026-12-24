@@ -312,8 +312,12 @@ def test_army_worker_skips_checkpointed_agents_and_continues_remaining_steps(tmp
         checkpoint = {
             "version": 1,
             "plan_identity": [
-                {"army_id": "root", "agent_id": "lead"},
-                {"army_id": "root", "agent_id": "analyst"},
+                {"army_id": "root", "agent_id": "lead", "role": "commander",
+                 "objective": "Coordinate", "depends_on_agent_ids": [],
+                 "capability_labels": [], "model_profile": "default"},
+                {"army_id": "root", "agent_id": "analyst", "role": "analyst",
+                 "objective": "Analyze", "depends_on_agent_ids": [],
+                 "capability_labels": [], "model_profile": "default"},
             ],
             "completed_agents": [{"army_id": "root", "agent_id": "lead"}],
             "reports": [{"army_id": "root", "agent_id": "lead", "summary": "lead done"}],
