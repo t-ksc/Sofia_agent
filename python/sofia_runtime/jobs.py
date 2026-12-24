@@ -411,7 +411,7 @@ class SQLiteJobStore:
                 "Worker lease expired; execution outcome is uncertain."
             )
         )
-        if uncertain and eligible:
+        if eligible:
             classification = "needs_reconciliation"
         elif job["status"] == "completed":
             classification = "completed"
@@ -442,7 +442,7 @@ class SQLiteJobStore:
             "completed_steps": steps[:4096],
             "uncertain_steps": uncertain[:4096],
             "reconciliation_history": safe_history,
-            "eligible_for_requeue": bool(eligible and uncertain),
+            "eligible_for_requeue": bool(eligible),
         }
 
     async def recovery_view(self, job_id: str, *, principal_id: str) -> dict[str, Any]:
