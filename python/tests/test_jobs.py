@@ -465,3 +465,45 @@ def test_army_rework_rejects_ambiguous_legacy_agent_ids_in_nested_armies(tmp_pat
         assert not any(":army:rework:" in call for call in brain.calls)
 
     asyncio.run(scenario())
+
+
+
+def test_army_job_completion_preserves_partial_task_verdict(tmp_path) -> None:
+    from sofia_runtime.army import ArmyAgent, ArmyDefinition, SQLiteArmyStore
+    from sofia_runtime.worker import DurableWorker
+
+    class PartialSupervisor:
+        async def run(self, task, *, principal_id=None, run_id=None, cancelled=None, agent_id=None):
+            if run_id.endswith(":army:supervision"):
+                return {
+                    "completed": True,
+                    "summary": '{"status":"partial","findings":"evidence is incomplete","rework_agents":[]}',
+                }
+            return {"completed": True, "summary": "Agent work submitted."}
+
+    async def scenario():
+        jobs = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        armies = SQLiteArmyStore(str(tmp_path / "armies.sqlite3"))
+        await armies.create("owner", ArmyDefinition(
+            id="partial-army", name="Partial", commander_agent_id="lead",
+            agents=[ArmyAgent(
+                id="lead", name="Lead", role="commander",
+                objective="Coordinate and review",
+            )],
+        ))
+        job = await jobs.submit(
+            "Research", principal_id="owner",
+            payload={"kind": "army_execution", "army_id": "partial-army"},
+        )
+        worker = DurableWorker(
+            jobs, PartialSupervisor(), worker_id="partial-verdict",
+            lease_seconds=5, heartbeat_interval=1, army_store=armies,
+        )
+        outcome = await worker.run_once()
+        assert outcome and outcome["state"] == "finished"
+        assert outcome["result"]["completed"] is True
+        assert outcome["result"]["task_status"] == "partial"
+        persisted = await jobs.get(job["id"])
+        assert persisted["status"] == "completed"
+
+    asyncio.run(scenario())
