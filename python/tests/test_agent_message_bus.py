@@ -1,6 +1,8 @@
 import base64
 import json
+import sqlite3
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -143,6 +145,89 @@ class AgentMessageBusTests(unittest.TestCase):
         )
         self.assertEqual(len(messages), 1)
         self.assertEqual(messages[0]["payload"]["summary"], "valid later report")
+
+
+    def test_delivered_receipt_can_be_recovered_without_replaying_nonce(self):
+        message_id = self.send()
+        first = self.bus.receive(
+            tenant_id="tenant-1", army_id="army-1", run_id="run-1",
+            sender_id="agent-a", recipient_id="agent-b",
+        )
+        self.assertEqual(first[0]["message_id"], message_id)
+        recovered = self.bus.recover_delivered(
+            tenant_id="tenant-1", army_id="army-1", run_id="run-1",
+            sender_id="agent-a", recipient_id="agent-b", message_id=message_id,
+        )
+        self.assertEqual(recovered, {
+            "message_id": message_id,
+            "payload": {"summary": "finished"},
+            "recovered": True,
+        })
+        self.assertEqual(self.bus.receive(
+            tenant_id="tenant-1", army_id="army-1", run_id="run-1",
+            sender_id="agent-a", recipient_id="agent-b",
+        ), [])
+
+    def test_recovery_requires_exact_scope_and_existing_delivery_receipt(self):
+        message_id = self.send()
+        self.assertIsNone(self.bus.recover_delivered(
+            tenant_id="tenant-1", army_id="army-1", run_id="run-1",
+            sender_id="agent-a", recipient_id="agent-b", message_id=message_id,
+        ))
+        self.bus.receive(
+            tenant_id="tenant-1", army_id="army-1", run_id="run-1",
+            sender_id="agent-a", recipient_id="agent-b",
+        )
+        self.assertIsNone(self.bus.recover_delivered(
+            tenant_id="tenant-2", army_id="army-1", run_id="run-1",
+            sender_id="agent-a", recipient_id="agent-b", message_id=message_id,
+        ))
+        self.assertIsNone(self.bus.recover_delivered(
+            tenant_id="tenant-1", army_id="army-1", run_id="run-1",
+            sender_id="agent-a", recipient_id="agent-a", message_id=message_id,
+        ))
+
+    def test_recovery_remains_bound_to_original_delivery_after_expiry(self):
+        message_id = self.bus.send(
+            tenant_id="tenant-1", army_id="army-1", run_id="run-1",
+            sender_id="agent-a", recipient_id="agent-b",
+            payload={"summary": "accepted before expiry"},
+            idempotency_key="short-lived", ttl_seconds=1,
+        )
+        delivered = self.bus.receive(
+            tenant_id="tenant-1", army_id="army-1", run_id="run-1",
+            sender_id="agent-a", recipient_id="agent-b",
+        )
+        self.assertEqual(delivered[0]["message_id"], message_id)
+        time.sleep(1.1)
+        recovered = self.bus.recover_delivered(
+            tenant_id="tenant-1", army_id="army-1", run_id="run-1",
+            sender_id="agent-a", recipient_id="agent-b", message_id=message_id,
+        )
+        self.assertEqual(recovered["payload"], {"summary": "accepted before expiry"})
+
+    def test_recovery_rejects_modified_signed_envelope(self):
+        message_id = self.send()
+        self.bus.receive(
+            tenant_id="tenant-1", army_id="army-1", run_id="run-1",
+            sender_id="agent-a", recipient_id="agent-b",
+        )
+        with sqlite3.connect(self.database) as db:
+            row = db.execute(
+                "SELECT envelope_json FROM sofia_agent_messages WHERE message_id=?",
+                (message_id,),
+            ).fetchone()
+            envelope = json.loads(row[0])
+            envelope["payload"] = {"summary": "tampered"}
+            db.execute(
+                "UPDATE sofia_agent_messages SET envelope_json=? WHERE message_id=?",
+                (json.dumps(envelope), message_id),
+            )
+        with self.assertRaisesRegex(AgentMessageError, "signature"):
+            self.bus.recover_delivered(
+                tenant_id="tenant-1", army_id="army-1", run_id="run-1",
+                sender_id="agent-a", recipient_id="agent-b", message_id=message_id,
+            )
 
 
 if __name__ == "__main__":
