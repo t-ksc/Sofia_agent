@@ -8,6 +8,9 @@ import time
 from pathlib import Path
 from typing import Any, Mapping
 
+from .crypto import KeyRing
+from .encrypted_sqlite import decode_json, encode_json
+
 _REDACTED = "[REDACTED]"
 _SENSITIVE_KEYS = {
     "authorization", "api_key", "apikey", "x_api_key", "access_token",
@@ -47,11 +50,12 @@ class SQLiteRunEventStore:
     principal from authenticated server context, never from event payloads.
     """
 
-    def __init__(self, database: str, *, max_events_per_run: int = 500) -> None:
+    def __init__(self, database: str, *, max_events_per_run: int = 500, keyring: KeyRing | None = None) -> None:
         if max_events_per_run < 1:
             raise ValueError("max_events_per_run must be positive")
         self.database = database
         self.max_events_per_run = max_events_per_run
+        self.keyring = keyring
         Path(database).parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as db:
             db.execute("""
@@ -67,6 +71,9 @@ class SQLiteRunEventStore:
                 "CREATE INDEX IF NOT EXISTS sofia_run_events_owner_cursor "
                 "ON sofia_run_events(principal_id, run_id, sequence)"
             )
+
+    def _purpose(self, run_id: str, principal_id: str, sequence: int) -> str:
+        return "sqlite:events:v1:" + run_id + ":" + principal_id + ":" + str(sequence)
 
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.database, timeout=15, isolation_level=None)
@@ -91,9 +98,17 @@ class SQLiteRunEventStore:
                 cursor = db.execute(
                     "INSERT INTO sofia_run_events"
                     "(run_id,principal_id,created_at,event_json) VALUES(?,?,?,?)",
-                    (run_id, principal_id, now, payload),
+                    (run_id, principal_id, now, "{}"),
                 )
                 sequence = int(cursor.lastrowid)
+                stored_payload = encode_json(
+                    safe_event, keyring=self.keyring,
+                    purpose=self._purpose(run_id, principal_id, sequence),
+                )
+                db.execute(
+                    "UPDATE sofia_run_events SET event_json=? WHERE sequence=?",
+                    (stored_payload, sequence),
+                )
                 db.execute(
                     """DELETE FROM sofia_run_events WHERE run_id=? AND principal_id=?
                        AND sequence NOT IN (
@@ -142,7 +157,10 @@ class SQLiteRunEventStore:
                 {
                     "sequence": row["sequence"],
                     "created_at": row["created_at"],
-                    "event": json.loads(row["event_json"]),
+                    "event": decode_json(
+                        row["event_json"], keyring=self.keyring,
+                        purpose=self._purpose(run_id, principal_id, row["sequence"]),
+                    ),
                 }
                 for row in rows
             ]
