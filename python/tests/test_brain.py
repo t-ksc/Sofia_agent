@@ -571,6 +571,7 @@ def test_brain_inspects_browser_screenshot_and_replans_from_visual_evidence() ->
                     PlanStep("shot-1", "capture page", ToolCall("browser.screenshot", {"page_id": "p1"})),
                 ))
             assert "Visible dialog: Continue button at the center." in task
+            assert "Original task:\nclick Continue" in task
             assert "base64-secret" not in task
             return ExecutionPlan("act", "continue based on screenshot", (
                 PlanStep("click-2", "click visible Continue button", ToolCall(
