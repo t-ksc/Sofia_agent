@@ -6,11 +6,11 @@ reassignments, compensating actions, or external effects by itself.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import StrEnum
+from enum import Enum
 from typing import Any
 
 
-class EffectState(StrEnum):
+class EffectState(str, Enum):
     """What is known about side effects from the failed execution."""
 
     NONE_CONFIRMED = "none_confirmed"
@@ -18,7 +18,7 @@ class EffectState(StrEnum):
     UNKNOWN = "unknown"
 
 
-class RecoveryAction(StrEnum):
+class RecoveryAction(str, Enum):
     """Advisory next steps; callers must enforce owner approval."""
 
     RETRY_SAME_AGENT = "retry_same_agent"
