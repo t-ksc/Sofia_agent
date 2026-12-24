@@ -23,6 +23,8 @@ from .runtime import compose_project_gateway
 from .security import ExecutionPolicy, load_policy_from_env
 from .tools import ApprovalHandler, AuditSink, RegistryToolGateway
 from .worker import DurableWorker
+from .world_intelligence import IntelligenceSource, WorldIntelligence, WorldIntelligenceStore
+from .source_catalog import list_source_candidates
 
 
 class RunRequest(BaseModel):
@@ -60,6 +62,8 @@ def create_app(
     tool_policy: ExecutionPolicy | None = None,
     tool_approval: ApprovalHandler | None = None,
     tool_audit: AuditSink | None = None,
+    world_intelligence_sources: tuple[IntelligenceSource, ...] = (),
+    world_intelligence_store: WorldIntelligenceStore | None = None,
 ) -> FastAPI:
     """Build the authenticated API and durable owner-scoped job queue."""
     runtime_settings = settings or Settings()
@@ -170,6 +174,24 @@ def create_app(
     application.state.job_store = store
     application.state.worker = active_worker
     application.state.run_events = run_events
+    intelligence_store = world_intelligence_store
+    configured_intelligence_sources = tuple(world_intelligence_sources)
+    if len(configured_intelligence_sources) > 100:
+        raise ValueError("At most 100 World Intelligence sources may be configured")
+    if len({source.source_id for source in configured_intelligence_sources}) != len(configured_intelligence_sources):
+        raise ValueError("World Intelligence source IDs must be unique")
+    application.state.world_intelligence_store = intelligence_store
+    application.state.world_intelligence_sources = configured_intelligence_sources
+
+    def get_world_intelligence() -> WorldIntelligence:
+        nonlocal intelligence_store
+        if intelligence_store is None:
+            intelligence_store = WorldIntelligenceStore(
+                str(Path(runtime_settings.state_dir) / "world-intelligence.sqlite3")
+            )
+            application.state.world_intelligence_store = intelligence_store
+        return WorldIntelligence(intelligence_store, configured_intelligence_sources)
+
     worker_stop = asyncio.Event()
     worker_task: asyncio.Task | None = None
 
@@ -242,6 +264,64 @@ def create_app(
         if composed_brain is None:
             missing.append("brain")
         return {"ready": not missing, "runtime": "python", "missing": missing}
+
+    @application.get("/v1/intelligence/sources", tags=["intelligence"])
+    async def intelligence_sources(
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        authenticated_principal(authorization)
+        candidates = list_source_candidates()
+        return {
+            "configured": [
+                {
+                    "source_id": source.source_id,
+                    "name": source.name,
+                    "feed_url": source.feed_url,
+                    "enabled": source.enabled,
+                    "topics": list(source.topics),
+                }
+                for source in configured_intelligence_sources
+            ],
+            "candidates": [
+                {
+                    "source_id": candidate.source.source_id,
+                    "name": candidate.source.name,
+                    "feed_url": candidate.source.feed_url,
+                    "category": candidate.category,
+                    "enabled": candidate.source.enabled,
+                    "review_note": candidate.review_note,
+                }
+                for candidate in candidates
+            ],
+            "note": "Catalogue entries are disabled candidates; only host-injected sources are collected.",
+        }
+
+    @application.post("/v1/intelligence/collect", tags=["intelligence"])
+    async def collect_intelligence(
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        authenticated_principal(authorization)
+        if not any(source.enabled for source in configured_intelligence_sources):
+            raise HTTPException(
+                status_code=409,
+                detail="No enabled World Intelligence sources are configured by the host",
+            )
+        results = await get_world_intelligence().collect()
+        return {
+            "results": [asdict(result) for result in results],
+            "source_status": get_world_intelligence().store.source_status(),
+        }
+
+    @application.get("/v1/intelligence/digest", tags=["intelligence"])
+    async def intelligence_digest(
+        authorization: str | None = Header(default=None),
+        limit: int = Query(default=30, ge=1, le=100),
+        min_relevance: float = Query(default=0.25, ge=0.0, le=1.0),
+    ) -> dict[str, Any]:
+        authenticated_principal(authorization)
+        return get_world_intelligence().build_digest(
+            limit=limit, min_relevance=min_relevance,
+        )
 
     @application.post("/v1/runs", tags=["agent"])
     async def run_task(
