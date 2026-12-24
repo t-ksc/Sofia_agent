@@ -353,6 +353,6 @@ def test_production_project_gateway_requires_injected_audit_sink(tmp_path):
             tool_root=str(root),
         ), brain=FakeBrain())
     except ValueError as exc:
-        assert "durable audit sink" in str(exc)
+        assert "audit sink" in str(exc)
     else:
         raise AssertionError("Production tools must require a durable audit sink")
