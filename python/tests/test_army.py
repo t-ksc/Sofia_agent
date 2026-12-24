@@ -13,6 +13,8 @@ class FakeStore:
         for item in jobs:
             record = {"id": f"job-{len(self.records) + 1}", "task": item["task"],
                       "principal_id": item.get("principal_id"),
+                      "execution_principal_id": item.get("execution_principal_id"),
+                      "capability_scope": item.get("capability_scope", "default"),
                       "payload": item.get("payload") or {}}
             records.append(record)
         self.records.extend(records)
@@ -38,8 +40,8 @@ async def test_team_delegates_only_parent_authority_and_queues_jobs():
     )
     assert len(result.job_ids) == 1
     assert store.records[0]["principal_id"] == "owner"
-    assert store.records[0]["payload"]["agent_principal_id"] == "researcher"
-    assert store.records[0]["payload"]["capability_scope"] == "project-a"
+    assert store.records[0]["execution_principal_id"] == "researcher"
+    assert store.records[0]["capability_scope"] == "project-a"
     assert store.records[0]["payload"]["team_id"] == result.team_id
     assert result.capability_policy.authorize(
         principal_id="researcher", capability="files.read",
