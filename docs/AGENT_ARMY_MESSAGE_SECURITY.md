@@ -59,3 +59,10 @@ ruff check sofia_runtime/agent_identity.py sofia_runtime/agent_message_bus.py te
 ~~~
 
 Do not mark this subsystem production-ready until tests pass, Railway secrets are provisioned, the single-host versus multi-host deployment topology is confirmed, and restart/concurrency recovery tests are complete.
+
+
+## Dependency-aware capability allocation
+
+Agent definitions may declare `depends_on_agent_ids` within the same army. The commander is the root prerequisite and cannot itself depend on another agent. Definitions reject missing, duplicate, self-referential, and cyclic dependencies. Execution plans use a deterministic topological order so prerequisites appear before dependent agents.
+
+Capability allocation includes the complete prerequisite closure for every selected specialist. Dependencies count against the configured agent limit and are retained in execution order; if the limit cannot fit a specialist and its prerequisites, that specialist is omitted. Performance metrics only rank agents with matching declared capability labels and never override dependency requirements or permissions. The worker passes prerequisite IDs into each agent's task context and runs the plan sequentially, so a dependent agent is not started before its prerequisites have completed in the plan.
