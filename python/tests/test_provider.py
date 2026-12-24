@@ -248,3 +248,35 @@ def test_brain_run_propagates_owner_run_and_agent_to_provider_usage():
         assert captured[0]["agent_id"] == "agent-9"
 
     asyncio.run(scenario())
+
+
+def test_provider_records_usage_even_when_completion_content_is_invalid():
+    from sofia_runtime.usage import UsageAttribution, reset_usage_attribution, set_usage_attribution
+
+    async def scenario():
+        captured = []
+
+        async def observe(event):
+            captured.append(event)
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(
+            lambda _request: httpx.Response(200, json={
+                "usage": {"prompt_tokens": 7, "completion_tokens": 2, "total_tokens": 9},
+                "choices": [{"message": {"content": ""}}],
+            })
+        ))
+        provider = OpenAICompatibleProvider(
+            ModelConfig("test", "https://example.test/v1", "secret", "model"),
+            client=client, on_usage=observe,
+        )
+        token = set_usage_attribution(UsageAttribution("owner", "run", "agent"))
+        try:
+            with pytest.raises(ProviderError, match="empty content"):
+                await provider.complete([{"role": "user", "content": "hi"}])
+        finally:
+            reset_usage_attribution(token)
+            await client.aclose()
+        assert len(captured) == 1
+        assert captured[0]["total_tokens"] == 9
+
+    asyncio.run(scenario())
