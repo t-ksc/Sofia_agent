@@ -71,7 +71,13 @@ class DurableWorker:
         try:
             result = await self.brain.run(
                 job["task"],
-                principal_id=job.get("principal_id"),
+                # Durable job ownership remains the authenticated owner so
+                # owner-scoped list/cancel semantics are preserved. Agent
+                # identity is carried separately and is the Brain's authority.
+                principal_id=job.get("payload", {}).get(
+                    "agent_principal_id", job.get("principal_id"),
+                ),
+                capability_scope=job.get("payload", {}).get("capability_scope", "default"),
                 run_id=job["id"],
                 cancelled=cancelled,
             )
