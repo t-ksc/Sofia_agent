@@ -16,7 +16,9 @@ from .config import Settings
 from .events import SQLiteRunEventStore
 from .jobs import SQLiteJobStore
 from .model import create_brain
-from .tools import RegistryToolGateway
+from .runtime import compose_project_gateway
+from .security import ExecutionPolicy, load_policy_from_env
+from .tools import ApprovalHandler, AuditSink, RegistryToolGateway
 from .worker import DurableWorker
 
 
@@ -47,11 +49,24 @@ def create_app(
     worker_poll_interval: float = 1.0,
     event_store: SQLiteRunEventStore | None = None,
     army_store: SQLiteArmyStore | None = None,
+    tool_policy: ExecutionPolicy | None = None,
+    tool_approval: ApprovalHandler | None = None,
+    tool_audit: AuditSink | None = None,
 ) -> FastAPI:
     """Build the authenticated API and durable owner-scoped job queue."""
     runtime_settings = settings or Settings()
     run_events = event_store
     armies = army_store
+    project_runtime = None
+    if gateway is None and runtime_settings.tool_root.strip():
+        if runtime_settings.environment.lower() == "production" and tool_audit is None:
+            raise ValueError("Production project tools require an injected durable audit sink")
+        project_runtime, gateway = compose_project_gateway(
+            runtime_settings.tool_root,
+            policy=tool_policy or load_policy_from_env(),
+            approval=tool_approval,
+            audit=tool_audit,
+        )
 
     def get_army_store() -> SQLiteArmyStore:
         nonlocal armies
@@ -125,6 +140,7 @@ def create_app(
     application = FastAPI(title="Sofia Agent", version="0.5.0")
     application.state.settings = runtime_settings
     application.state.gateway = gateway
+    application.state.project_runtime = project_runtime
     application.state.brain = composed_brain
     application.state.job_store = store
     application.state.worker = active_worker
