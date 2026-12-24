@@ -115,6 +115,9 @@ def test_snapshot_excludes_secret_files(tmp_path):
     (source / ".env.production").write_text("TOKEN=secret\n", encoding="utf-8")
     (source / "credentials.json").write_text("{}\n", encoding="utf-8")
     (source / "private.pem").write_text("PRIVATE KEY\n", encoding="utf-8")
+    secret_dir = source / ".env.production"
+    secret_dir.mkdir()
+    (secret_dir / "runtime.json").write_text('{"token":"secret"}', encoding="utf-8")
     result = IsolatedPatchApplier().apply(
         source, {"edits": [{"operation": "create", "path": "added.py", "content": "x"}]},
         workspace_parent=tmp_path,
