@@ -118,6 +118,8 @@ class SofiaBrain:
         rid = run_id or str(uuid.uuid4())
         cancellation = cancelled or asyncio.Event()
         observations: list[dict[str, Any]] = []
+        context = ToolContext(runtime=self.gateway.runtime, principal_id=principal_id, run_id=rid,
+                              cancelled=cancellation)
         state = BrainState.UNDERSTANDING
         async def emit(next_state: BrainState, **fields: Any) -> None:
             nonlocal state
@@ -137,8 +139,6 @@ class SofiaBrain:
                 replans = 0
                 verification: dict[str, Any] | None = None
                 verified = False
-                context = ToolContext(runtime=self.gateway.runtime, principal_id=principal_id, run_id=rid,
-                                      cancelled=cancellation)
                 while True:
                     if len(plan.steps) > min(self.limits.max_steps, self.gateway.policy.max_steps):
                         raise ValueError("Agent step limit exceeded")
@@ -282,3 +282,12 @@ class SofiaBrain:
         except Exception as exc:
             await emit(BrainState.FAILED, failure=type(exc).__name__)
             return BrainRunResult(rid, BrainState.FAILED, False, str(exc), observations)
+        finally:
+            # Resource cleanup is lifecycle work, not a user-requested browser action.
+            # It must run for success, failure, timeout, and cancellation.
+            try:
+                await asyncio.shield(self.gateway.close_run(context))
+            except Exception:
+                # Cleanup failure must not mask the actual Brain result; the gateway
+                # records it for operational visibility.
+                pass
