@@ -636,6 +636,27 @@ export class DurableJobRuntime implements JobRuntime {
       } else {
         record.result = result;
         record.status = result.completed ? "completed" : "failed";
+        if (!result.completed) {
+          // A Brain can return a structured failed CompletionReport instead of
+          // throwing. Preserve its diagnosis; otherwise Discord/API callers only
+          // see the generic "Sofia job failed." fallback and cannot troubleshoot.
+          const diagnostics = [
+            result.summary,
+            ...result.remainingRisks,
+            ...result.verification.filter((item) => !item.passed).map(
+              (item) => item.criterionId + ": " + item.detail,
+            ),
+          ].map((item) => String(item ?? "").trim()).filter(Boolean);
+          const detail = [...new Set(diagnostics)].join("\\n").slice(0, 6000);
+          record.error = detail || (
+            "Brain returned an unsuccessful result (state=" + result.state +
+            ", steps=" + result.usage.steps +
+            ", toolCalls=" + result.usage.toolCalls +
+            ", modelCalls=" + result.usage.modelCalls + ")."
+          );
+        } else {
+          record.error = undefined;
+        }
       }
       record.updatedAt = new Date().toISOString();
       await this.state.save(record);
