@@ -2,6 +2,12 @@
 
 Status: design contract; implementation is intentionally not enabled yet.
 
+## Current implementation boundary
+
+The SQLite message bus now exposes `recover_delivered(...)` for a single previously acknowledged message. It requires the inbox delivery timestamp and matching replay-guard row in the same database, checks that the replay expiry matches the signed envelope, checks the delivery/replay timestamps, and re-verifies the original HMAC and exact tenant/army/run/sender/recipient scope. It does not consume the nonce again and can recover a message after its original validity window only when the durable first-delivery receipt proves it was accepted within that window.
+
+This method is not yet wired into the worker's checkpoint-resume path. The worker still fails closed when both a checkpoint and authenticated message delivery are present. The method is a transport primitive, not an exactly-once execution guarantee.
+
 ## Why resume remains disabled with authenticated messaging
 
 The job checkpoint store and the Agent Message Bus currently use separate SQLite databases. A process cannot atomically commit a Brain result, an outgoing handoff, an inbox acknowledgement, and a job checkpoint across those files. Treating any one of those writes as proof that all the others committed creates a lost-message or duplicate-execution window.
