@@ -11,7 +11,10 @@ crate-type = ["rlib", "cdylib"]
 
 [features]
 default = []
-python = ["dep:pyo3", "pyo3/extension-module"]
+# Keep an explicit feature alias: maturin/Cargo tooling may request the
+# dependency feature by name, while dep:pyo3 suppresses Cargo's implicit alias.
+pyo3 = ["dep:pyo3"]
+python = ["pyo3", "pyo3/extension-module"]
 
 [dependencies]
 sha2 = "0.10"
