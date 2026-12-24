@@ -41,7 +41,7 @@ import { DesktopRuntime, createDesktopPrincipal } from "../desktop/runtime.js";
 import { createDesktopTools } from "../desktop/tools.js";
 import type { DesktopCapability } from "../desktop/types.js";
 
-function loadCheckpointKeyRingFromEnv(): CheckpointKeyRing | undefined {\n  const serialized = process.env.SOFIA_CHECKPOINT_KEYRING;\n  const activeKeyId = process.env.SOFIA_CHECKPOINT_ACTIVE_KEY_ID;\n  if (!serialized && !activeKeyId) return undefined;\n  if (!serialized || !activeKeyId) throw new Error("SOFIA_CHECKPOINT_KEYRING and SOFIA_CHECKPOINT_ACTIVE_KEY_ID must be configured together");\n  const parsed: unknown = JSON.parse(serialized);\n  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("SOFIA_CHECKPOINT_KEYRING must be a JSON object");\n  const keys: Record<string, Buffer> = {};\n  for (const [id, encoded] of Object.entries(parsed)) {\n    if (!id || id.length > 128 || typeof encoded !== "string") throw new Error("Invalid checkpoint keyring entry");\n    const key = Buffer.from(encoded, "base64");\n    if (key.length !== 32 || key.toString("base64") !== encoded) throw new Error("Checkpoint keys must be canonical base64-encoded 32-byte values");\n    keys[id] = key;\n  }\n  if (!keys[activeKeyId]) throw new Error("Active checkpoint key ID is not present in keyring");\n  return { activeKeyId, keys };\n}\n\nfunction loadCheckpointKeyRingFromEnv(): CheckpointKeyRing | undefined {
+function loadCheckpointKeyRingFromEnv(): CheckpointKeyRing | undefined {
   const serialized = process.env.SOFIA_CHECKPOINT_KEYRING;
   const activeKeyId = process.env.SOFIA_CHECKPOINT_ACTIVE_KEY_ID;
   if (!serialized && !activeKeyId) return undefined;
