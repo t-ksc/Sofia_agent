@@ -112,7 +112,7 @@ export class ArmyRunService {
     return [commander, ...army.agents.filter((agent) => agent.id !== commander.id)];
   }
 
-  private buildMemberTask(army: ArmyDefinition, agentIndex: number, agent: ArmyDefinition["agents"][number], task: string, reports: ArmyMemberReport[]): { task: string; context: string } {
+  private buildMemberTask(army: ArmyDefinition, agentIndex: number, agent: ArmyDefinition["agents"][number], task: string, reports: ArmyMemberReport[]): { task: string } {
     const prior = reports.map((report) => ({
       agent: report.agentName,
       summary: report.summary,
@@ -150,7 +150,6 @@ export class ArmyRunService {
     const input = this.buildMemberTask(army, agentIndex, agent, run.task, run.reports);
     return this.jobs.submit({
       task: input.task,
-      context: input.context,
       ...(agent.modelRouteId ? { modelRouteId: agent.modelRouteId } : {}),
       ownerKeyId: ownerId,
       sessionKey,
