@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .brain import PlanVerifier
 from .agent_directory import SQLiteAgentDirectory
+from .army import AgentArmy, AgentSpec, AgentTask
 from .capabilities import CapabilityGrant, CapabilityPolicy, Effect
 from .capability_registry import SQLiteCapabilityRegistry
 from .config import Settings
@@ -36,6 +37,36 @@ class AgentStatusRequest(BaseModel):
     status: str = Field(pattern="^(active|paused|revoked)$")
 
 
+
+class TeamCapabilityRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    capability: str = Field(min_length=2, max_length=128)
+    scopes: list[str] = Field(min_length=1, max_length=64)
+    effects: list[Effect] = Field(min_length=1, max_length=4)
+    approval_required: bool = False
+
+
+class TeamAgentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    agent_id: str = Field(min_length=1, max_length=256)
+    role: str = Field(min_length=1, max_length=128)
+    parent_agent_id: str | None = Field(default=None, max_length=256)
+    capabilities: list[TeamCapabilityRequest] = Field(default_factory=list, max_length=64)
+
+
+class TeamTaskRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    agent_id: str = Field(min_length=1, max_length=256)
+    task: str = Field(min_length=1, max_length=20_000)
+    capability_scope: str = Field(default="default", min_length=1, max_length=256)
+
+
+class TeamCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    agents: list[TeamAgentRequest] = Field(min_length=1, max_length=32)
+    tasks: list[TeamTaskRequest] = Field(min_length=1, max_length=256)
+
+
 class CapabilityGrantRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     principal_id: str = Field(min_length=1, max_length=256)
@@ -55,6 +86,7 @@ def create_app(
     event_store: SQLiteRunEventStore | None = None,
     capability_registry: SQLiteCapabilityRegistry | None = None,
     owner_capability_policy: CapabilityPolicy | None = None,
+    agent_army: AgentArmy | None = None,
 ) -> FastAPI:
     """Build an API; execution is unavailable until an explicit gateway and auth secret exist."""
     runtime_settings = settings or Settings()
@@ -62,6 +94,11 @@ def create_app(
         str(Path(runtime_settings.state_dir) / "run-events.sqlite3")
     )
     agent_directory = SQLiteAgentDirectory(str(Path(runtime_settings.state_dir) / 'agents.sqlite3'))
+    if agent_army is not None:
+        if agent_army.agent_directory is None:
+            agent_army.agent_directory = agent_directory
+        elif agent_army.agent_directory.database != agent_directory.database:
+            raise ValueError("AgentArmy and API must share the same persistent agent directory")
     grants_registry = capability_registry or SQLiteCapabilityRegistry(
         str(Path(runtime_settings.state_dir) / "capabilities.sqlite3")
     )
@@ -99,6 +136,7 @@ def create_app(
     application.state.run_events = run_events
     application.state.capability_registry = grants_registry
     application.state.agent_directory = agent_directory
+    application.state.agent_army = agent_army
 
     if gateway is not None and owner_capability_policy is not None:
         grants_registry.attach_policy_provider(
@@ -206,6 +244,71 @@ def create_app(
         if not changed:
             raise HTTPException(status_code=404, detail="Agent not found or revoked identity is terminal")
         return {"updated": True}
+
+
+    @application.post("/v1/teams", tags=["agent-army"])
+    async def create_agent_team(
+        request: TeamCreateRequest,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        authenticate(authorization)
+        if agent_army is None:
+            raise HTTPException(status_code=503, detail="AgentArmy is not configured")
+        # Requested grants are grouped per agent and intersected with the trusted
+        # owner policy by AgentArmy; request data never defines the owner.
+        specs = tuple(
+            AgentSpec(
+                agent_id=item.agent_id,
+                role=item.role,
+                capabilities=tuple(
+                    CapabilityGrant(
+                        principal_id=item.agent_id,
+                        capability=capability.capability,
+                        scopes=frozenset(capability.scopes),
+                        effects=frozenset(capability.effects),
+                        approval_required=capability.approval_required,
+                    ) for capability in item.capabilities
+                ),
+                parent_agent_id=item.parent_agent_id,
+            )
+            for item in request.agents
+        )
+        try:
+            submission = await agent_army.create_team(
+                owner_principal_id=runtime_settings.api_principal_id,
+                parent_policy=owner_capability_policy or CapabilityPolicy(),
+                agents=specs,
+                tasks=tuple(AgentTask(
+                    agent_id=item.agent_id, task=item.task,
+                    capability_scope=item.capability_scope,
+                ) for item in request.tasks),
+            )
+        except (ValueError, PermissionError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {
+            "team_id": submission.team_id,
+            "job_ids": list(submission.job_ids),
+            "agents": list(submission.delegated_policies),
+        }
+
+    @application.get("/v1/teams/{team_id}", tags=["agent-army"])
+    async def get_agent_team_status(
+        team_id: str,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        authenticate(authorization)
+        if agent_army is None:
+            raise HTTPException(status_code=503, detail="AgentArmy is not configured")
+        status = await agent_army.get_team_status(
+            owner_principal_id=runtime_settings.api_principal_id, team_id=team_id,
+        )
+        if status["status"] == "not_found":
+            raise HTTPException(status_code=404, detail="Team not found")
+        if agent_army.agent_directory is not None:
+            status["members"] = await agent_army.agent_directory.list_team(
+                owner_principal_id=runtime_settings.api_principal_id, team_id=team_id,
+            )
+        return status
 
     @application.post("/v1/capabilities/grants", tags=["capabilities"])
     async def create_capability_grants(
