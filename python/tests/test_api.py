@@ -463,16 +463,23 @@ def test_army_execution_is_queued_owner_scoped_and_runs_through_brain(tmp_path):
 
     outcome = asyncio.run(worker.run_once())
     assert outcome["state"] == "finished"
-    assert len(brain.calls) == 2
+    assert len(brain.calls) == 3
     assert all(call[0] == "test-owner" for call in brain.calls)
     assert [call[1] for call in brain.calls] == [
         f"{job_id}:army:0", f"{job_id}:army:1",
+        f"{job_id}:army:supervision",
     ]
     assert "Prior agent reports" in brain.calls[1][2]
     assert "agent completed" in brain.calls[1][2]
+    assert "final supervision" in brain.calls[2][2]
+    assert "Team reports (bounded summaries only)" in brain.calls[2][2]
     stored = asyncio.run(jobs.get_owned(job_id, principal_id="test-owner"))
     assert stored["status"] == "completed"
     assert stored["result"]["completed"] is True
+    assert stored["result"]["supervision"]["commander_agent_id"] == "lead"
+    assert stored["result"]["supervision"]["result"]["summary"].startswith(
+        "Universal Agent Army task:"
+    )
 
 
 def test_army_execution_endpoint_requires_worker(tmp_path):
