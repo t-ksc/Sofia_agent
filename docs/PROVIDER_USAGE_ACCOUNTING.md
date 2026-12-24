@@ -13,8 +13,11 @@ Sofia Brain establishes a request-scoped attribution context containing the
 authenticated principal, run ID, and optional Army agent ID. Planner and
 verifier requests inherit that context. The Army worker passes the actual agent
 ID for each specialist and the commander review. The authenticated API exposes
-`GET /v1/runs/{run_id}/usage`; its ledger query is scoped to the authenticated
-principal and run ID.
+`GET /v1/runs/{run_id}/usage` for an individual Brain run and
+`GET /v1/jobs/{job_id}/usage` for an Army job. The job-level summary aggregates
+all run IDs under that job, with separate agent, provider/model, and
+agent/provider/model breakdowns. Both routes first enforce authenticated
+owner scope; the job route also verifies job ownership before reading usage.
 
 The ledger deduplicates by principal and provider idempotency key, validates
 non-negative integer token counts, stores optional finite decimal costs, and
