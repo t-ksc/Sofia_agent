@@ -23,6 +23,7 @@ class ArmyAgent(BaseModel):
     role: str = Field(min_length=1, max_length=100)
     objective: str = Field(min_length=1, max_length=2000)
     capability_labels: list[str] = Field(default_factory=list, max_length=64)
+    depends_on_agent_ids: list[str] = Field(default_factory=list, max_length=64)
     model_profile: str = Field(default="default", min_length=1, max_length=100)
 
     @model_validator(mode="after")
@@ -53,6 +54,30 @@ class ArmyDefinition(BaseModel):
             raise ValueError("agent IDs must be unique within an army")
         if self.commander_agent_id not in ids:
             raise ValueError("commander_agent_id must identify an agent in this army")
+        by_agent = {agent.id: agent for agent in self.agents}
+        for agent in self.agents:
+            dependencies = agent.depends_on_agent_ids
+            if len(set(dependencies)) != len(dependencies):
+                raise ValueError("agent dependencies must be unique")
+            if agent.id in dependencies:
+                raise ValueError("an agent cannot depend on itself")
+            if any(dependency not in by_agent for dependency in dependencies):
+                raise ValueError("agent dependencies must reference agents in the same army")
+            if agent.id == self.commander_agent_id and dependencies:
+                raise ValueError("the commander cannot depend on another agent")
+        completed = {self.commander_agent_id}
+        remaining = {agent.id for agent in self.agents if agent.id != self.commander_agent_id}
+        while remaining:
+            ready = [
+                agent.id for agent in self.agents
+                if agent.id in remaining
+                and set(agent.depends_on_agent_ids).issubset(completed)
+            ]
+            if not ready:
+                raise ValueError("agent dependency cycle detected")
+            for agent_id in ready:
+                remaining.remove(agent_id)
+                completed.add(agent_id)
         if len(set(self.child_army_ids)) != len(self.child_army_ids):
             raise ValueError("child_army_ids must be unique")
         if self.id in self.child_army_ids:
@@ -130,15 +155,64 @@ def build_agent_allocation(
         item["position"],
     ))
     capacity = max_agents - 1
-    chosen = matched[:capacity]
-    selected.extend(item["step"] for item in chosen)
+    step_by_key = {
+        (step.get("army_id"), step.get("agent_id")): step
+        for step in steps
+        if isinstance(step.get("agent_id"), str)
+    }
+    chosen: list[dict[str, Any]] = []
+    selected_keys: set[tuple[Any, Any]] = {
+        (commander.get("army_id"), commander.get("agent_id"))
+    }
+    required_dependencies: set[tuple[Any, Any]] = set()
+
+    def dependency_closure(step: dict[str, Any]) -> set[tuple[Any, Any]]:
+        pending = [
+            (step.get("army_id"), dependency)
+            for dependency in step.get("depends_on_agent_ids", [])
+        ]
+        closure: set[tuple[Any, Any]] = set()
+        while pending:
+            key = pending.pop()
+            if key in selected_keys or key in closure:
+                continue
+            dependency_step = step_by_key.get(key)
+            if dependency_step is None:
+                raise ValueError("agent allocation references a missing dependency")
+            closure.add(key)
+            pending.extend(
+                (dependency_step.get("army_id"), dependency)
+                for dependency in dependency_step.get("depends_on_agent_ids", [])
+            )
+        return closure
+
+    for item in matched:
+        step = item["step"]
+        key = (step.get("army_id"), step.get("agent_id"))
+        if key in selected_keys:
+            chosen.append(item)
+            continue
+        closure = dependency_closure(step)
+        additions = closure | {key}
+        if len(selected_keys | additions) - 1 > capacity:
+            continue
+        selected_keys.update(additions)
+        required_dependencies.update(closure)
+        chosen.append(item)
+
+    selected = [
+        step for step in steps
+        if (step.get("army_id"), step.get("agent_id")) in selected_keys
+    ]
     return {
         "task_type": task_type.strip(),
         "steps": selected,
         "selected_agent_ids": [step["agent_id"] for step in selected],
+        "selected_agents": [{"army_id": step.get("army_id"), "agent_id": step["agent_id"]} for step in selected],
+        "required_dependency_agents": [{"army_id": step.get("army_id"), "agent_id": step["agent_id"]} for step in selected if (step.get("army_id"), step.get("agent_id")) in required_dependencies],
         "matched_agent_count": len(matched),
         "selected_specialist_count": len(selected) - 1,
-        "omitted_specialist_count": len(matched) - (len(selected) - 1),
+        "omitted_specialist_count": len(matched) - len(chosen),
         "max_agents": max_agents,
         "commander_retained": True,
         "selection_policy": "exact_declared_capability_then_observed_performance",
@@ -206,7 +280,20 @@ def build_execution_plan(
 
         by_id = {agent.id: agent for agent in army.agents}
         ordered = [by_id[army.commander_agent_id]]
-        ordered.extend(agent for agent in army.agents if agent.id != army.commander_agent_id)
+        completed_agents = {army.commander_agent_id}
+        remaining_agents = {agent.id for agent in army.agents if agent.id != army.commander_agent_id}
+        while remaining_agents:
+            ready = [
+                agent for agent in army.agents
+                if agent.id in remaining_agents
+                and set(agent.depends_on_agent_ids).issubset(completed_agents)
+            ]
+            if not ready:
+                raise ValueError(f"agent dependency cycle detected in army {army.id}")
+            for agent in ready:
+                ordered.append(agent)
+                remaining_agents.remove(agent.id)
+                completed_agents.add(agent.id)
         for agent in ordered:
             if len(steps) >= max_agents:
                 raise ValueError("expanded army exceeds execution plan agent limit")
@@ -215,6 +302,7 @@ def build_execution_plan(
                 "role": agent.role, "objective": agent.objective,
                 "capability_labels": list(agent.capability_labels),
                 "model_profile": agent.model_profile,
+                "depends_on_agent_ids": list(agent.depends_on_agent_ids),
             })
         active.add(army_id)
         stack.append((army_id, True))
