@@ -5,7 +5,7 @@ import asyncio
 import hmac
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from fastapi import FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
@@ -17,6 +17,7 @@ from .army_metrics import (
 from .audit import SQLiteHMACAuditSink
 from .approvals import SQLiteApprovalStore
 from .brain import PlanVerifier
+from .budget import BudgetExceededError, BudgetPolicy, SQLiteBudgetLedger
 from .config import Settings
 from .events import SQLiteRunEventStore
 from .jobs import SQLiteJobStore
@@ -25,12 +26,20 @@ from .runtime import compose_project_gateway
 from .sandbox import BubblewrapProcessRunner
 from .security import ExecutionPolicy, load_policy_from_env
 from .tools import ApprovalHandler, AuditSink, RegistryToolGateway
+from .usage import ProviderUsage, SQLiteProviderUsageLedger
 from .worker import DurableWorker
 
 
 class RunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     task: str = Field(min_length=1, max_length=20_000)
+
+
+class BudgetPolicyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    window_seconds: int = Field(ge=1, le=31_536_000)
+    max_requests: int | None = Field(default=None, ge=0)
+    max_tokens: int | None = Field(default=None, ge=0)
 
 
 class ArmyUpdateRequest(BaseModel):
@@ -75,10 +84,13 @@ def create_app(
     tool_policy: ExecutionPolicy | None = None,
     tool_approval: ApprovalHandler | None = None,
     tool_audit: AuditSink | None = None,
+    brain_resolver: Callable[[str], Any | None] | None = None,
 ) -> FastAPI:
     """Build the authenticated API and durable owner-scoped job queue."""
     runtime_settings = settings or Settings()
     run_events = event_store
+    usage_ledger: SQLiteProviderUsageLedger | None = None
+    budget_ledger: SQLiteBudgetLedger | None = None
     armies = army_store
     project_runtime = None
     persistent_audit = None
@@ -145,13 +157,104 @@ def create_app(
             run_id, principal_id=runtime_settings.api_principal_id, event=event,
         )
 
+    def get_usage_ledger() -> SQLiteProviderUsageLedger:
+        nonlocal usage_ledger
+        if usage_ledger is None:
+            usage_ledger = SQLiteProviderUsageLedger(
+                str(Path(runtime_settings.state_dir) / "provider-usage.sqlite3")
+            )
+            application.state.provider_usage = usage_ledger
+        return usage_ledger
+
+    def get_budget_ledger() -> SQLiteBudgetLedger:
+        nonlocal budget_ledger
+        if budget_ledger is None:
+            budget_ledger = SQLiteBudgetLedger(
+                str(Path(runtime_settings.state_dir) / "provider-budget.sqlite3")
+            )
+            application.state.provider_budget = budget_ledger
+        return budget_ledger
+
+    async def reserve_provider_budget(event: dict[str, Any]) -> str:
+        principal_id = event["principal_id"]
+        reservation_id = event["reservation_id"]
+        try:
+            ledger = get_budget_ledger()
+            await ledger.ensure_default_policy(principal_id)
+            await ledger.reserve(
+                owner_id=principal_id,
+                reservation_id=reservation_id,
+                request_units=1,
+                reserved_tokens=event["reserved_tokens"],
+                run_id=event.get("run_id"),
+                agent_id=event.get("agent_id"),
+                provider=event.get("provider"),
+                model=event.get("model"),
+            )
+        except BudgetExceededError as exc:
+            raise HTTPException(status_code=429, detail=str(exc)) from exc
+        return reservation_id
+
+    async def settle_provider_budget(event: dict[str, Any]) -> None:
+        await get_budget_ledger().settle(
+            owner_id=event["principal_id"],
+            reservation_id=event["reservation_id"],
+            actual_tokens=event["actual_tokens"],
+        )
+
+    async def release_provider_budget(event: dict[str, Any]) -> None:
+        await get_budget_ledger().release(
+            owner_id=event["principal_id"],
+            reservation_id=event["reservation_id"],
+        )
+
+    async def persist_provider_usage(event: dict[str, Any]) -> None:
+        principal_id = event.get("principal_id")
+        if not isinstance(principal_id, str) or not principal_id.strip():
+            return
+        await get_usage_ledger().record(ProviderUsage(
+            principal_id=principal_id,
+            idempotency_key=str(event["idempotency_key"]),
+            provider=str(event["provider"]),
+            model=str(event["model"]),
+            run_id=str(event["run_id"]),
+            agent_id=event.get("agent_id"),
+            request_id=event.get("request_id"),
+            input_tokens=event.get("input_tokens"),
+            output_tokens=event.get("output_tokens"),
+            total_tokens=event.get("total_tokens"),
+            cost_amount=event.get("cost_amount"),
+            cost_currency=event.get("cost_currency"),
+        ))
+
+    def attach_usage_observer(target_brain: Any | None) -> None:
+        if target_brain is None:
+            return
+        planner = getattr(target_brain, "planner", None)
+        provider = getattr(planner, "provider", None)
+        if provider is not None and hasattr(provider, "on_usage"):
+            provider.on_usage = persist_provider_usage
+            provider.on_budget_reserve = reserve_provider_budget
+            provider.on_budget_settle = settle_provider_budget
+            provider.on_budget_release = release_provider_budget
+        verifier_provider = getattr(getattr(target_brain, "verifier", None), "provider", None)
+        if verifier_provider is not None and hasattr(verifier_provider, "on_usage"):
+            verifier_provider.on_usage = persist_provider_usage
+            verifier_provider.on_budget_reserve = reserve_provider_budget
+            verifier_provider.on_budget_settle = settle_provider_budget
+            verifier_provider.on_budget_release = release_provider_budget
+
     composed_brain = brain
     if composed_brain is None and gateway is not None and runtime_settings.model_is_configured:
         composed_brain = create_brain(
             runtime_settings, gateway, verifier=verifier, on_event=persist_brain_event,
+            on_usage=persist_provider_usage,
         )
     def attach_event_observer(target_brain: Any | None) -> None:
-        if target_brain is None or getattr(target_brain, "_sofia_event_store_attached", False):
+        if target_brain is None:
+            return
+        attach_usage_observer(target_brain)
+        if getattr(target_brain, "_sofia_event_store_attached", False):
             return
         previous_observer = getattr(target_brain, "on_event", None)
 
@@ -173,6 +276,14 @@ def create_app(
     if worker is not None and getattr(worker, "brain", None) is not composed_brain:
         attach_event_observer(worker.brain)
 
+    def resolve_profile_brain(profile_id: str) -> Any | None:
+        if brain_resolver is None:
+            return None
+        selected = brain_resolver(profile_id)
+        if selected is not None:
+            attach_event_observer(selected)
+        return selected
+
     if worker_poll_interval <= 0:
         raise ValueError("worker_poll_interval must be positive")
     if runtime_settings.worker_enabled and runtime_settings.worker_poll_interval <= 0:
@@ -188,6 +299,7 @@ def create_app(
                 store, composed_brain,
                 lease_seconds=runtime_settings.worker_lease_seconds,
                 army_store=get_army_store(),
+                brain_resolver=resolve_profile_brain if brain_resolver is not None else None,
             )
     if active_worker is not None and active_worker.store is not store:
         raise ValueError("API and DurableWorker must share the same SQLiteJobStore instance")
@@ -195,6 +307,8 @@ def create_app(
         active_worker.army_store = get_army_store()
     if active_worker is not None:
         active_worker.army_metrics_store = get_army_metrics_store()
+    if active_worker is not None and brain_resolver is not None and getattr(active_worker, "brain_resolver", None) is None:
+        active_worker.brain_resolver = resolve_profile_brain
     application = FastAPI(title="Sofia Agent", version="0.5.0")
     application.state.settings = runtime_settings
     application.state.gateway = gateway
@@ -203,9 +317,11 @@ def create_app(
     application.state.tool_approvals = persistent_approvals
     application.state.process_runner = process_runner
     application.state.brain = composed_brain
+    application.state.brain_resolver = brain_resolver
     application.state.job_store = store
     application.state.worker = active_worker
     application.state.run_events = run_events
+    application.state.provider_usage = usage_ledger
     worker_stop = asyncio.Event()
     worker_task: asyncio.Task | None = None
 
@@ -308,6 +424,47 @@ def create_app(
             run_id, principal_id=principal_id, after=after, limit=limit,
         )
         return {"run_id": run_id, "events": events}
+
+    @application.get("/v1/budget", tags=["budget"])
+    async def get_budget(
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal_id = authenticated_principal(authorization)
+        return await get_budget_ledger().snapshot(owner_id=principal_id)
+
+    @application.get("/v1/budget/reservations", tags=["budget"])
+    async def list_budget_reservations(
+        authorization: str | None = Header(default=None),
+        older_than_seconds: int = Query(default=0, ge=0, le=31_536_000),
+        limit: int = Query(default=100, ge=1, le=500),
+    ) -> dict[str, Any]:
+        """Inspect only the authenticated owner's unresolved provider reservations."""
+        principal_id = authenticated_principal(authorization)
+        rows = await get_budget_ledger().list_active(
+            owner_id=principal_id, older_than_seconds=older_than_seconds, limit=limit,
+        )
+        return {"reservations": rows, "automatic_expiry": False}
+
+    @application.put("/v1/budget", tags=["budget"])
+    async def configure_budget(
+        request: BudgetPolicyRequest,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal_id = authenticated_principal(authorization)
+        return await get_budget_ledger().configure(BudgetPolicy(
+            owner_id=principal_id,
+            window_seconds=request.window_seconds,
+            max_requests=request.max_requests,
+            max_tokens=request.max_tokens,
+        ))
+
+    @application.get("/v1/runs/{run_id}/usage", tags=["agent"])
+    async def get_run_usage(
+        run_id: str,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal_id = authenticated_principal(authorization)
+        return await get_usage_ledger().summary(principal_id=principal_id, run_id=run_id)
 
 
     @application.get("/v1/armies", tags=["armies"])
@@ -522,6 +679,17 @@ def create_app(
     ) -> dict[str, Any]:
         principal_id = authenticated_principal(authorization)
         return await owned_job(job_id, principal_id)
+
+    @application.get("/v1/jobs/{job_id}/usage", tags=["jobs"])
+    async def get_job_usage(
+        job_id: str,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal_id = authenticated_principal(authorization)
+        await owned_job(job_id, principal_id)
+        return await get_usage_ledger().summary_for_job(
+            principal_id=principal_id, job_id=job_id,
+        )
 
     @application.delete("/v1/jobs/{job_id}", tags=["jobs"])
     async def cancel_job(

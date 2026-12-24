@@ -96,10 +96,11 @@ def test_execution_plan_orders_commander_and_expands_children_deterministically(
     parent = ArmyDefinition(
         id="parent", name="Parent", commander_agent_id="lead",
         agents=[
-            ArmyAgent(id="worker", name="Worker", role="builder", objective="Build"),
+            ArmyAgent(id="worker", name="Worker", role="builder", objective="Build", model_profile="research"),
             ArmyAgent(id="lead", name="Lead", role="commander", objective="Coordinate"),
         ],
         child_army_ids=["child"],
+        max_concurrency=3,
     )
     child = definition("child")
     plan = build_execution_plan("parent", {"parent": parent, "child": child})
@@ -109,6 +110,8 @@ def test_execution_plan_orders_commander_and_expands_children_deterministically(
     assert plan["agent_count"] == 3
     assert plan["army_count"] == 2
     assert plan["budget_units"] == parent.budget_units + child.budget_units
+    assert plan["max_concurrency"] == 3
+    assert plan["steps"][1]["model_profile"] == "research"
 
 
 def test_execution_plan_enforces_expansion_and_budget_limits():
@@ -232,6 +235,7 @@ def test_dynamic_agent_allocation_is_stable_without_metrics_and_scopes_duplicate
     assert [item["performance_used"] for item in result["selected_specialists"]] == [False, False]
 
 
+
 def test_agent_dependencies_validate_and_order_topologically():
     lead = ArmyAgent(id="lead", name="Lead", role="commander", objective="Coordinate")
     writer = ArmyAgent(
@@ -258,6 +262,14 @@ def test_agent_dependencies_reject_missing_self_and_cyclic_references():
                 depends_on_agent_ids=["absent"],
             )],
         )
+    with pytest.raises(ValidationError, match="self"):
+        ArmyDefinition(
+            id="self", name="Self", commander_agent_id="lead",
+            agents=[lead, ArmyAgent(
+                id="worker", name="Worker", role="worker", objective="Work",
+                depends_on_agent_ids=["worker"],
+            )],
+        )
     with pytest.raises(ValidationError, match="cycle"):
         ArmyDefinition(
             id="cycle", name="Cycle", commander_agent_id="lead",
@@ -273,11 +285,60 @@ def test_agent_allocation_keeps_dependency_closure_and_execution_order():
     from sofia_runtime.army import build_agent_allocation
 
     steps = [
-        {"army_id": "root", "agent_id": "lead", "capability_labels": ["planning"]},
-        {"army_id": "root", "agent_id": "analyst", "capability_labels": ["analysis"]},
+        {"army_id": "root", "agent_id": "lead", "capability_labels": ["planning"], "depends_on_agent_ids": []},
+        {"army_id": "root", "agent_id": "analyst", "capability_labels": ["analysis"], "depends_on_agent_ids": []},
         {"army_id": "root", "agent_id": "writer", "capability_labels": ["writing"], "depends_on_agent_ids": ["analyst"]},
     ]
     result = build_agent_allocation(steps, "writing", max_agents=3)
     assert result["selected_agent_ids"] == ["lead", "analyst", "writer"]
     assert result["required_dependency_agents"] == [{"army_id": "root", "agent_id": "analyst"}]
     assert [step["agent_id"] for step in result["steps"]] == ["lead", "analyst", "writer"]
+
+
+
+def test_army_metrics_migrate_supervision_phase_and_exclude_it_from_execution_evidence(tmp_path):
+    import sqlite3
+
+    from sofia_runtime.army_metrics import SQLiteArmyMetricsStore
+
+    database = str(tmp_path / "legacy-metrics.sqlite3")
+    with sqlite3.connect(database) as db:
+        db.execute("""CREATE TABLE sofia_army_agent_metrics (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            owner_id TEXT NOT NULL,
+            army_id TEXT NOT NULL,
+            agent_id TEXT NOT NULL,
+            phase TEXT NOT NULL CHECK(phase IN ('execution','rework')),
+            status TEXT NOT NULL CHECK(status IN ('completed','failed','cancelled')),
+            duration_ms INTEGER NOT NULL CHECK(duration_ms >= 0),
+            created_at REAL NOT NULL
+        )""")
+        db.execute(
+            """INSERT INTO sofia_army_agent_metrics
+               (owner_id,army_id,agent_id,phase,status,duration_ms,created_at)
+               VALUES('owner','army','lead','execution','completed',100,1.0)"""
+        )
+
+    metrics = SQLiteArmyMetricsStore(database)
+
+    async def scenario():
+        await metrics.record(
+            owner_id="owner", army_id="army", agent_id="lead",
+            phase="supervision", status="completed", duration_ms=50,
+        )
+        return await metrics.summary(owner_id="owner", army_id="army")
+
+    rows = asyncio.run(scenario())
+    assert rows == [{
+        "agent_id": "lead",
+        "attempts": 1,
+        "completed": 1,
+        "failed": 0,
+        "cancelled": 0,
+        "rework_attempts": 0,
+        "supervision_attempts": 1,
+        "completion_rate": 1.0,
+        "average_duration_ms": 100,
+        "last_execution_at": rows[0]["last_execution_at"],
+        "evidence": "observed execution outcomes; not a measure of semantic accuracy",
+    }]

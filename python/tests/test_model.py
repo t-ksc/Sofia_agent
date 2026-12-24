@@ -3,7 +3,7 @@ from pydantic import SecretStr
 
 from sofia_runtime.brain import BrainLimits
 from sofia_runtime.config import Settings
-from sofia_runtime.model import create_brain, create_planner
+from sofia_runtime.model import create_brain, create_brain_resolver, create_planner
 from sofia_runtime.security import ExecutionPolicy
 from sofia_runtime.tools import RegistryToolGateway, ToolRegistry
 
@@ -49,3 +49,25 @@ def test_create_brain_does_not_bypass_missing_model_configuration() -> None:
     gateway = RegistryToolGateway(registry=ToolRegistry([]), policy=ExecutionPolicy())
     with pytest.raises(RuntimeError, match="not configured"):
         create_brain(Settings(), gateway)
+
+
+
+def test_model_profile_resolver_uses_server_allowlist_and_shared_gateway() -> None:
+    gateway = RegistryToolGateway(registry=ToolRegistry([]), policy=ExecutionPolicy())
+    default_brain = create_brain(configured_settings(), gateway)
+    research_settings = configured_settings()
+    research_settings.model_name = "research-model"
+    resolver = create_brain_resolver(default_brain, {"research": research_settings})
+    assert resolver("default") is default_brain
+    research_brain = resolver("research")
+    assert research_brain.gateway is gateway
+    assert research_brain.planner.provider.config.model == "research-model"
+    with pytest.raises(ValueError, match="Unknown or unavailable"):
+        resolver("client-supplied-model")
+
+
+def test_model_profile_resolver_rejects_reserved_default_profile() -> None:
+    gateway = RegistryToolGateway(registry=ToolRegistry([]), policy=ExecutionPolicy())
+    default_brain = create_brain(configured_settings(), gateway)
+    with pytest.raises(ValueError, match="Reserved or duplicate"):
+        create_brain_resolver(default_brain, {"default": configured_settings()})
