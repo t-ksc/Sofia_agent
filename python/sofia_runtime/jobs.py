@@ -290,7 +290,8 @@ class SQLiteJobStore:
             with self._connect() as db:
                 db.execute("BEGIN IMMEDIATE")
                 row = db.execute(
-                    "SELECT status,lease_expires_at,next_attempt_at FROM sofia_jobs WHERE id=?",
+                    """SELECT status,lease_expires_at,next_attempt_at,principal_id,attempt_count
+                       FROM sofia_jobs WHERE id=?""",
                     (job_id,),
                 ).fetchone()
                 if (
@@ -300,7 +301,7 @@ class SQLiteJobStore:
                     if row is not None and row["status"] == "running":
                         expiry = row["lease_expires_at"]
                         if expiry is None or expiry <= now:
-                            db.execute(
+                            expired = db.execute(
                                 """UPDATE sofia_jobs SET status='failed',updated_at=?,lease_owner=NULL,
                                    lease_expires_at=NULL,
                                    error='Worker lease expired; execution outcome is uncertain. Manual reconciliation required; automatic replay blocked.',
@@ -308,6 +309,17 @@ class SQLiteJobStore:
                                    WHERE id=? AND status='running' AND lease_expires_at IS ?""",
                                 (now, job_id, expiry),
                             )
+                            if expired.rowcount == 1 and row["principal_id"]:
+                                db.execute(
+                                    """INSERT INTO sofia_job_attempts
+                                       (job_id,principal_id,attempt_number,event,failure_class,detail,created_at)
+                                       VALUES(?,?,?,?,?,?,?)""",
+                                    (
+                                        job_id, row["principal_id"], row["attempt_count"],
+                                        "lease_expired", "uncertain_side_effect",
+                                        "Worker lease expired; outcome requires owner reconciliation.", now,
+                                    ),
+                                )
                             db.commit()
                         else:
                             db.rollback()
