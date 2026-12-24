@@ -41,3 +41,16 @@ test("voice workflow supports text-only replies and respects cancellation", asyn
   controller.abort(new Error("cancelled"));
   await assert.rejects(workflow.processAudio(audio, controller.signal), /cancelled/);
 });
+
+
+test("voice replies normalize Sofia-authored Thai endings before synthesis", async () => {
+  let synthesized = "";
+  const workflow = new VoiceWorkflow(
+    { async transcribe() { return "hello"; } },
+    async () => ({ text: "รับทราบครับ" }),
+    { async synthesize(text) { synthesized = text; return { bytes: new Uint8Array([1]), mimeType: "audio/mpeg" }; } },
+  );
+  const result = await workflow.processAudio(audio, new AbortController().signal);
+  assert.equal(result.replyText, "รับทราบค่ะ");
+  assert.equal(synthesized, "รับทราบค่ะ");
+});
