@@ -72,7 +72,7 @@ async def test_synthesis_preserves_conflicting_claims_and_categories():
             {"statement": "อาจเพิ่มขึ้นต่อ", "kind": "forecast",
              "evidence_ids": ["evidence-1"], "uncertainty": "เป็นการคาดการณ์"},
         ],
-        "disagreements": ["หลักฐานจากแหล่งต่าง ๆ ยังไม่สอดคล้องกัน"],
+        "disagreements": [{"statement": "หลักฐานจากแหล่งต่าง ๆ ยังไม่สอดคล้องกัน",\n                            "evidence_ids": ["evidence-1"]}],
     }))
     result = await ResearchSynthesizer(provider).synthesize([make_item()])
     assert [claim.kind for claim in result.claims] == ["fact", "forecast"]
