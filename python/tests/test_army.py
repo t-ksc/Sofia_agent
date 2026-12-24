@@ -16,6 +16,7 @@ class FakeStore:
         records = []
         for item in jobs:
             record = {"id": f"job-{len(self.records) + 1}", "task": item["task"],
+                      "status": "queued",
                       "principal_id": item.get("principal_id"),
                       "execution_principal_id": item.get("execution_principal_id"),
                       "capability_scope": item.get("capability_scope", "default"),
