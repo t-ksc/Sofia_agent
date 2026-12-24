@@ -224,7 +224,8 @@ class SQLiteJobStore:
                     (now,),
                 ).fetchone()
                 if row is None:
-                    db.rollback()
+                    # Commit expired-lease reconciliation even when no job is claimable.
+                    db.commit()
                     return None
                 cursor = db.execute(
                     """UPDATE sofia_jobs SET status='running',lease_owner=?,lease_expires_at=?,
