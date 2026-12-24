@@ -29,6 +29,21 @@ class IsolatedPatchApplier:
         ".next", ".turbo", ".ssh", ".aws", ".kube", ".docker",
     })
 
+    _SKIP_FILES = frozenset({
+        ".npmrc", ".pypirc", ".netrc", "credentials", "credentials.json",
+        "id_rsa", "id_ed25519",
+    })
+    _SKIP_SUFFIXES = (".pem", ".key", ".p12", ".pfx")
+
+    @classmethod
+    def _skip_file(cls, name: str) -> bool:
+        lowered = name.lower()
+        return (
+            lowered in cls._SKIP_FILES
+            or lowered.startswith((".env", "secret", "credentials"))
+            or lowered.endswith(cls._SKIP_SUFFIXES)
+        )
+
     def __init__(
         self,
         validator: PatchProposalValidator | None = None,
@@ -62,7 +77,7 @@ class IsolatedPatchApplier:
             target_root.mkdir(parents=True, exist_ok=True)
             for name in files:
                 original = root_path / name
-                if original.is_symlink():
+                if original.is_symlink() or self._skip_file(name):
                     continue
                 if not original.is_file():
                     continue
