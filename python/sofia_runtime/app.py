@@ -417,13 +417,19 @@ def create_app(
         if active_worker is None or getattr(active_worker, "army_store", None) is None:
             raise HTTPException(status_code=503, detail="Durable Army execution is not configured")
         try:
-            await get_army_store().get(principal_id, army_id)
+            army_record = await get_army_store().get(principal_id, army_id)
         except ArmyNotFoundError:
             raise HTTPException(status_code=404, detail="Army not found") from None
+        definition = army_record["definition"]
         try:
             return await get_store().submit(
                 request.task, principal_id=principal_id,
-                payload={"kind": "army_execution", "army_id": army_id},
+                payload={
+                    "kind": "army_execution", "army_id": army_id,
+                    "scheduler_max_concurrency": definition.max_concurrency,
+                    "scheduler_budget_units": definition.budget_units,
+                    "army_definition_version": army_record["version"],
+                },
                 idempotency_key=request.idempotency_key,
             )
         except IdempotencyConflictError as exc:
