@@ -145,6 +145,30 @@ def assert_security_configuration(policy: ExecutionPolicy, environ: Mapping[str,
             raise ValueError("Production shell execution requires SOFIA_SANDBOX_IMAGE pinned by an immutable sha256 digest.")
 
 
+def risk_for(effects: Sequence[ToolEffect], value: Mapping[str, object]) -> RiskLevel:
+    if ToolEffect.DESTRUCTIVE in effects:
+        return RiskLevel.CRITICAL
+    command = value.get("command", value.get("argv", value.get("args", ())))
+    command_text = " ".join(str(item) for item in command) if isinstance(command, (list, tuple)) else str(command or "")
+    if any(word in command_text.lower().split() for word in (
+        "reset", "clean", "push", "force", "rm", "rmdir", "del", "format", "shutdown", "reboot",
+    )):
+        return RiskLevel.CRITICAL
+    if ToolEffect.SHELL in effects:
+        return RiskLevel.HIGH
+    if ToolEffect.NETWORK in effects or ToolEffect.BROWSER in effects:
+        return RiskLevel.HIGH
+    if ToolEffect.WRITE in effects:
+        return RiskLevel.MEDIUM
+    lowered = str(value).lower()
+    if any(token in lowered for token in (
+        "api_key", "api-key", "access_token", "refresh_token", "client_secret",
+        "private_key", "password", "authorization",
+    )):
+        return RiskLevel.HIGH
+    return RiskLevel.LOW
+
+
 def assert_network_url_allowed(url: str, allowed_hosts: Sequence[str]) -> None:
     """Enforce the operator host allowlist for explicit outbound HTTP(S) URLs."""
     try:
