@@ -1122,9 +1122,12 @@ export class SofiaBrain {
       if (inFlightStepIds.size > 0) {
         const previousCompleted = new Set(completedStepIds);
         const previousInFlight = new Set(inFlightStepIds);
-        const previousObservationsLength = this.observations.length;
-        const previousEvidenceLength = this.evidenceIndex.length;
+        const reconciledBrowserSteps: Array<{ stepId: string; tool: string; evidenceId: string; data: unknown }> = [];
+        const safeReadSteps: string[] = [];
         const stepsById = new Map(currentPlan.steps.map((step) => [step.id, step]));
+
+        // Validate every pending intent first. Do not mutate durable state until
+        // all in-flight nodes have a safe resolution.
         for (const stepId of inFlightStepIds) {
           const step = stepsById.get(stepId);
           if (!step) throw new Stop("Cannot reconcile missing in-flight step: " + stepId);
@@ -1157,21 +1160,9 @@ export class SofiaBrain {
             if (!observed.ok || !observed.evidenceId || observedUrl !== requestedUrl) {
               throw new Stop("Browser navigation remains uncertain; observed page does not confirm the requested destination: " + stepId);
             }
-            const rendered = preview(observed.data);
-            const fenced = fenceUntrustedOutput("browser.observe", rendered.text);
-            this.observations.push({
-              stepId,
-              tool: step.call.tool,
-              ok: true,
-              evidenceId: observed.evidenceId,
-              preview: fenced.text,
-              truncated: rendered.truncated,
-              ...(fenced.suspicious ? { suspicious: true } : {}),
+            reconciledBrowserSteps.push({
+              stepId, tool: step.call.tool, evidenceId: observed.evidenceId, data: observed.data,
             });
-            this.evidenceIndex.push(observed.evidenceId);
-            completedStepIds.add(stepId);
-            inFlightStepIds.delete(stepId);
-            this.emit({ type: "brain.tool.reconciled", stepId, passed: true });
             continue;
           }
 
@@ -1182,9 +1173,26 @@ export class SofiaBrain {
           if (!safeReadOnly) {
             throw new Stop("A persisted tool outcome is uncertain and cannot be replayed safely: " + stepId + " (" + step.call.tool + ")");
           }
-          // Pure reads have no external side effect; release the stale intent
-          // and let the graph execute the read again.
-          inFlightStepIds.delete(stepId);
+          safeReadSteps.push(stepId);
+        }
+
+        for (const stepId of safeReadSteps) inFlightStepIds.delete(stepId);
+        for (const reconciled of reconciledBrowserSteps) {
+          completedStepIds.add(reconciled.stepId);
+          inFlightStepIds.delete(reconciled.stepId);
+          const rendered = preview(reconciled.data);
+          const fenced = fenceUntrustedOutput("browser.observe", rendered.text);
+          this.observations.push({
+            stepId: reconciled.stepId,
+            tool: reconciled.tool,
+            ok: true,
+            evidenceId: reconciled.evidenceId,
+            preview: fenced.text,
+            truncated: rendered.truncated,
+            ...(fenced.suspicious ? { suspicious: true } : {}),
+          });
+          this.evidenceIndex.push(reconciled.evidenceId);
+          this.emit({ type: "brain.tool.reconciled", stepId: reconciled.stepId, passed: true });
         }
 
         try {
@@ -1192,12 +1200,11 @@ export class SofiaBrain {
         } catch {
           completedStepIds = previousCompleted;
           inFlightStepIds = previousInFlight;
-          this.observations.length = previousObservationsLength;
-          this.evidenceIndex.length = previousEvidenceLength;
+          this.observations = this.observations.slice(0, this.observations.length - reconciledBrowserSteps.length);
+          this.evidenceIndex = this.evidenceIndex.slice(0, this.evidenceIndex.length - reconciledBrowserSteps.length);
           throw new Stop("Reconciliation could not be durably checkpointed; the previous in-flight guard is retained.");
         }
       }
-
       await checkpointState(currentPlan);
 
       let completed = false;
