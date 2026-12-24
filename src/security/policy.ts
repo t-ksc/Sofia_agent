@@ -9,12 +9,12 @@ export interface ExecutionPolicy {
 }
 export const defaultPolicy:ExecutionPolicy={
   allowTools:true,allowNetwork:false,allowShell:false,allowFileWrite:true,allowBrowser:false,
-  allowDestructive:false,maxRisk:"high",maxSteps:12,maxToolCallsPerStep:4,
+  allowDestructive:false,maxRisk:"high",maxSteps:50,maxToolCallsPerStep:16,
   blockedPaths:[".env",".git","node_modules",".sofia/secrets"],allowedHosts:[],capabilitySecret:undefined,permissions:{},
 };
 const riskRank:Record<RiskLevel,number>={low:0,medium:1,high:2,critical:3};
 export function loadExecutionPolicyFromEnv():ExecutionPolicy{
-  const bool=(name:string,fallback:boolean)=>process.env[name]===undefined?fallback:process.env[name]==="true";
+  const bool=(name:string,fallback:boolean)=>process.env[name]===undefined?fallback:process.env[name].trim().toLowerCase()==="true";
   const num=(name:string,fallback:number)=>{const n=Number(process.env[name]);return Number.isFinite(n)&&n>0?n:fallback;};
   const raw=process.env.SOFIA_MAX_RISK;
   const maxRisk:RiskLevel=raw==="low"||raw==="medium"||raw==="high"||raw==="critical"?raw:defaultPolicy.maxRisk;
