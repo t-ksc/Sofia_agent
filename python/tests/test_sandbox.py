@@ -57,7 +57,7 @@ def test_sandbox_rejects_empty_or_invalid_command(tmp_path):
     with pytest.raises(ValueError):
         runner.build_command([], str(tmp_path))
     with pytest.raises(ValueError):
-        runner.build_command(["python", "\\x00"], str(tmp_path))
+        runner.build_command(["python", "\x00"], str(tmp_path))
 
 
 
