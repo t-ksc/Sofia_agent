@@ -331,3 +331,20 @@ def test_army_worker_skips_checkpointed_agents_and_continues_remaining_steps(tmp
         assert brain.calls[0] == f"{job['id']}:army:1"
         assert brain.calls[1] == f"{job['id']}:army:supervision"
     asyncio.run(scenario())
+
+def test_claim_next_persists_expired_lease_when_no_queued_jobs_exist(tmp_path) -> None:
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        job = await store.submit("interrupted with empty queue", principal_id="owner")
+        assert await store.claim(job["id"], worker_id="worker-old", lease_seconds=0.01)
+        await asyncio.sleep(0.03)
+
+        # No queued job exists, but expiry reconciliation must still commit.
+        assert await store.claim_next(worker_id="worker-new", lease_seconds=1) is None
+        interrupted = await store.get(job["id"])
+        assert interrupted["status"] == "failed"
+        assert interrupted["lease_owner"] is None
+        assert "outcome is uncertain" in interrupted["error"]
+        assert "automatic replay blocked" in interrupted["error"]
+
+    asyncio.run(scenario())
