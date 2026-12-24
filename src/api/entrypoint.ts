@@ -1,6 +1,7 @@
 import { mkdirSync } from "node:fs";
 import path from "node:path";
-import { createSofiaApi } from "./server.js";\nimport { ApprovalBroker } from "./approval-broker.js";
+import { createSofiaApi } from "./server.js";
+import { ApprovalBroker } from "./approval-broker.js";
 import { FileRunRecordStore } from "./run-record-store.js";
 import { createSofiaAgentDependenciesWithSessions } from "../models/factory.js";
 import { createDiscordInteractionTransport } from "../integrations/messaging/discord-interaction-transport.js";
@@ -20,7 +21,9 @@ const runStoreDirectory = path.resolve(
   process.env.SOFIA_RUN_STORE_DIR ?? path.join(workspace, ".sofia", "api-runs"),
 );
 mkdirSync(runStoreDirectory, { recursive: true, mode: 0o700 });
-const approvalBroker = new ApprovalBroker();\nconst deps = await createSofiaAgentDependenciesWithSessions(workspace, approvalBroker.handler);\ndeps.approvalBroker = approvalBroker;
+const approvalBroker = new ApprovalBroker();
+const deps = await createSofiaAgentDependenciesWithSessions(workspace, approvalBroker.handler);
+deps.approvalBroker = approvalBroker;
 // Telegram is an optional, explicitly enabled bridge into the existing Sofia API/Core.
 const telegramRuntime = createTelegramMessagingRuntime(process.env, workspace);
 
