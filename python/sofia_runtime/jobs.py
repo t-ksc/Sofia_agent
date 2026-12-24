@@ -16,7 +16,10 @@ class SQLiteJobStore:
     Place the database on a persistent Railway volume. For multi-host workers use
     a shared transactional database service rather than a local SQLite file.
     """
-    def __init__(self, database: str) -> None:
+    def __init__(self, database: str, *, max_running_per_owner: int = 8) -> None:
+        if not isinstance(max_running_per_owner, int) or isinstance(max_running_per_owner, bool) or max_running_per_owner < 1:
+            raise ValueError("max_running_per_owner must be a positive integer")
+        self.max_running_per_owner = max_running_per_owner
         self.database = database
         Path(database).parent.mkdir(parents=True, exist_ok=True)
         self._initialize()
@@ -293,18 +296,40 @@ class SQLiteJobStore:
                     if blocked.rowcount == 0:
                         break
                 row = db.execute(
-                    """SELECT j.id FROM sofia_jobs j
-                       WHERE j.status='queued' AND (j.next_attempt_at IS NULL OR j.next_attempt_at<=?) AND NOT EXISTS (
-                         SELECT 1 FROM sofia_job_dependencies d
-                         JOIN sofia_jobs p ON p.id=d.depends_on_job_id
-                         WHERE d.job_id=j.id AND p.status<>'completed'
-                       ) AND NOT EXISTS (
-                         SELECT 1 FROM json_each(j.required_labels_json) required
-                         WHERE NOT EXISTS (
-                           SELECT 1 FROM json_each(?) available WHERE available.value=required.value
-                         )
-                       ) ORDER BY j.priority DESC,j.created_at ASC,j.id ASC LIMIT 1""",
-                    (now, available_labels)
+                    """WITH eligible AS (
+                         SELECT j.id,j.principal_id,j.priority,j.created_at,
+                           (SELECT COUNT(*) FROM sofia_jobs active
+                            WHERE active.status='running'
+                              AND active.principal_id IS j.principal_id) AS owner_running
+                         FROM sofia_jobs j
+                         WHERE j.status='queued'
+                           AND (j.next_attempt_at IS NULL OR j.next_attempt_at<=?)
+                           AND (SELECT COUNT(*) FROM sofia_jobs active
+                                WHERE active.status='running'
+                                  AND active.principal_id IS j.principal_id) < ?
+                           AND NOT EXISTS (
+                             SELECT 1 FROM sofia_job_dependencies d
+                             JOIN sofia_jobs p ON p.id=d.depends_on_job_id
+                             WHERE d.job_id=j.id AND p.status<>'completed'
+                           )
+                           AND NOT EXISTS (
+                             SELECT 1 FROM json_each(j.required_labels_json) required
+                             WHERE NOT EXISTS (
+                               SELECT 1 FROM json_each(?) available WHERE available.value=required.value
+                             )
+                           )
+                       ), ranked AS (
+                         SELECT id,priority,created_at,owner_running,
+                           ROW_NUMBER() OVER (
+                             PARTITION BY principal_id
+                             ORDER BY priority DESC,created_at ASC,id ASC
+                           ) AS owner_rank
+                         FROM eligible
+                       )
+                       SELECT id FROM ranked WHERE owner_rank=1
+                       ORDER BY owner_running ASC,priority DESC,created_at ASC,id ASC
+                       LIMIT 1""",
+                    (now, self.max_running_per_owner, available_labels)
                 ).fetchone()
                 if row is None:
                     # Persist expired-lease transitions and dependency failure propagation
@@ -363,6 +388,14 @@ class SQLiteJobStore:
                         db.commit()
                         return None
                     if waiting:
+                        db.rollback()
+                        return None
+                if row is not None and row["status"] == "queued":
+                    owner_running = db.execute(
+                        "SELECT COUNT(*) FROM sofia_jobs WHERE status='running' AND principal_id IS (SELECT principal_id FROM sofia_jobs WHERE id=?)",
+                        (job_id,),
+                    ).fetchone()[0]
+                    if owner_running >= self.max_running_per_owner:
                         db.rollback()
                         return None
                 if row is None or row["status"] != "queued":
