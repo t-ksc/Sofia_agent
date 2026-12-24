@@ -37,3 +37,29 @@ database before enabling multiple workers.
 3. Connect repository signal discovery to proposal creation.
 4. Connect a bounded worker to approved tasks only.
 5. Add end-to-end tests against the actual repository adapter and isolated runner.
+
+
+## Authenticated API integration
+
+The FastAPI runtime exposes the owner-scoped ledger through the existing bearer-token
+authentication boundary:
+
+- `POST /v1/development/proposals` creates a proposal. The owner is derived from the
+  authenticated principal; request bodies cannot set an owner or disable approval.
+- `GET /v1/development/tasks` lists only the authenticated owner's tasks.
+- `POST /v1/development/tasks/{task_id}/approve` moves a proposed task to the queue.
+- `POST /v1/development/tasks/{task_id}/reject` rejects a proposal.
+
+The API lazily creates `development.sqlite3` beneath `SOFIA_STATE_DIR` (the runtime's
+configured `state_dir`) or accepts an injected store for tests. Unknown or foreign-owned
+tasks return 404; invalid state transitions return 409. The API does not expose task
+claiming or arbitrary command execution. A separately reviewed, bounded execution
+adapter is required before autonomous repository mutation can be enabled.
+
+Run focused verification in a Python 3.12 development environment:
+
+```bash
+pip install -e '.[dev]'
+pytest python/tests/test_development.py python/tests/test_development_api.py
+ruff check python/sofia_runtime/development.py python/sofia_runtime/app.py python/tests/test_development.py python/tests/test_development_api.py
+```
