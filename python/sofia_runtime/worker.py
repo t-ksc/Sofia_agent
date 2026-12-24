@@ -160,9 +160,20 @@ class DurableWorker:
                     async with semaphore:
                         return await run_agent(item)
 
-                specialist_results = await asyncio.gather(
-                    *(bounded_run(item) for item in specialists)
-                )
+                specialist_tasks = [
+                    asyncio.create_task(bounded_run(item)) for item in specialists
+                ]
+                try:
+                    specialist_results = await asyncio.gather(*specialist_tasks)
+                except BaseException:
+                    # A failed/cancelled specialist must not leave sibling agents
+                    # running side effects after the army job has been marked failed.
+                    cancelled.set()
+                    for specialist_task in specialist_tasks:
+                        if not specialist_task.done():
+                            specialist_task.cancel()
+                    await asyncio.gather(*specialist_tasks, return_exceptions=True)
+                    raise
                 for item, result in zip(specialists, specialist_results, strict=True):
                     outcomes.append(result[0])
                     shared_context.append(result[1])
