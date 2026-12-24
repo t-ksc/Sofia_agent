@@ -90,6 +90,18 @@ class DurableWorker:
         if checkpoint.get("army_id") not in (None, army_id):
             raise ValueError("Persisted Army checkpoint does not match the requested Army")
         completed_steps = checkpoint.get("completed") or {}
+        roster = [{
+            "step_id": f"{step['army_id']}:{step['agent_id']}",
+            "army_id": step["army_id"],
+            "agent_id": step["agent_id"],
+            "name": step["name"],
+            "role": step["role"],
+        } for step in plan["steps"]]
+        if not await self.store.checkpoint_execution_plan(
+            job["id"], worker_id=self.worker_id, army_id=army_id,
+            planned_steps=roster,
+        ):
+            raise RuntimeError("Worker lease lost before Army plan checkpoint")
         outcomes: list[dict[str, Any]] = []
         shared_context: list[dict[str, str]] = []
         steps = plan["steps"]
