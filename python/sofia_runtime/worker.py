@@ -152,6 +152,12 @@ class DurableWorker:
                 owner_id=principal_id, army_id=step["army_id"], agent_id=step["agent_id"],
                 phase="execution", status=metric_status, started=started,
             )
+            if cancelled.is_set():
+                return {
+                    "completed": False, "state": "cancelled", "army_id": army_id,
+                    "plan": {key: value for key, value in plan.items() if key != "steps"},
+                    "outcomes": outcomes,
+                }
             if failed:
                 return {
                     "completed": False, "state": "failed", "army_id": army_id,
@@ -186,6 +192,11 @@ class DurableWorker:
         review_serialized = (
             asdict(review) if hasattr(review, "__dataclass_fields__") else review
         )
+        if cancelled.is_set():
+            return {
+                "completed": False, "state": "cancelled", "army_id": army_id,
+                "outcomes": outcomes, "supervision": review_serialized,
+            }
         review_failed = getattr(review, "completed", None) is False or (
             isinstance(review, dict) and review.get("completed") is False
         )
@@ -276,6 +287,12 @@ class DurableWorker:
                 owner_id=principal_id, army_id=step["army_id"], agent_id=agent_id,
                 phase="rework", status=metric_status, started=started,
             )
+            if cancelled.is_set():
+                return {
+                    "completed": False, "state": "cancelled", "army_id": army_id,
+                    "outcomes": outcomes, "rework_outcomes": rework_outcomes,
+                    "supervision": review_serialized,
+                }
             if failed:
                 return {
                     "completed": False, "state": "rework_failed",
@@ -309,6 +326,12 @@ class DurableWorker:
                 asdict(final_review) if hasattr(final_review, "__dataclass_fields__")
                 else final_review
             )
+            if cancelled.is_set():
+                return {
+                    "completed": False, "state": "cancelled", "army_id": army_id,
+                    "outcomes": outcomes, "rework_outcomes": rework_outcomes,
+                    "supervision": final_supervision,
+                }
             final_failed = getattr(final_review, "completed", None) is False or (
                 isinstance(final_review, dict) and final_review.get("completed") is False
             )
