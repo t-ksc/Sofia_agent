@@ -41,6 +41,15 @@ class WorkspaceRuntime:
                 raise PermissionError(f"Path is blocked by policy: {blocked}")
         return resolved
 
+    async def read_bytes(self, path: str, *, max_bytes: int = 10 * 1024 * 1024) -> bytes:
+        target = self.resolve(path)
+        def read() -> bytes:
+            size = target.stat().st_size
+            if size > min(max_bytes, self.max_file_bytes):
+                raise ValueError("File exceeds configured read limit")
+            return target.read_bytes()
+        return await asyncio.to_thread(read)
+
     async def read_file(self, path: str) -> dict[str, Any]:
         target = self.resolve(path)
         def read() -> dict[str, Any]:
