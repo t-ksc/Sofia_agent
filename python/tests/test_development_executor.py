@@ -50,6 +50,10 @@ async def test_validation_runs_in_temporary_snapshot_and_excludes_secrets(tmp_pa
     (tmp_path / ".env.production").write_text("TOKEN=secret", encoding="utf-8")
     (tmp_path / "credentials.json").write_text('{"token":"secret"}', encoding="utf-8")
     (tmp_path / ".git").mkdir()
+    (tmp_path / ".env.production").mkdir()
+    (tmp_path / ".env.production" / "runtime.json").write_text(
+        '{"token":"nested-secret"}', encoding="utf-8",
+    )
     (tmp_path / ".git" / "config").write_text("secret git config", encoding="utf-8")
     outside = tmp_path.parent / "sofia-external-secret"
     outside.write_text("outside", encoding="utf-8")
@@ -78,6 +82,7 @@ async def test_validation_runs_in_temporary_snapshot_and_excludes_secrets(tmp_pa
         assert not (Path(call["cwd"]) / ".env.production").exists()
         assert not (Path(call["cwd"]) / "credentials.json").exists()
         assert not (Path(call["cwd"]) / ".git").exists()
+        assert not (Path(call["cwd"]) / ".env.production").exists()
         assert not (Path(call["cwd"]) / "linked-secret").exists()
     assert not (tmp_path / "src" / "module.py").read_text() == "changed"
 
