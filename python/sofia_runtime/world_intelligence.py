@@ -244,7 +244,16 @@ class WorldIntelligence:
                         response.raise_for_status()
                         if response.is_redirect or response.is_error:
                             raise ValueError("Feed response is not an accepted success response")
-                        async for chunk in response.aiter_bytes():
+                        declared_length = response.headers.get("content-length")
+                        if declared_length is not None:
+                            try:
+                                if int(declared_length) > MAX_FEED_BYTES:
+                                    raise ValueError("Feed exceeds maximum size")
+                            except ValueError as exc:
+                                if str(exc) == "Feed exceeds maximum size":
+                                    raise
+                                raise ValueError("Invalid Content-Length header") from exc
+                        async for chunk in response.aiter_bytes(chunk_size=64 * 1024):
                             total += len(chunk)
                             if total > MAX_FEED_BYTES:
                                 raise ValueError("Feed exceeds maximum size")
