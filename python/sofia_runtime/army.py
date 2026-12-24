@@ -22,6 +22,7 @@ class AgentTask:
     agent_id: str
     task: str
     payload: dict[str, Any] | None = None
+    capability_scope: str = "default"
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,22 +93,33 @@ class AgentArmy:
                 raise ValueError(f"task references unknown agent: {task.agent_id}")
             if not task.task.strip():
                 raise ValueError("task text must not be empty")
+            if not task.capability_scope.strip():
+                raise ValueError("task capability_scope must not be empty")
+            if task.payload and any(key in task.payload for key in (
+                "team_id", "agent_id", "agent_principal_id",
+                "agent_role", "owner_principal_id", "capability_scope",
+            )):
+                raise ValueError("task payload cannot override reserved orchestration fields")
 
         team_id = str(uuid.uuid4())
-        job_ids: list[str] = []
-        for task in task_list:
-            record = await self.store.submit(
-                task.task,
-                principal_id=task.agent_id,
-                payload={
+        records = await self.store.submit_many([
+            {
+                "task": task.task,
+                # Keep ownership on the durable job for owner-scoped list/cancel.
+                "principal_id": owner,
+                "payload": {
                     **(task.payload or {}),
                     "team_id": team_id,
                     "agent_id": task.agent_id,
+                    "agent_principal_id": task.agent_id,
                     "agent_role": by_id[task.agent_id].role,
                     "owner_principal_id": owner,
+                    "capability_scope": task.capability_scope,
                 },
-            )
-            job_ids.append(record["id"])
+            }
+            for task in task_list
+        ])
+        job_ids = [record["id"] for record in records]
 
         aggregate_grants = parent_policy.grants + tuple(
             grant for policy in delegated.values() for grant in policy.grants
