@@ -65,6 +65,7 @@ class TeamTaskRequest(BaseModel):
     max_attempts: int = Field(default=1, ge=1, le=10)
     timeout_seconds: float | None = Field(default=None, ge=0.1, le=86400)
     priority: int = Field(default=0, ge=-100, le=100)
+    required_labels: list[str] = Field(default_factory=list, max_length=32)
 
 
 class TeamCreateRequest(BaseModel):
@@ -293,6 +294,7 @@ def create_app(
                     max_attempts=item.max_attempts,
                     timeout_seconds=item.timeout_seconds,
                     priority=item.priority,
+                    required_labels=tuple(item.required_labels),
                 ) for item in request.tasks),
             )
         except sqlite3.IntegrityError as exc:
