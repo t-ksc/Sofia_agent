@@ -297,10 +297,12 @@ def create_app(
             )
         return runtime_settings.api_principal_id
 
-    def require_development_owner(principal_id: str) -> None:
-        owner_id = runtime_settings.development_owner_principal_id.strip()
-        if not owner_id or not hmac.compare_digest(principal_id, owner_id):
-            raise HTTPException(status_code=403, detail="Development decisions are restricted to the configured project owner")
+    def require_development_owner(authorization: str | None) -> None:
+        owner_token = runtime_settings.development_owner_token.get_secret_value()
+        scheme, _, supplied = (authorization or "").partition(" ")
+        if (not owner_token or scheme.lower() != "bearer" or not supplied
+                or not hmac.compare_digest(supplied, owner_token)):
+            raise HTTPException(status_code=403, detail="A separately configured project-owner token is required for development decisions")
 
     async def owned_job(job_id: str, principal_id: str) -> dict[str, Any]:
         try:
@@ -580,7 +582,7 @@ def create_app(
         authorization: str | None = Header(default=None),
     ) -> dict[str, Any]:
         principal_id = authenticated_principal(authorization)
-        require_development_owner(principal_id)
+        require_development_owner(authorization)
         try:
             proposal = get_proposal_store().decide(proposal_id, principal_id, request.decision)
         except ProposalError as exc:
