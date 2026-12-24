@@ -86,11 +86,6 @@ class AgentArmy:
             if agent.agent_id == owner or agent.agent_id in by_id:
                 raise ValueError("agent IDs must be unique and distinct from the owner")
             by_id[agent.agent_id] = agent
-            delegated[agent.agent_id] = parent_policy.delegate(
-                parent_principal_id=owner,
-                child_principal_id=agent.agent_id,
-                requested=agent.capabilities,
-            )
 
         roots = [agent.agent_id for agent in agent_list if agent.parent_agent_id is None]
         if len(roots) != 1:
@@ -109,6 +104,28 @@ class AgentArmy:
                 current = by_id.get(current.parent_agent_id)
             if current is None or current.agent_id != roots[0]:
                 raise ValueError("every agent must descend from the team leader")
+
+
+        pending = list(agent_list)
+        while pending:
+            progressed = False
+            for agent in tuple(pending):
+                if agent.parent_agent_id is None:
+                    source_policy, source_principal = parent_policy, owner
+                elif agent.parent_agent_id in delegated:
+                    source_policy = delegated[agent.parent_agent_id]
+                    source_principal = agent.parent_agent_id
+                else:
+                    continue
+                delegated[agent.agent_id] = source_policy.delegate(
+                    parent_principal_id=source_principal,
+                    child_principal_id=agent.agent_id,
+                    requested=agent.capabilities,
+                )
+                pending.remove(agent)
+                progressed = True
+            if not progressed:
+                raise ValueError("agent hierarchy contains a cycle or unresolved parent")
 
         for task in task_list:
             if task.agent_id not in by_id:
