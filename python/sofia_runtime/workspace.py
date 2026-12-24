@@ -35,8 +35,8 @@ class WorkspaceRuntime:
             raise PermissionError("Path escapes the configured workspace") from exc
         rel = resolved.relative_to(self.root).as_posix()
         if re.search(
-            r"(^|/)(?:\\.env(?:\\..*)?|.*\\.(?:pem|key|p12|pfx|crt)|"
-            r"id_(?:rsa|ed25519)|credentials(?:\\.json)?|secrets?(?:\\.json|\\.ya?ml)?)$",
+            r"(^|/)(?:\.env(?:\..*)?|.*\.(?:pem|key|p12|pfx|crt)|"
+            r"id_(?:rsa|ed25519)|credentials(?:\.json)?|secrets?(?:\.json|\.ya?ml)?)$",
             rel,
             flags=re.IGNORECASE,
         ):
