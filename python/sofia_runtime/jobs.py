@@ -252,6 +252,7 @@ class SQLiteJobStore:
             raise KeyError(job_id)
         value = dict(row)
         value["payload"] = json.loads(value.pop("payload_json"))
+        value["resource_requirements"] = json.loads(value.pop("resource_requirements_json") or "{}")
         value["result"] = json.loads(value.pop("result_json")) if value["result_json"] else None
         value.pop("result_json")
         return value
@@ -357,38 +358,28 @@ class SQLiteJobStore:
                     if blocked.rowcount == 0:
                         break
                 candidates = db.execute(
-                    """WITH eligible AS (
-                         SELECT j.id,j.principal_id,j.priority,j.created_at,
-                           (SELECT COUNT(*) FROM sofia_jobs active
-                            WHERE active.status='running'
-                              AND active.principal_id IS j.principal_id) AS owner_running
-                         FROM sofia_jobs j
-                         WHERE j.status='queued'
-                           AND (j.next_attempt_at IS NULL OR j.next_attempt_at<=?)
-                           AND (SELECT COUNT(*) FROM sofia_jobs active
-                                WHERE active.status='running'
-                                  AND active.principal_id IS j.principal_id) < ?
-                           AND NOT EXISTS (
-                             SELECT 1 FROM sofia_job_dependencies d
-                             JOIN sofia_jobs p ON p.id=d.depends_on_job_id
-                             WHERE d.job_id=j.id AND p.status<>'completed'
+                    """SELECT j.id,j.priority,j.created_at,
+                         (SELECT COUNT(*) FROM sofia_jobs active
+                          WHERE active.status='running'
+                            AND active.principal_id IS j.principal_id) AS owner_running
+                       FROM sofia_jobs j
+                       WHERE j.status='queued'
+                         AND (j.next_attempt_at IS NULL OR j.next_attempt_at<=?)
+                         AND (SELECT COUNT(*) FROM sofia_jobs active
+                              WHERE active.status='running'
+                                AND active.principal_id IS j.principal_id) < ?
+                         AND NOT EXISTS (
+                           SELECT 1 FROM sofia_job_dependencies d
+                           JOIN sofia_jobs p ON p.id=d.depends_on_job_id
+                           WHERE d.job_id=j.id AND p.status<>'completed'
+                         )
+                         AND NOT EXISTS (
+                           SELECT 1 FROM json_each(j.required_labels_json) required
+                           WHERE NOT EXISTS (
+                             SELECT 1 FROM json_each(?) available WHERE available.value=required.value
                            )
-                           AND NOT EXISTS (
-                             SELECT 1 FROM json_each(j.required_labels_json) required
-                             WHERE NOT EXISTS (
-                               SELECT 1 FROM json_each(?) available WHERE available.value=required.value
-                             )
-                           )
-                       ), ranked AS (
-                         SELECT id,priority,created_at,owner_running,
-                           ROW_NUMBER() OVER (
-                             PARTITION BY principal_id
-                             ORDER BY priority DESC,created_at ASC,id ASC
-                           ) AS owner_rank
-                         FROM eligible
-                       )
-                       SELECT id FROM ranked WHERE owner_rank=1
-                       ORDER BY owner_running ASC,priority DESC,created_at ASC,id ASC""",
+                         )
+                       ORDER BY owner_running ASC,priority DESC,created_at ASC,j.id ASC""",
                     (now, self.max_running_per_owner, available_labels)
                 ).fetchall()
                 from .resource_pool import ResourceVector
