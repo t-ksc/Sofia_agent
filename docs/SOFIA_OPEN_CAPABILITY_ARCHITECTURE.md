@@ -109,3 +109,20 @@ them with the trusted owner policy. This makes revoke/expiry effective on the
 next authorization decision. Already-authorized in-flight tool calls are not
 forcibly terminated; destructive and external actions still pass the approval
 checkpoint.
+
+
+## Agent identity and lifecycle
+
+`SQLiteAgentDirectory` persists owner-scoped agent IDs and roles independently
+from task payloads. The authenticated API exposes registration and listing at
+`/v1/agents` and status changes at `/v1/agents/{agent_id}/status`. A revoked
+identity is terminal; it cannot be reactivated. The owner is always taken from
+the authenticated server principal, never the request body.
+
+`AgentArmy` can register each team member in the directory before enqueuing
+jobs. When a `DurableWorker` is composed with the same persistent directory,
+it checks the owner/agent pair before Brain execution and denies missing, paused,
+or revoked identities. API and Worker must share the same durable
+`agents.sqlite3` file. This enforcement is opt-in at Worker composition time;
+hosts that omit the directory do not get lifecycle enforcement and must not be
+treated as production-ready for Agent Army workloads.
