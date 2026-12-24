@@ -156,6 +156,17 @@ def test_durable_job_api_owner_can_cancel_and_cannot_cancel_terminal_job(tmp_pat
     assert client.delete(f"/v1/jobs/{job_id}", headers=auth()).status_code == 409
 
 
+def test_durable_job_api_supports_existing_sdk_post_cancel_route(tmp_path):
+    store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+    client = TestClient(create_app(settings(state_dir=str(tmp_path)), job_store=store))
+    submitted = client.post("/v1/jobs", headers=auth(), json={"task": "cancel via SDK"})
+    job_id = submitted.json()["id"]
+    cancelled = client.post(f"/v1/jobs/{job_id}/cancel", headers=auth())
+    assert cancelled.status_code == 200
+    assert cancelled.json()["status"] == "cancelled"
+    assert client.post(f"/v1/jobs/{job_id}/cancel", headers=auth()).status_code == 409
+
+
 def test_injected_durable_worker_starts_and_stops_with_api_lifespan(tmp_path):
     import asyncio
 
