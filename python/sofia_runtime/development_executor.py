@@ -74,19 +74,28 @@ class SandboxedValidationExecutor:
         self.max_total_bytes = max_total_bytes
         self.command_timeout_seconds = command_timeout_seconds
 
+    @classmethod
+    def _is_excluded_relative(cls, relative: Path) -> bool:
+        for part in relative.parts:
+            lowered = part.lower()
+            if (
+                lowered in cls._EXCLUDED_NAMES
+                or lowered.startswith((".env", "credentials", "secret"))
+            ):
+                return True
+            if (
+                lowered in cls._SENSITIVE_FILE_NAMES
+                or lowered.endswith(tuple(cls._SENSITIVE_SUFFIXES))
+            ):
+                return True
+        return False
+
     def _copy_snapshot(self, destination: Path) -> tuple[int, int]:
         files = 0
         total_bytes = 0
         for path in self.source_root.rglob("*"):
             relative = path.relative_to(self.source_root)
-            if any(part in self._EXCLUDED_NAMES for part in relative.parts):
-                continue
-            filename = path.name.lower()
-            if (
-                filename in self._SENSITIVE_FILE_NAMES
-                or filename.endswith(tuple(self._SENSITIVE_SUFFIXES))
-                or filename.startswith(self._SENSITIVE_FILE_PREFIXES)
-            ):
+            if self._is_excluded_relative(relative):
                 continue
             if path.is_symlink():
                 continue
