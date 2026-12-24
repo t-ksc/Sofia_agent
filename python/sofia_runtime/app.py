@@ -5,7 +5,7 @@ import asyncio
 import hmac
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from fastapi import FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
@@ -65,6 +65,7 @@ def create_app(
     tool_policy: ExecutionPolicy | None = None,
     tool_approval: ApprovalHandler | None = None,
     tool_audit: AuditSink | None = None,
+    brain_resolver: Callable[[str], Any | None] | None = None,
 ) -> FastAPI:
     """Build the authenticated API and durable owner-scoped job queue."""
     runtime_settings = settings or Settings()
@@ -160,6 +161,14 @@ def create_app(
     if worker is not None and getattr(worker, "brain", None) is not composed_brain:
         attach_event_observer(worker.brain)
 
+    def resolve_profile_brain(profile_id: str) -> Any | None:
+        if brain_resolver is None:
+            return None
+        selected = brain_resolver(profile_id)
+        if selected is not None:
+            attach_event_observer(selected)
+        return selected
+
     if worker_poll_interval <= 0:
         raise ValueError("worker_poll_interval must be positive")
     if runtime_settings.worker_enabled and runtime_settings.worker_poll_interval <= 0:
@@ -175,11 +184,14 @@ def create_app(
                 store, composed_brain,
                 lease_seconds=runtime_settings.worker_lease_seconds,
                 army_store=get_army_store(),
+                brain_resolver=resolve_profile_brain if brain_resolver is not None else None,
             )
     if active_worker is not None and active_worker.store is not store:
         raise ValueError("API and DurableWorker must share the same SQLiteJobStore instance")
     if active_worker is not None and getattr(active_worker, "army_store", None) is None:
         active_worker.army_store = get_army_store()
+    if active_worker is not None and brain_resolver is not None and getattr(active_worker, "brain_resolver", None) is None:
+        active_worker.brain_resolver = resolve_profile_brain
     application = FastAPI(title="Sofia Agent", version="0.5.0")
     application.state.settings = runtime_settings
     application.state.gateway = gateway
@@ -188,6 +200,7 @@ def create_app(
     application.state.tool_approvals = persistent_approvals
     application.state.process_runner = process_runner
     application.state.brain = composed_brain
+    application.state.brain_resolver = brain_resolver
     application.state.job_store = store
     application.state.worker = active_worker
     application.state.run_events = run_events
