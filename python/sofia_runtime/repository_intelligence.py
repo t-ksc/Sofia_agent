@@ -58,7 +58,7 @@ class RepositoryScanner:
             current_path = Path(current)
             dirs[:] = sorted(
                 name for name in dirs
-                if name not in _SKIP_DIRS and not (current_path / name).is_symlink()
+                if name not in _SKIP_DIRS and not _is_sensitive_name(name) and not (current_path / name).is_symlink()
             )
             for name in sorted(files):
                 path = current_path / name
