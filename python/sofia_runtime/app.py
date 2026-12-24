@@ -76,6 +76,8 @@ def create_app(
     process_runner = None
     effective_tool_policy = tool_policy or load_policy_from_env()
     if runtime_settings.sandbox_enabled:
+        if gateway is not None:
+            raise ValueError("SOFIA_SANDBOX_ENABLED requires Sofia to compose the project gateway from SOFIA_TOOL_ROOT")
         if not runtime_settings.tool_root.strip():
             raise ValueError("SOFIA_SANDBOX_ENABLED requires SOFIA_TOOL_ROOT")
         process_runner = BubblewrapProcessRunner(
