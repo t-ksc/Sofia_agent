@@ -83,6 +83,9 @@ flow through the owner approval ledger.
 `POST /v1/development/scan/proposals` runs the same bounded scan and turns each TODO,
 FIXME, or HACK marker into an owner-scoped proposal. A deterministic SHA-256
 idempotency key prevents duplicate proposals when the same marker is scanned again.
-All generated proposals remain in `proposed` state and require explicit owner approval.
+The endpoint caps each request at 50 proposals (25 by default), marks HACK findings as
+high risk and TODO/FIXME findings as medium risk, and reports when results were
+truncated. Each generated proposal remains in `proposed` state and requires explicit
+owner approval. The response explicitly confirms that execution has not started.
 This is an initial deterministic triage loop, not an LLM code reviewer or an automatic
 code modifier.
