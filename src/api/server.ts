@@ -306,7 +306,7 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
         }
         return json(res, 405, { error: "method_not_allowed" }, origin, config);
       }
-      const approvalDecisionMatch = requestUrl.pathname.match(/^\\/v1\\/approvals\\/([^/]+)\\/decision$/);
+      const approvalDecisionMatch = requestUrl.pathname.match(new RegExp("^/v1/approvals/([^/]+)/decision$"));
       if (approvalDecisionMatch && req.method === "POST") {
         if (!deps.approvalBroker) return json(res, 503, { error: "approval_broker_unavailable" }, origin, config);
         if (!auth.scopes.includes("approval:manage")) {
