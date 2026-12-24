@@ -10,6 +10,10 @@ from pathlib import Path
 from typing import Any
 
 
+class IdempotencyConflictError(ValueError):
+    """Raised when an idempotency key is reused for a different request."""
+
+
 class SQLiteJobStore:
     """Single-host durable job store using SQLite transactions and worker leases.
 
@@ -47,6 +51,8 @@ class SQLiteJobStore:
                 )
             """)
             columns = {row["name"] for row in db.execute("PRAGMA table_info(sofia_jobs)")}
+            if "idempotency_key" not in columns:
+                db.execute("ALTER TABLE sofia_jobs ADD COLUMN idempotency_key TEXT")
             if "cancel_requested_at" not in columns:
                 db.execute("ALTER TABLE sofia_jobs ADD COLUMN cancel_requested_at REAL")
             if "reconciled_at" not in columns:
@@ -56,18 +62,42 @@ class SQLiteJobStore:
             if "reconciliation_note" not in columns:
                 db.execute("ALTER TABLE sofia_jobs ADD COLUMN reconciliation_note TEXT")
             db.execute("CREATE INDEX IF NOT EXISTS sofia_jobs_status_created ON sofia_jobs(status, created_at)")
+            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS sofia_jobs_owner_idempotency ON sofia_jobs(principal_id,idempotency_key) WHERE idempotency_key IS NOT NULL")
 
-    async def submit(self, task: str, *, principal_id: str | None = None,
-                     payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    async def submit(
+        self, task: str, *, principal_id: str | None = None,
+        payload: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
         if not task.strip():
             raise ValueError("Task must not be empty")
+        if idempotency_key is not None:
+            idempotency_key = idempotency_key.strip()
+            if not idempotency_key or len(idempotency_key) > 128:
+                raise ValueError("idempotency_key must contain 1 to 128 non-whitespace characters")
         now, job_id = time.time(), str(uuid.uuid4())
+        payload_json = json.dumps(payload or {}, sort_keys=True, separators=(",", ":"))
         def write() -> dict[str, Any]:
             with self._connect() as db:
                 db.execute("BEGIN IMMEDIATE")
+                if idempotency_key is not None and principal_id is not None:
+                    existing = db.execute(
+                        "SELECT id,task,payload_json FROM sofia_jobs WHERE principal_id=? AND idempotency_key=?",
+                        (principal_id, idempotency_key),
+                    ).fetchone()
+                    if existing is not None:
+                        if existing["task"] != task or existing["payload_json"] != payload_json:
+                            db.rollback()
+                            raise IdempotencyConflictError(
+                                "idempotency_key was already used for a different job request"
+                            )
+                        db.commit()
+                        return self.get_sync(existing["id"])
                 db.execute(
-                    "INSERT INTO sofia_jobs(id,status,task,principal_id,created_at,updated_at,payload_json) VALUES(?,?,?,?,?,?,?)",
-                    (job_id, "queued", task, principal_id, now, now, json.dumps(payload or {})),
+                    """INSERT INTO sofia_jobs
+                       (id,status,task,principal_id,created_at,updated_at,payload_json,idempotency_key)
+                       VALUES(?,?,?,?,?,?,?,?)""",
+                    (job_id, "queued", task, principal_id, now, now, payload_json, idempotency_key),
                 )
                 db.commit()
             return self.get_sync(job_id)
