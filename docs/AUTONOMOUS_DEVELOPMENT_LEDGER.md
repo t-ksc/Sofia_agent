@@ -113,3 +113,27 @@ Repository inventory and task planning are separate components:
 
 This separation allows a future reasoning model to enrich candidate plans without gaining
 execution authority or bypassing owner approval.
+
+
+## Fail-closed development worker orchestration
+
+`python/sofia_runtime/development_worker.py` adds a narrow orchestration layer for
+already-approved ledger tasks. It claims only `queued` tasks, delegates execution through
+an injected `DevelopmentExecutor` protocol, applies an execution timeout, bounds serialized
+result size, and records completion or failure only while it still owns the lease.
+
+Important boundaries:
+
+- With no executor configured, `run_once()` returns `disabled` without claiming a task.
+- The worker itself has no shell, filesystem, Git, browser, network, or model access.
+- Task descriptions are untrusted input. An adapter must treat them as data and enforce
+  its own explicit tool allowlist, isolated worktree, sandbox, and audit policy.
+- The execution timeout must be shorter than the task lease. A stale worker cannot
+  overwrite a result after losing its lease.
+- Cancellation leaves the lease to expire rather than marking uncertain work complete.
+- This is orchestration only: no adapter is wired into the production app, no repository
+  mutation is enabled, and no automatic commit, PR merge, or deployment is performed.
+
+Focused tests are in `python/tests/test_development_worker.py`; they cover the disabled
+default, approval gating, success/failure transitions, timeout, result-size limits, and
+lease configuration validation.
