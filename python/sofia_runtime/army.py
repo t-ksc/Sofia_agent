@@ -336,6 +336,36 @@ class AgentArmy:
             if state in summary:
                 summary[state] += 1
         total = len(team_jobs)
+        dependency_states: dict[str, dict[str, Any]] = {}
+        if hasattr(self.store, "dependency_status") and team_jobs:
+            dependency_states = await self.store.dependency_status(
+                principal_id=owner,
+                job_ids=[item["id"] for item in team_jobs],
+            )
+        ready_queued = 0
+        waiting_dependencies = 0
+        failed_dependencies = 0
+        dependency_details: list[dict[str, Any]] = []
+        for item in team_jobs:
+            state = dependency_states.get(item["id"], {
+                "total": 0, "completed": 0, "failed": 0, "waiting": 0, "ready": True,
+            })
+            if item.get("status") == "queued":
+                if state["ready"]:
+                    ready_queued += 1
+                elif state["failed"]:
+                    failed_dependencies += 1
+                else:
+                    waiting_dependencies += 1
+            if state["total"]:
+                dependency_details.append({
+                    "job_id": item["id"],
+                    "total": state["total"],
+                    "completed": state["completed"],
+                    "waiting": state["waiting"],
+                    "failed": state["failed"],
+                    "ready": state["ready"],
+                })
         terminal = counts["completed"] + counts["failed"] + counts["cancelled"]
         return {
             "team_id": team_id,
@@ -348,6 +378,12 @@ class AgentArmy:
             "progress": {"total": total, "terminal": terminal,
                          "fraction": terminal / total if total else 0.0},
             "counts": counts,
+            "orchestration": {
+                "ready_queued": ready_queued,
+                "waiting_dependencies": waiting_dependencies,
+                "failed_dependencies": failed_dependencies,
+                "dependency_details": dependency_details,
+            },
             "agents": list(by_agent.values()),
         }
 
