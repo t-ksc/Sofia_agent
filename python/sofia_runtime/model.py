@@ -1,7 +1,7 @@
 """Model composition helpers; providers are injected, never globally initialized."""
 from __future__ import annotations
 
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Mapping
 
 from .brain import BrainLimits, PlanVerifier, SofiaBrain
 from .config import Settings
@@ -50,3 +50,42 @@ def create_brain(
         verifier=active_verifier,
         on_event=on_event,
     )
+
+
+def create_brain_resolver(
+    default_brain: SofiaBrain,
+    profiles: Mapping[str, Settings],
+    *,
+    limits: BrainLimits | None = None,
+    on_event: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+) -> Callable[[str], SofiaBrain]:
+    """Build an immutable server-side allowlist of model-profile Brain instances.
+
+    Profile identifiers are selected from trusted host configuration, never from
+    client credentials. Every Brain shares the same RegistryToolGateway instance;
+    only its planner/verifier provider configuration changes.
+    """
+    if not callable(getattr(default_brain, "run", None)):
+        raise TypeError("default_brain must provide an async run method")
+    gateway = default_brain.gateway
+    if gateway is None:
+        raise ValueError("default_brain must have an authorized RegistryToolGateway")
+    brains: dict[str, SofiaBrain] = {"default": default_brain}
+    for profile_id, profile_settings in profiles.items():
+        if not isinstance(profile_id, str) or not profile_id.strip():
+            raise ValueError("Model profile identifiers must be non-empty strings")
+        if profile_id == "default" or profile_id in brains:
+            raise ValueError(f"Reserved or duplicate model profile: {profile_id}")
+        if not isinstance(profile_settings, Settings):
+            raise TypeError(f"Settings are required for model profile: {profile_id}")
+        brains[profile_id] = create_brain(
+            profile_settings, gateway, limits=limits or default_brain.limits,
+            on_event=on_event,
+        )
+
+    def resolve(profile_id: str) -> SofiaBrain:
+        if not isinstance(profile_id, str) or profile_id not in brains:
+            raise ValueError(f"Unknown or unavailable model profile: {profile_id}")
+        return brains[profile_id]
+
+    return resolve
