@@ -107,3 +107,15 @@ def test_sandbox_rejects_root_service_identity(tmp_path, monkeypatch):
     prlimit.chmod(0o755)
     with pytest.raises(SandboxUnavailableError, match="non-root"):
         BubblewrapProcessRunner(bwrap_path=str(bwrap), prlimit_path=str(prlimit))
+
+
+
+def test_sandbox_keeps_preinstalled_node_modules_read_only(tmp_path):
+    modules = tmp_path / "node_modules"
+    modules.mkdir()
+    runner = _runner(tmp_path)
+    command = runner.build_command(["npm", "test"], str(tmp_path))
+    assert any(
+        command[i:i + 3] == ["--ro-bind", str(modules), "/workspace/node_modules"]
+        for i in range(len(command) - 2)
+    )
