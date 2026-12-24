@@ -148,4 +148,25 @@ def test_durable_job_submit_status_and_owner_scoped_cancel(tmp_path):
     cancelled = client.post(f"/v1/jobs/{run_id}/cancel", headers=headers)
     assert cancelled.status_code == 200
     assert cancelled.json()["status"] == "cancelled"
+    assert cancelled.json()["cancelled"] is True
+    assert cancelled.json()["cancel_requested"] is False
     assert client.get(f"/v1/jobs/{run_id}", headers={"Authorization": "Bearer wrong"}).status_code == 401
+
+
+
+def test_running_job_cancel_reports_request_without_releasing_worker_lease(tmp_path):
+    jobs = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+    app = create_app(settings(), gateway=object(), brain=FakeBrain(), job_store=jobs)
+    client = TestClient(app)
+    headers = {"Authorization": "Bearer test-token"}
+    submitted = client.post("/v1/jobs", headers=headers, json={"task": "long task"})
+    run_id = submitted.json()["run_id"]
+    claim = asyncio.run(jobs.claim(run_id, worker_id="worker-test", lease_seconds=60))
+    assert claim is not None
+    response = client.post(f"/v1/jobs/{run_id}/cancel", headers=headers)
+    assert response.status_code == 200
+    assert response.json()["status"] == "running"
+    assert response.json()["cancelled"] is False
+    assert response.json()["cancel_requested"] is True
+    stored = asyncio.run(jobs.get(run_id))
+    assert stored["lease_owner"] == "worker-test"
