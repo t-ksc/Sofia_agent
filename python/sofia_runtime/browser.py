@@ -22,6 +22,8 @@ class BrowserPage(Protocol):
     async def goto(self, url: str) -> None: ...
     async def click(self, selector: str) -> None: ...
     async def click_at(self, x: int, y: int) -> None: ...
+    async def hover(self, selector: str) -> None: ...
+    async def wait_for(self, selector: str, timeout_ms: int) -> None: ...
     async def fill(self, selector: str, value: str) -> None: ...
     async def select(self, selector: str, value: str) -> None: ...
     async def scroll(self, x: int, y: int) -> None: ...
@@ -164,6 +166,17 @@ def create_browser_tools(runtime: BrowserRuntime) -> list[SofiaTool]:
         await page.click_at(x, y)
         return {"ok": True, "mode": "coordinate", "x": x, "y": y}
 
+    async def hover(input: dict[str, Any], context: ToolContext) -> Any:
+        await state_for(context).page(input["page_id"]).hover(input["selector"])
+        return {"ok": True}
+
+    async def wait_for(input: dict[str, Any], context: ToolContext) -> Any:
+        timeout_ms = input.get("timeout_ms", 10_000)
+        if not isinstance(timeout_ms, int) or isinstance(timeout_ms, bool) or not 1 <= timeout_ms <= 30_000:
+            raise ValueError("Browser wait timeout must be between 1 and 30000 milliseconds")
+        await state_for(context).page(input["page_id"]).wait_for(input["selector"], timeout_ms)
+        return {"ok": True, "selector": input["selector"], "timeout_ms": timeout_ms}
+
     async def fill(input: dict[str, Any], context: ToolContext) -> Any:
         await state_for(context).page(input["page_id"]).fill(input["selector"], input["text"])
         return {"ok": True}
@@ -248,6 +261,13 @@ def create_browser_tools(runtime: BrowserRuntime) -> list[SofiaTool]:
                      {"required": ["x", "y"], "not": {"required": ["selector"]}}
                    ]},
                   click, (ToolEffect.BROWSER, ToolEffect.NETWORK)),
+        SofiaTool("browser.hover", "Move the pointer over a page element, triggering hover menus and controls.",
+                  schema({"page_id": page_id, "selector": selector}, ["page_id", "selector"]),
+                  hover, (ToolEffect.BROWSER, ToolEffect.NETWORK)),
+        SofiaTool("browser.wait", "Wait for a page element to become visible before continuing.",
+                  schema({"page_id": page_id, "selector": selector,
+                          "timeout_ms": {"type": "integer", "minimum": 1, "maximum": 30000}},
+                         ["page_id", "selector"]), wait_for, (ToolEffect.BROWSER, ToolEffect.NETWORK)),
         SofiaTool("browser.fill", "Fill a form field on the current browser page.",
                   schema({"page_id": page_id, "selector": selector,
                           "text": {"type": "string", "maxLength": 20_000}},
@@ -297,6 +317,12 @@ class PlaywrightPage:
 
     async def click_at(self, x: int, y: int) -> None:
         await self._page.mouse.click(x, y)
+
+    async def hover(self, selector: str) -> None:
+        await self._page.locator(selector).hover(timeout=15_000)
+
+    async def wait_for(self, selector: str, timeout_ms: int) -> None:
+        await self._page.locator(selector).wait_for(state="visible", timeout=timeout_ms)
 
     async def fill(self, selector: str, value: str) -> None:
         await self._page.locator(selector).fill(value, timeout=15_000)
