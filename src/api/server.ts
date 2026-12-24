@@ -296,6 +296,43 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
       if (!auth) return json(res, 401, { error: "unauthorized" }, origin, config);
 
       const requestUrl = new URL(req.url ?? "/", "http://sofia.local");
+      if (requestUrl.pathname === "/v1/approvals") {
+        if (!deps.approvalBroker) return json(res, 503, { error: "approval_broker_unavailable" }, origin, config);
+        if (req.method === "GET") {
+          if (!auth.scopes.some((scope) => scope === "approval:read" || scope === "approval:manage")) {
+            return json(res, 403, { error: "forbidden", requiredScope: "approval:read" }, origin, config);
+          }
+          return json(res, 200, { approvals: deps.approvalBroker.list(auth.keyId) }, origin, config);
+        }
+        return json(res, 405, { error: "method_not_allowed" }, origin, config);
+      }
+      const approvalDecisionMatch = requestUrl.pathname.match(/^\\/v1\\/approvals\\/([^/]+)\\/decision$/);
+      if (approvalDecisionMatch && req.method === "POST") {
+        if (!deps.approvalBroker) return json(res, 503, { error: "approval_broker_unavailable" }, origin, config);
+        if (!auth.scopes.includes("approval:manage")) {
+          return json(res, 403, { error: "forbidden", requiredScope: "approval:manage" }, origin, config);
+        }
+        let approvalId: string;
+        try { approvalId = decodeURIComponent(approvalDecisionMatch[1]!); } catch {
+          return json(res, 400, { error: "invalid_approval_id" }, origin, config);
+        }
+        const raw = await body(req, maxBytes);
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) return json(res, 400, { error: "invalid_approval_decision" }, origin, config);
+        const decision = raw as Record<string, unknown>;
+        if (typeof decision.actionHash !== "string" || decision.actionHash.length !== 64 ||
+            (decision.approved !== true && decision.approved !== false)) {
+          return json(res, 400, { error: "invalid_approval_decision" }, origin, config);
+        }
+        const accepted = deps.approvalBroker.decide({
+          id: approvalId,
+          principalId: auth.keyId,
+          actionHash: decision.actionHash,
+          approved: decision.approved,
+        });
+        return accepted
+          ? json(res, 200, { id: approvalId, status: decision.approved ? "approved" : "denied" }, origin, config)
+          : json(res, 409, { error: "approval_not_pending_or_action_mismatch" }, origin, config);
+      }
       const isMemoryRequest = requestUrl.pathname === "/v1/memory" || requestUrl.pathname.startsWith("/v1/memory/");
       if (isMemoryRequest) {
         if (!deps.userMemoryStore) return json(res, 503, { error: "user_memory_unavailable" }, origin, config);
