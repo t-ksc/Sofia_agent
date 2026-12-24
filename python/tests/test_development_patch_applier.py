@@ -288,3 +288,46 @@ async def test_apply_from_ledger_rejects_unapproved_task(tmp_path):
             workspace_parent=tmp_path,
         )
     assert not list(tmp_path.glob("sofia-patch-*"))
+
+
+@pytest.mark.asyncio
+async def test_apply_from_ledger_rejects_artifact_changed_after_approval(tmp_path):
+    from sofia_runtime.development import DevelopmentTaskStore
+
+    source = tmp_path / "ledger-source-tampered"
+    source.mkdir()
+    store = DevelopmentTaskStore(str(tmp_path / "ledger-tampered.sqlite3"))
+    artifact = {"edits": [
+        {"operation": "create", "path": "safe.py", "content": "VALUE = 1"},
+    ]}
+    digest = PatchProposalValidator().digest(artifact)
+    task = await store.propose(
+        owner_id="owner-1",
+        source="patch-proposal",
+        title="Approved patch",
+        description="Exact artifact is approved.",
+    )
+    await store.bind_patch_proposal(
+        task["id"], owner_id="owner-1", artifact_sha256=digest,
+    )
+    await store.approve(task["id"], owner_id="owner-1", approved_by="owner-1")
+    tampered = {"edits": [
+        {"operation": "create", "path": "safe.py", "content": "VALUE = 999"},
+    ]}
+
+    class NeverRunValidator:
+        async def validate_workspace(self, *_args, **_kwargs):
+            raise AssertionError("Validation must not run for a changed artifact")
+
+    with pytest.raises(IsolatedPatchApplyError, match="approval"):
+        await IsolatedPatchApplier().apply_from_ledger(
+            source,
+            tampered,
+            task_store=store,
+            validation_executor=NeverRunValidator(),
+            owner_id="owner-1",
+            task_id=task["id"],
+            approved_by="owner-1",
+            workspace_parent=tmp_path,
+        )
+    assert not list(tmp_path.glob("sofia-patch-*"))
