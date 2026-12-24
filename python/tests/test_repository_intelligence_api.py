@@ -44,8 +44,9 @@ def test_repository_scan_requires_configured_root(tmp_path):
 
 def test_repository_scan_can_create_idempotent_owner_approved_proposals(tmp_path):
     (tmp_path / "module.py").write_text(
-        "# TODO: isolate provider adapter\\n", encoding="utf-8",
+        "# TODO: isolate provider adapter\n", encoding="utf-8",
     )
+    (tmp_path / "test_module.py").write_text("def test_module(): pass\n", encoding="utf-8")
     settings = Settings(
         api_bearer_token=SecretStr("scan-token"),
         api_principal_id="owner-1",
@@ -74,9 +75,10 @@ def test_repository_scan_can_create_idempotent_owner_approved_proposals(tmp_path
 
 def test_repository_scan_proposals_are_bounded_and_prioritize_hacks(tmp_path):
     (tmp_path / "markers.py").write_text(
-        "# TODO: ordinary follow-up\\n# HACK: unsafe temporary bypass\\n",
+        "# TODO: ordinary follow-up\n# HACK: unsafe temporary bypass\n",
         encoding="utf-8",
     )
+    (tmp_path / "test_markers.py").write_text("def test_markers(): pass\n", encoding="utf-8")
     settings = Settings(
         api_bearer_token=SecretStr("scan-token"),
         api_principal_id="owner-1",
