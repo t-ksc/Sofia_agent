@@ -19,7 +19,7 @@ export function createGitHubDevelopmentCheckRunner(options: GitHubDevelopmentChe
     Promise<{ passed: boolean; evidence: GitHubDevelopmentEvidence[]; detail: string }> => {
     if (options.sandbox.isolation !== "container")
       return { passed: false, evidence: [], detail: "GitHub repair checks require container isolation." };
-    if (!/^agent\\/issue-\\d+-repair$/.test(input.branch) || !/^\\d+$/.test(input.issueId) ||
+    if (!/^agent\/issue-\d+-repair$/.test(input.branch) || !/^\d+$/.test(input.issueId) ||
         input.branch !== "agent/issue-" + input.issueId + "-repair")
       return { passed: false, evidence: [], detail: "Invalid agent branch or issue identifier." };
     if (signal.aborted)
