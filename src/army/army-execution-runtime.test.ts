@@ -37,9 +37,17 @@ async function createArmy() {
 }
 test("execution runs commander first with the authenticated owner", async () => {
   const armies = await createArmy(), order: string[] = [];
-  const factory = ((options: { principalId?: string }) => ({ run: async (input: { task: string }) => {
+  const factory = ((options: { principalId?: string }) => ({ run: async (input: { task: string; context?: string }) => {
     assert.equal(options.principalId, "owner-1");
-    order.push(input.task.includes("Your name: Lead") ? "lead" : "worker");
+    if (input.task.includes("Your name: Lead")) {
+      order.push("lead");
+      assert.match(input.task, /produce a concise execution plan/i);
+      assert.match(input.task, /cannot inspect future member results/i);
+    } else {
+      order.push("worker");
+      assert.match(input.task, /use the commander plan and prior member reports/i);
+      assert.match(input.context ?? "", /"summary":"ok"/);
+    }
     return makeReport();
   } })) as unknown as NonNullable<AgentDependencies["brainFactory"]>;
   const result = await new ArmyExecutionService(armies, factory).execute("owner-1", "army", "Do work", { signal: new AbortController().signal });
