@@ -436,8 +436,17 @@ def create_app(
             }, ensure_ascii=False, default=str)
         )
         plan = await planner.plan(research_task, available_tools=read_only_tools)
+        allowed_names = {tool["name"] for tool in read_only_tools}
+        if any(step.call.tool not in allowed_names for step in plan.steps):
+            raise HTTPException(
+                status_code=422,
+                detail="Research planner proposed a tool outside the read-only allowlist",
+            )
         if len(plan.steps) > min(composed_brain.limits.max_steps, 6):
             raise HTTPException(status_code=422, detail="Research plan exceeded the bounded step limit")
+        step_ids = {step.id for step in plan.steps}
+        if any(set(step.dependencies) - step_ids for step in plan.steps):
+            raise HTTPException(status_code=422, detail="Research plan contains unknown dependencies")
         return {
             "status": "proposed",
             "executed": False,
