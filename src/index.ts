@@ -1,5 +1,7 @@
 export { runGitHubDevelopmentAgent } from "./autonomy/github-development-agent.js";
 export { createGitHubDevelopmentCheckRunner } from "./autonomy/github-development-sandbox.js";
+export { createGitHubDevelopmentWorktreeResolver } from "./autonomy/github-development-worktree.js";
+export type { GitHubDevelopmentWorktreeOptions } from "./autonomy/github-development-worktree.js";
 export { createGitHubDevelopmentRestAdapters } from "./autonomy/github-development-rest.js";
 export type { GitHubDevelopmentRestOptions } from "./autonomy/github-development-rest.js";
 export type { GitHubDevelopmentCheckRunnerOptions, GitHubDevelopmentWorkspace } from "./autonomy/github-development-sandbox.js";
