@@ -19,7 +19,10 @@ The owner identity is derived from the authenticated API key. Clients must not s
 - `GET /v1/armies/:id` — read one army.
 - `PATCH /v1/armies/:id` — update an army; request body must include `expectedVersion`.
 - `DELETE /v1/armies/:id` — soft-archive an army; request body must include `expectedVersion`.
-- `POST /v1/armies/:id/execute` — run the commander first, then other members sequentially. Body: `{ "task": "..." }`.
+- `POST /v1/armies/:id/execute` — enqueue an Army run and return `202` with its run ID. Body: `{ "task": "..." }`.
+- `GET /v1/army-runs` — list the caller's Army runs.
+- `GET /v1/army-runs/:id` — read run status, current member, and completed member reports.
+- `DELETE /v1/army-runs/:id` — cancel the parent run and its active child job.
 
 Create body:
 
@@ -49,12 +52,14 @@ Create body:
 }
 ```
 
-Capability labels and role names are descriptive metadata only. They never grant permissions or authorize tools. Execution currently creates one Brain run per Army member, in commander-first sequence, using the authenticated API principal. Every action remains subject to the existing Brain and RegistryToolGateway policy, approvals, audit, and per-key tool-call quota. Execution is limited to eight members per request and stops after the first failed member to avoid continuing against uncertain workspace state.
+Capability labels and role names are descriptive metadata only. They never grant permissions or authorize tools. Execution creates one durable Job Runtime job per Army member, in commander-first sequence, using the authenticated API principal. Child jobs pass through the existing Brain and RegistryToolGateway policy and approval path; role labels do not create independent permission sets. The API consumes the caller's run quota when the parent run is accepted. Execution is limited to eight members per run and stops after the first failed member to avoid continuing against uncertain workspace state.
+
+The parent run checkpoints its current member and child job ID. A stable per-run/per-member session key lets recovery locate a child job if the process stops after child submission but before the parent checkpoint is updated. On startup, pending Army runs are recovered; failed child jobs are resumed only when Job Runtime has a saved Brain checkpoint. `DELETE` marks the parent cancelled and requests cancellation of the active child.
 
 ## Persistence and deployment
 
-The entrypoint uses `SOFIA_ARMY_STORE_DIR` when set; otherwise it stores records under `.sofia/armies` inside the configured workspace. Set this to a persistent mounted directory in production if Army definitions must survive container replacement.
+The entrypoint uses `SOFIA_ARMY_STORE_DIR` when set; otherwise it stores definitions under `.sofia/armies`. Parent run records use `SOFIA_ARMY_RUN_STORE_DIR` or `.sofia/army-runs`. Both directories must be on persistent storage if Army definitions and run checkpoints must survive container replacement.
 
-The current filesystem adapter is intended for a single API process. It uses hashed owner/army path segments, private file permissions, atomic file publication/replacement, and version checks. Do not share this filesystem adapter between multiple API replicas; use a transactional database repository with cross-process compare-and-swap before scaling horizontally.
+The current filesystem adapters are intended for a single API process on one host. They use hashed owner/run path segments, private file permissions, atomic file publication/replacement, and version checks. Do not share these adapters between multiple API replicas; use a transactional database repository with cross-process compare-and-swap and worker leases before scaling horizontally.
 
 Archiving retains the record with an `archivedAt` marker. Archived records are hidden from normal get/list operations and their IDs remain reserved.
