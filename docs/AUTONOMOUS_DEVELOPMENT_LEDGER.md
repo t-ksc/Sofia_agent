@@ -80,3 +80,22 @@ infer arbitrary repairs, execute tests, write repository files, or open pull req
 The next stage is a bounded planning interface that can attach a proposed patch plan
 and validation requirements to each task, followed by a sandboxed worker that can only
 operate on an isolated branch and must report test evidence.
+
+
+## Repository intelligence and proposal planning
+
+The read-only repository scanner inventories bounded source files, language counts,
+conventional test-file presence, and common project manifests. It records TODO/FIXME/HACK
+markers as review candidates, redacts common secret assignments from marker summaries,
+skips secret-named files and generated/vendor directories, and never follows symlinks or
+executes source code.
+
+The `POST /v1/development/scan` endpoint returns the bounded inventory. The
+`POST /v1/development/analyze` endpoint turns marker findings into idempotent, owner-scoped
+proposals and adds a heuristic proposal when source files exist but no conventional test
+files are detected. That signal is only a prompt for review; repositories may use
+nonstandard test conventions. The response includes inventory signals so a later planner
+can prioritize work using actual repository shape.
+
+All proposals remain in `proposed` until the authenticated owner approves them. Analysis
+does not start execution or modify repository files.
