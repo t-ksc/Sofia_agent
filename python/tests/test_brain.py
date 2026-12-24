@@ -616,3 +616,51 @@ def test_brain_inspects_browser_screenshot_and_replans_from_visual_evidence() ->
     assert result.observations[0]["data"] == {
         "media_type": "image/png", "image_inspected": True,
     }
+
+
+def test_brain_redacts_screenshot_when_vision_inspection_fails() -> None:
+    class BrokenVisionPlanner:
+        def __init__(self):
+            self.calls = 0
+
+        async def inspect_screenshot(self, _image_base64, *, media_type="image/png"):
+            raise RuntimeError("vision provider unavailable")
+
+        async def plan(self, task, *, available_tools):
+            self.calls += 1
+            if self.calls == 1:
+                return ExecutionPlan("observe", "capture", (
+                    PlanStep("capture-1", "capture", ToolCall(
+                        "browser.screenshot", {"page_id": "p1"}
+                    )),
+                ))
+            assert "vision provider unavailable" not in task
+            assert "RuntimeError" in task
+            assert "secret-image-payload" not in task
+            assert "use browser.observe" in task
+            return ExecutionPlan("recover", "observe current page", ())
+
+    async def screenshot(_input, _context):
+        return {"image_base64": "secret-image-payload", "media_type": "image/png"}
+
+    tool = SofiaTool(
+        "browser.screenshot", "Capture screenshot",
+        {"type": "object", "properties": {"page_id": {"type": "string"}},
+         "required": ["page_id"], "additionalProperties": False},
+        screenshot,
+    )
+    planner = BrokenVisionPlanner()
+    result = asyncio.run(SofiaBrain(
+        planner=planner,
+        gateway=RegistryToolGateway(
+            registry=ToolRegistry([tool]), policy=ExecutionPolicy(),
+        ),
+    ).run("inspect the page"))
+
+    assert result.completed
+    assert planner.calls == 2
+    assert result.observations[0]["visual_observation_error"] == "RuntimeError"
+    assert result.observations[0]["data"] == {
+        "media_type": "image/png", "image_inspected": False,
+    }
+    assert "secret-image-payload" not in str(result.observations)
