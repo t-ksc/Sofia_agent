@@ -497,7 +497,7 @@ def test_durable_worker_rejects_model_profile_with_different_tool_gateway(tmp_pa
         worker = DurableWorker(
             jobs, default_brain, worker_id="isolation-worker", lease_seconds=3,
             heartbeat_interval=0.5, army_store=armies,
-            brain_resolver={"untrusted-profile": alternate_brain}.get,
+            brain_resolver={"default": default_brain, "untrusted-profile": alternate_brain}.get,
         )
         outcome = await worker.run_once()
         persisted = await jobs.get(job["id"])
