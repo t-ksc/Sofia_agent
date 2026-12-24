@@ -334,7 +334,12 @@ async def test_scheduler_respects_agent_labels_and_validates_explicit_agent_capa
         owner_principal_id="owner",
         parent_policy=policy,
         agents=(
-            AgentSpec("lead", "Coordinator", labels=("general",)),
+            AgentSpec(
+                "lead", "Coordinator",
+                (CapabilityGrant("lead", "code.write",
+                                 frozenset({"repo-a"}), frozenset({Effect.WRITE})),),
+                labels=("general",),
+            ),
             AgentSpec(
                 "python-worker", "Developer",
                 (CapabilityGrant("python-worker", "code.write",
