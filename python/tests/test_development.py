@@ -88,3 +88,38 @@ async def test_expired_worker_lease_is_reclaimed(tmp_path):
     assert second is not None
     assert second["id"] == task["id"]
     assert second["attempts"] == 2
+
+
+@pytest.mark.asyncio
+async def test_patch_approval_verification_is_owner_scoped_and_state_bound(tmp_path):
+    store = DevelopmentTaskStore(str(tmp_path / "development.sqlite3"))
+    task = await store.propose(
+        owner_id="owner-a",
+        source="patch-proposal",
+        title="Update a module",
+        description="Apply a reviewed patch in an isolated copy.",
+    )
+
+    assert not await store.verify_patch_approval(
+        task["id"], owner_id="owner-a", approved_by="owner-a",
+    )
+    await store.approve(task["id"], owner_id="owner-a", approved_by="owner-a")
+    assert await store.verify_patch_approval(
+        task["id"], owner_id="owner-a", approved_by="owner-a",
+    )
+    assert not await store.verify_patch_approval(
+        task["id"], owner_id="owner-b", approved_by="owner-a",
+    )
+    assert not await store.verify_patch_approval(
+        task["id"], owner_id="owner-a", approved_by="owner-b",
+    )
+
+    claimed = await store.claim_next(worker_id="worker-a")
+    assert claimed is not None
+    assert await store.verify_patch_approval(
+        task["id"], owner_id="owner-a", approved_by="owner-a",
+    )
+    await store.finish(task["id"], worker_id="worker-a", result={"ok": True})
+    assert not await store.verify_patch_approval(
+        task["id"], owner_id="owner-a", approved_by="owner-a",
+    )
