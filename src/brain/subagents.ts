@@ -84,6 +84,44 @@ export interface SubagentRuntime {
   run(request: SubagentRequest): Promise<SubagentResult>;
 }
 
+/**
+ * Runs a bounded specialist team in parallel. Every specialist receives the same
+ * read-only task context and cancellation signal; proposals remain advisory and
+ * must be validated by the primary Brain through ToolGateway.
+ */
+export async function runSubagentTeam(
+  runtime: SubagentRuntime,
+  request: SubagentRequest,
+  roles: readonly SubagentRole[],
+  maxAgents = 3,
+): Promise<SubagentResult[]> {
+  if (!Number.isSafeInteger(maxAgents) || maxAgents < 1 || maxAgents > 8) {
+    throw new Error("Subagent team limit must be an integer between 1 and 8");
+  }
+  const uniqueRoles = [...new Set(roles)];
+  if (uniqueRoles.length === 0) return [];
+  const selected = uniqueRoles.slice(0, maxAgents);
+  request.signal.throwIfAborted();
+
+  const controller = new AbortController();
+  const abortFromParent = () => controller.abort(request.signal.reason);
+  request.signal.addEventListener("abort", abortFromParent, { once: true });
+  if (request.signal.aborted) abortFromParent();
+
+  try {
+    return await Promise.all(selected.map((role) => runtime.run({
+      ...request,
+      role,
+      signal: controller.signal,
+    })));
+  } catch (error) {
+    controller.abort(error);
+    throw error;
+  } finally {
+    request.signal.removeEventListener("abort", abortFromParent);
+  }
+}
+
 const ROLE_INSTRUCTIONS: Record<SubagentRole, string> = {
   explorer: "Inspect the available project evidence and identify relevant files, constraints, conventions, and unknowns. Do not modify files.",
   architect: "Design the smallest safe implementation strategy. Identify dependencies, interfaces, sequencing, and risks. Do not modify files.",
