@@ -166,50 +166,52 @@ class SQLiteAgentMessageBus:
             ).fetchall()
         received: list[dict[str, Any]] = []
         for message_id, encoded in rows:
+            db = self._connect()
             try:
-                envelope = json.loads(encoded)
-            except (TypeError, json.JSONDecodeError):
-                with self._connect() as db:
-                    db.execute(
-                        """UPDATE sofia_agent_messages
-                           SET rejected_at=?, rejection_reason=?
-                           WHERE message_id=? AND delivered_at IS NULL AND rejected_at IS NULL""",
-                        (int(time.time()), "stored envelope JSON is corrupt", message_id),
-                    )
-                continue
-            if not isinstance(envelope, dict) or envelope.get("sender_id") != sender_id:
-                with self._connect() as db:
-                    db.execute(
-                        """UPDATE sofia_agent_messages
-                           SET rejected_at=?, rejection_reason=?
-                           WHERE message_id=? AND delivered_at IS NULL AND rejected_at IS NULL""",
-                        (int(time.time()), "stored sender does not match expected sender", message_id),
-                    )
-                continue
-            try:
+                db.execute("BEGIN IMMEDIATE")
+                current = db.execute(
+                    """SELECT envelope_json, delivered_at, rejected_at
+                       FROM sofia_agent_messages WHERE message_id=?""",
+                    (message_id,),
+                ).fetchone()
+                if current is None or current[1] is not None or current[2] is not None:
+                    db.execute("ROLLBACK")
+                    continue
+                try:
+                    envelope = json.loads(current[0])
+                except (TypeError, json.JSONDecodeError) as exc:
+                    raise AgentMessageError("stored envelope JSON is corrupt") from exc
+                if not isinstance(envelope, dict) or envelope.get("sender_id") != sender_id:
+                    raise AgentMessageError("stored sender does not match expected sender")
                 payload = verify_and_consume_agent_message(
                     envelope, keyring=self.keyring, replay_guard=self.replay_guard,
                     expected_tenant_id=tenant_id, expected_army_id=army_id,
                     expected_run_id=run_id, recipient_id=recipient_id,
+                    replay_connection=db,
                 )
+                changed = db.execute(
+                    """UPDATE sofia_agent_messages SET delivered_at=?
+                       WHERE message_id=? AND delivered_at IS NULL AND rejected_at IS NULL""",
+                    (int(time.time()), message_id),
+                ).rowcount
+                if changed != 1:
+                    raise AgentMessageError("Agent message delivery state changed concurrently")
+                db.execute("COMMIT")
+                received.append({"message_id": message_id, "payload": payload})
             except AgentMessageError as exc:
-                # Quarantine invalid or already-consumed envelopes so a poison row
-                # cannot block every later message in this recipient's inbox.
-                with self._connect() as db:
-                    db.execute(
+                if db.in_transaction:
+                    db.execute("ROLLBACK")
+                with self._connect() as quarantine_db:
+                    quarantine_db.execute(
                         """UPDATE sofia_agent_messages
                            SET rejected_at=?, rejection_reason=?
                            WHERE message_id=? AND delivered_at IS NULL AND rejected_at IS NULL""",
                         (int(time.time()), str(exc)[:300], message_id),
                     )
-                continue
-            with self._connect() as db:
-                changed = db.execute(
-                    """UPDATE sofia_agent_messages SET delivered_at=?
-                       WHERE message_id=? AND delivered_at IS NULL""",
-                    (int(time.time()), message_id),
-                ).rowcount
-            if changed != 1:
-                raise AgentMessageError("Agent message delivery state changed concurrently")
-            received.append({"message_id": message_id, "payload": payload})
+            except Exception:
+                if db.in_transaction:
+                    db.execute("ROLLBACK")
+                raise
+            finally:
+                db.close()
         return received
