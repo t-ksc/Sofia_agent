@@ -141,3 +141,17 @@ def test_sqlite_job_database_and_sidecars_have_private_permissions(tmp_path):
 
     import asyncio
     asyncio.run(scenario())
+
+
+def test_encrypted_job_store_explicitly_rejects_legacy_plaintext_task(tmp_path, monkeypatch):
+    database = str(tmp_path / "legacy-jobs.sqlite3")
+
+    async def scenario():
+        legacy_store = SQLiteJobStore(database)
+        job = await legacy_store.submit("legacy private task", principal_id="owner")
+        encrypted_store = SQLiteJobStore(database, keyring=object())
+        with pytest.raises(ValueError, match="Legacy plaintext SQLite job task"):
+            await encrypted_store.get(job["id"])
+
+    import asyncio
+    asyncio.run(scenario())
