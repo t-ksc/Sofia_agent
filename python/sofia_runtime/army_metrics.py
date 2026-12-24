@@ -118,7 +118,7 @@ class SQLiteArmyMetricsStore:
                        SUM(CASE WHEN phase='rework' THEN 1 ELSE 0 END) AS rework_attempts,
                        SUM(CASE WHEN phase='supervision' THEN 1 ELSE 0 END) AS supervision_attempts,
                        CAST(AVG(CASE WHEN phase IN ('execution','rework') THEN duration_ms END) AS INTEGER) AS average_duration_ms,
-                       MAX(created_at) AS last_execution_at
+                       MAX(CASE WHEN phase IN ('execution','rework') THEN created_at END) AS last_execution_at
                        FROM sofia_army_agent_metrics
                        WHERE owner_id=? AND army_id=?
                        GROUP BY agent_id ORDER BY agent_id""",
