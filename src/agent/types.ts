@@ -33,7 +33,7 @@ export interface AgentResult {
   events: AgentEvent[];
   brainReport?: CompletionReport;
 }
-export interface AgentDependencies {
+export interface AgentDependencies {\n approvalBroker?: import("../api/approval-broker.js").ApprovalBroker;
  provider:ModelProvider;
  router:{select(kind:TaskKind,preferredRouteId?:string):ModelRoute;listRoutes?():ModelRoute[];markUnhealthy(id:string):void};
  reviewer:{review(task:string,output:string):Promise<{approved:boolean;reason:string}>};
