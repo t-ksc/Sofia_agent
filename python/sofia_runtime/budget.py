@@ -206,20 +206,9 @@ class SQLiteBudgetLedger:
                 if row["state"] != "reserved":
                     db.execute("ROLLBACK")
                     raise ValueError("Only active reservations can be settled")
-                policy = db.execute(
-                    "SELECT max_tokens FROM sofia_budget_policies WHERE owner_id=?", (owner_id,)
-                ).fetchone()
-                if actual_tokens > row["reserved_tokens"]:
-                    other = db.execute("""
-                        SELECT COALESCE(SUM(CASE WHEN state='reserved' THEN reserved_tokens
-                                                 WHEN state='settled' THEN actual_tokens ELSE 0 END),0)
-                        FROM sofia_budget_reservations
-                        WHERE owner_id=? AND window_start=? AND reservation_id<>?
-                          AND state IN ('reserved','settled')
-                    """, (owner_id, row["window_start"], reservation_id)).fetchone()[0]
-                    if policy and policy["max_tokens"] is not None and other + actual_tokens > policy["max_tokens"]:
-                        db.execute("ROLLBACK")
-                        raise BudgetExceededError("Actual token usage exceeds remaining token budget")
+                # A provider has already consumed these tokens. Always record actual
+                # usage even if it exceeds the reservation or policy; hiding it would
+                # understate spend. The next snapshot exposes the over-limit state.
                 db.execute("""
                     UPDATE sofia_budget_reservations
                     SET actual_tokens=?,state='settled',updated_at=?
@@ -284,6 +273,8 @@ class SQLiteBudgetLedger:
                 "remaining_requests": None if policy["max_requests"] is None else max(0, policy["max_requests"] - totals["requests"]),
                 "max_tokens": policy["max_tokens"], "reserved_or_used_tokens": totals["tokens"],
                 "remaining_tokens": None if policy["max_tokens"] is None else max(0, policy["max_tokens"] - totals["tokens"]),
+                "over_request_limit": policy["max_requests"] is not None and totals["requests"] > policy["max_requests"],
+                "over_token_limit": policy["max_tokens"] is not None and totals["tokens"] > policy["max_tokens"],
                 "active_reservations": totals["active_reservations"] or 0,
             }
         return await asyncio.to_thread(read)
