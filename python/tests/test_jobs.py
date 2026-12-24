@@ -226,10 +226,11 @@ def test_submit_many_is_atomic_and_preserves_job_ownership(tmp_path) -> None:
 
         records = await store.submit_many([
             {"task": "agent work", "principal_id": "owner",
-             "payload": {"agent_principal_id": "agent-a", "capability_scope": "repo-a"}},
+             "execution_principal_id": "agent-a", "capability_scope": "repo-a",
+             "payload": {}},
         ])
         assert len(records) == 1
         assert records[0]["principal_id"] == "owner"
-        assert records[0]["payload"]["agent_principal_id"] == "agent-a"
-        assert records[0]["payload"]["capability_scope"] == "repo-a"
+        assert records[0]["execution_principal_id"] == "agent-a"
+        assert records[0]["capability_scope"] == "repo-a"
     asyncio.run(scenario())
