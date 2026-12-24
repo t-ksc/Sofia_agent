@@ -16,6 +16,7 @@ class AgentSpec:
     agent_id: str
     role: str
     capabilities: tuple[CapabilityGrant, ...] = ()
+    parent_agent_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +92,24 @@ class AgentArmy:
                 requested=agent.capabilities,
             )
 
+        roots = [agent.agent_id for agent in agent_list if agent.parent_agent_id is None]
+        if len(roots) != 1:
+            raise ValueError("each team must have exactly one root team leader")
+        for agent in agent_list:
+            if agent.parent_agent_id is not None and agent.parent_agent_id not in by_id:
+                raise ValueError(f"unknown parent agent: {agent.parent_agent_id}")
+            if agent.parent_agent_id == agent.agent_id:
+                raise ValueError("an agent cannot be its own parent")
+            visited: set[str] = set()
+            current: AgentSpec | None = agent
+            while current is not None and current.parent_agent_id is not None:
+                if current.agent_id in visited:
+                    raise ValueError("agent hierarchy contains a cycle")
+                visited.add(current.agent_id)
+                current = by_id.get(current.parent_agent_id)
+            if current is None or current.agent_id != roots[0]:
+                raise ValueError("every agent must descend from the team leader")
+
         for task in task_list:
             if task.agent_id not in by_id:
                 raise ValueError(f"task references unknown agent: {task.agent_id}")
@@ -104,17 +123,19 @@ class AgentArmy:
             )):
                 raise ValueError("task payload cannot override reserved orchestration fields")
 
-        # Persist trusted identities before enqueueing; a configured Worker will
-        # refuse execution for identities that are absent, paused, or revoked.
-        if self.agent_directory is not None:
-            for agent in agent_list:
-                await self.agent_directory.register(
-                    owner_principal_id=owner,
-                    agent_id=agent.agent_id,
-                    role=agent.role,
-                )
-
         team_id = str(uuid.uuid4())
+        # Persist the complete hierarchy in one transaction before enqueueing.
+        if self.agent_directory is not None:
+            await self.agent_directory.register_many(
+                owner_principal_id=owner,
+                agents=[{
+                    "agent_id": agent.agent_id,
+                    "role": agent.role,
+                    "team_id": team_id,
+                    "parent_agent_id": agent.parent_agent_id,
+                } for agent in agent_list],
+            )
+
         records = await self.store.submit_many([
             {
                 "task": task.task,
@@ -143,6 +164,47 @@ class AgentArmy:
             delegated_policies=delegated,
             capability_policy=CapabilityPolicy(aggregate_grants),
         )
+
+
+    async def get_team_status(self, *, owner_principal_id: str, team_id: str) -> dict[str, Any]:
+        """Aggregate durable job outcomes and per-agent progress for one owner team."""
+        owner = owner_principal_id.strip()
+        if not owner or not team_id.strip():
+            raise ValueError("owner_principal_id and team_id are required")
+        records = await self.store.list(principal_id=owner, limit=500)
+        team_jobs = [item for item in records if (item.get("payload") or {}).get("team_id") == team_id]
+        counts = {"queued": 0, "running": 0, "completed": 0, "failed": 0, "cancelled": 0}
+        by_agent: dict[str, dict[str, Any]] = {}
+        for item in team_jobs:
+            state = item.get("status")
+            if state in counts:
+                counts[state] += 1
+            payload = item.get("payload") or {}
+            agent_id = str(payload.get("agent_id") or item.get("execution_principal_id") or "unknown")
+            summary = by_agent.setdefault(agent_id, {
+                "agent_id": agent_id, "role": payload.get("agent_role"),
+                "total": 0, "queued": 0, "running": 0, "completed": 0,
+                "failed": 0, "cancelled": 0, "job_ids": [],
+            })
+            summary["total"] += 1
+            summary["job_ids"].append(item["id"])
+            if state in summary:
+                summary[state] += 1
+        total = len(team_jobs)
+        terminal = counts["completed"] + counts["failed"] + counts["cancelled"]
+        return {
+            "team_id": team_id,
+            "owner_principal_id": owner,
+            "status": "not_found" if total == 0 else (
+                "running" if counts["running"] or counts["queued"] else
+                "completed" if counts["failed"] == 0 and counts["cancelled"] == 0 else
+                "completed_with_errors"
+            ),
+            "progress": {"total": total, "terminal": terminal,
+                         "fraction": terminal / total if total else 0.0},
+            "counts": counts,
+            "agents": list(by_agent.values()),
+        }
 
     async def run_bounded(self, operations: Iterable[Any]) -> list[Any]:
         """Run already-authorized async operations under the configured concurrency cap."""
