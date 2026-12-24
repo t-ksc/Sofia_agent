@@ -844,10 +844,15 @@ def test_expired_army_job_resumes_checkpoint_only_after_owner_reconciliation(tmp
         expired = await jobs.get(job["id"])
         assert expired["status"] == "failed"
         assert "outcome is uncertain" in expired["error"]
-        assert not await jobs.requeue_after_reconciliation(
-            job["id"], principal_id="owner", confirmed_no_side_effect=False,
-            reconciliation_note="No side effects confirmed",
-        )
+        try:
+            await jobs.requeue_after_reconciliation(
+                job["id"], principal_id="owner", confirmed_no_side_effect=False,
+                reconciliation_note="No side effects confirmed",
+            )
+        except ValueError as exc:
+            assert "no-side-effect confirmation" in str(exc)
+        else:
+            raise AssertionError("requeue must require explicit no-side-effect confirmation")
         assert await jobs.requeue_after_reconciliation(
             job["id"], principal_id="owner", confirmed_no_side_effect=True,
             reconciliation_note="Reviewed external systems; no side effects occurred",
