@@ -161,6 +161,9 @@ class SQLiteBudgetLedger:
                     if (existing["request_units"], existing["reserved_tokens"]) != (request_units, reserved_tokens):
                         db.execute("ROLLBACK")
                         raise ValueError("reservation_id already exists with different reservation amounts")
+                    if existing["state"] != "reserved":
+                        db.execute("ROLLBACK")
+                        raise ValueError("reservation_id is already terminal and cannot authorize another provider dispatch")
                     db.execute("COMMIT")
                     return dict(existing)
 
