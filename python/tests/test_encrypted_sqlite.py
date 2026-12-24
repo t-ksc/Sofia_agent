@@ -46,14 +46,17 @@ def test_encrypted_job_columns_round_trip_and_hide_task_payload_result(tmp_path,
         assert await store.finish(
             job["id"], worker_id="worker-1",
             result={"output": "private result marker"},
+            error="private error marker",
         )
         finished = await store.get(job["id"])
         assert finished["result"] == {"output": "private result marker"}
+        assert finished["error"] == "private error marker"
         with sqlite3.connect(database) as db:
-            raw_result = db.execute(
-                "SELECT result_json FROM sofia_jobs WHERE id=?", (job["id"],)
-            ).fetchone()[0]
+            raw_result, raw_error = db.execute(
+                "SELECT result_json,error_json FROM sofia_jobs WHERE id=?", (job["id"],)
+            ).fetchone()
         assert "private result marker" not in raw_result
+        assert "private error marker" not in raw_error
     import asyncio
     asyncio.run(scenario())
 
@@ -95,5 +98,46 @@ def test_encrypted_event_columns_round_trip_and_hide_payload(tmp_path, monkeypat
         assert rows[0]["event"]["private"] == "private event marker"
         with pytest.raises(ValueError, match="configured keyring"):
             await SQLiteRunEventStore(database).list("run-1", principal_id="owner-1")
+    import asyncio
+    asyncio.run(scenario())
+
+
+def test_encrypted_sqlite_codec_rejects_plaintext_when_keyring_is_enabled():
+    from sofia_runtime.encrypted_sqlite import decode_json
+
+    with pytest.raises(ValueError, match="Legacy plaintext"):
+        decode_json('{"legacy":"private"}', keyring=object(), purpose="jobs:task")
+
+
+def test_sqlite_keyring_environment_is_validated(monkeypatch):
+    from sofia_runtime.app import _sqlite_encryption_keyring
+
+    monkeypatch.delenv("SOFIA_SQLITE_KEYRING", raising=False)
+    monkeypatch.delenv("SOFIA_SQLITE_ACTIVE_KEY_ID", raising=False)
+    assert _sqlite_encryption_keyring() is None
+
+    monkeypatch.setenv("SOFIA_SQLITE_ACTIVE_KEY_ID", "active")
+    with pytest.raises(RuntimeError, match="configured together"):
+        _sqlite_encryption_keyring()
+
+    encoded = base64.b64encode(bytes(range(32))).decode("ascii")
+    monkeypatch.setenv("SOFIA_SQLITE_KEYRING", json.dumps({"active": encoded}))
+    assert _sqlite_encryption_keyring().active_key_id == "active"
+
+
+@pytest.mark.skipif(__import__("os").name == "nt", reason="POSIX file modes are not portable to Windows")
+def test_sqlite_job_database_and_sidecars_have_private_permissions(tmp_path):
+    database = tmp_path / "private-state" / "jobs.sqlite3"
+
+    async def scenario():
+        store = SQLiteJobStore(str(database))
+        await store.submit("permission test", principal_id="owner")
+        assert database.parent.stat().st_mode & 0o777 == 0o700
+        assert database.stat().st_mode & 0o777 == 0o600
+        for suffix in ("-wal", "-shm"):
+            sidecar = database.with_name(database.name + suffix)
+            if sidecar.exists():
+                assert sidecar.stat().st_mode & 0o077 == 0
+
     import asyncio
     asyncio.run(scenario())
