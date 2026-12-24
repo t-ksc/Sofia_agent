@@ -231,3 +231,24 @@ coordinate this limit; separate local databases do not provide cluster-wide
 fairness. A single owner's sustained backlog can still wait behind other
 owners while they have fewer running jobs. Weighted service classes, aging,
 and dynamic per-owner quota APIs remain future work.
+
+
+## Resource accounting and worker-pool planning foundation
+
+`sofia_runtime.resource_pool` defines integer resource units:
+`cpu_millicores`, `memory_mib`, `gpu_count`, and `gpu_memory_mib`.
+`ResourceVector` validates quantities and checks capacity without floating-point
+rounding. `SQLiteResourceLedger` provides transactional reservations per
+worker, completion release, and an `uncertain` state that retains capacity
+until an owner-approved reconciliation with a written note.
+
+`WorkerPoolPlanner` estimates desired worker counts from queued job resource
+requests, worker pool capacities, labels, current worker counts, and configured
+minimum/maximum bounds. It is a planning component only: it does not spawn,
+terminate, or resize Railway processes. A deployment-specific scaling adapter
+must review and apply a plan.
+
+Important integration boundary: this increment adds the durable ledger and
+planner primitives, but does not yet atomically couple a reservation to
+`SQLiteJobStore.claim_next/claim`. Hosts must not treat the ledger as enforced
+job admission control until that integration and its concurrency tests land.
