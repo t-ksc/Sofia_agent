@@ -170,3 +170,16 @@ def test_running_job_cancel_reports_request_without_releasing_worker_lease(tmp_p
     assert response.json()["cancel_requested"] is True
     stored = asyncio.run(jobs.get(run_id))
     assert stored["lease_owner"] == "worker-test"
+
+
+
+def test_job_list_returns_only_authenticated_principal_jobs(tmp_path):
+    jobs = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+    asyncio.run(jobs.submit("private to owner", principal_id="test-owner"))
+    asyncio.run(jobs.submit("private to another", principal_id="other-owner"))
+    app = create_app(settings(), gateway=object(), brain=FakeBrain(), job_store=jobs)
+    response = TestClient(app).get("/v1/jobs", headers={"Authorization": "Bearer test-token"})
+    assert response.status_code == 200
+    assert len(response.json()["jobs"]) == 1
+    listed = asyncio.run(jobs.get(response.json()["jobs"][0]["id"]))
+    assert listed["principal_id"] == "test-owner"
