@@ -75,9 +75,13 @@ class BubblewrapProcessRunner:
             "--proc", "/proc",
             "--dev", "/dev",
         ]
+        # Bind the host's shared libraries read-only when present.
+        for target in ("/lib", "/lib64"):
+            if Path(target).exists():
+                sandbox.extend(["--dir", target, "--ro-bind", target, target])
         # Hide common host locations that can contain credentials or service state.
         for target in ("/root", "/home", "/run", "/var", "/opt", "/mnt", "/media", "/srv"):
-            sandbox.extend(["--tmpfs", target])
+            sandbox.extend(["--dir", target, "--tmpfs", target])
         sandbox.extend([
             "--chdir", "/workspace",
             "--clearenv",
