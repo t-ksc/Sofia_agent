@@ -113,48 +113,62 @@ class BrowserToolSession:
 
 
 def create_browser_tools(runtime: BrowserRuntime) -> list[SofiaTool]:
-    """Create run-scoped browser tools; all calls still pass through ToolGateway."""
-    state = BrowserToolSession(runtime)
+    """Create principal/run-isolated browser tools behind the normal ToolGateway."""
+    states: dict[tuple[str, str], BrowserToolSession] = {}
 
-    async def open_page(_input: dict[str, Any], _context: ToolContext) -> Any:
-        return await state.open()
+    def state_for(context: ToolContext, *, create: bool = False) -> BrowserToolSession:
+        principal = (context.principal_id or "").strip()
+        run_id = context.run_id.strip()
+        if not principal or not run_id:
+            raise PermissionError("Browser tools require an authenticated principal and run_id")
+        key = (principal, run_id)
+        state = states.get(key)
+        if state is None and create:
+            state = BrowserToolSession(runtime)
+            states[key] = state
+        if state is None:
+            raise ValueError("Browser session is not open for this run")
+        return state
 
-    async def navigate(input: dict[str, Any], _context: ToolContext) -> Any:
+    async def open_page(_input: dict[str, Any], context: ToolContext) -> Any:
+        return await state_for(context, create=True).open()
+
+    async def navigate(input: dict[str, Any], context: ToolContext) -> Any:
         target = validate_public_http_url(input["url"])
-        page = state.page(input["page_id"])
+        page = state_for(context).page(input["page_id"])
         await page.goto(target)
         return {"url": await page.url(), "title": await page.title()}
 
-    async def observe(input: dict[str, Any], _context: ToolContext) -> Any:
-        page = state.page(input["page_id"])
+    async def observe(input: dict[str, Any], context: ToolContext) -> Any:
+        page = state_for(context).page(input["page_id"])
         return {"url": await page.url(), "title": await page.title(),
                 "content": (await page.content())[:100_000]}
 
-    async def click(input: dict[str, Any], _context: ToolContext) -> Any:
-        await state.page(input["page_id"]).click(input["selector"])
+    async def click(input: dict[str, Any], context: ToolContext) -> Any:
+        await state_for(context).page(input["page_id"]).click(input["selector"])
         return {"ok": True}
 
-    async def fill(input: dict[str, Any], _context: ToolContext) -> Any:
-        await state.page(input["page_id"]).fill(input["selector"], input["text"])
+    async def fill(input: dict[str, Any], context: ToolContext) -> Any:
+        await state_for(context).page(input["page_id"]).fill(input["selector"], input["text"])
         return {"ok": True}
 
-    async def select(input: dict[str, Any], _context: ToolContext) -> Any:
-        await state.page(input["page_id"]).select(input["selector"], input["value"])
+    async def select(input: dict[str, Any], context: ToolContext) -> Any:
+        await state_for(context).page(input["page_id"]).select(input["selector"], input["value"])
         return {"ok": True}
 
-    async def scroll(input: dict[str, Any], _context: ToolContext) -> Any:
+    async def scroll(input: dict[str, Any], context: ToolContext) -> Any:
         x, y = int(input.get("x", 0)), int(input.get("y", 500))
         if abs(x) > 10_000 or abs(y) > 10_000:
             raise ValueError("Browser scroll distance exceeds the allowed range")
-        await state.page(input["page_id"]).scroll(x, y)
+        await state_for(context).page(input["page_id"]).scroll(x, y)
         return {"ok": True, "x": x, "y": y}
 
-    async def press(input: dict[str, Any], _context: ToolContext) -> Any:
-        await state.page(input["page_id"]).press(input.get("selector", "body"), input["key"])
+    async def press(input: dict[str, Any], context: ToolContext) -> Any:
+        await state_for(context).page(input["page_id"]).press(input.get("selector", "body"), input["key"])
         return {"ok": True}
 
-    async def history_action(input: dict[str, Any], _context: ToolContext) -> Any:
-        page = state.page(input["page_id"])
+    async def history_action(input: dict[str, Any], context: ToolContext) -> Any:
+        page = state_for(context).page(input["page_id"])
         action = input["action"]
         if action == "back":
             await page.back()
@@ -164,18 +178,24 @@ def create_browser_tools(runtime: BrowserRuntime) -> list[SofiaTool]:
             await page.reload()
         return {"ok": True, "url": await page.url()}
 
-    async def screenshot(input: dict[str, Any], _context: ToolContext) -> Any:
-        return {"image_base64": await state.page(input["page_id"]).screenshot(), "media_type": "image/png"}
+    async def screenshot(input: dict[str, Any], context: ToolContext) -> Any:
+        return {"image_base64": await state_for(context).page(input["page_id"]).screenshot(), "media_type": "image/png"}
 
-    async def close_page(input: dict[str, Any], _context: ToolContext) -> Any:
-        page = state.page(input["page_id"])
+    async def close_page(input: dict[str, Any], context: ToolContext) -> Any:
+        page = state_for(context).page(input["page_id"])
         await page.close()
+        state = state_for(context)
         assert state.pages is not None
         del state.pages[input["page_id"]]
         return {"ok": True}
 
-    async def close_session(_input: dict[str, Any], _context: ToolContext) -> Any:
-        await state.close()
+    async def close_session(_input: dict[str, Any], context: ToolContext) -> Any:
+        key = ((context.principal_id or "").strip(), context.run_id.strip())
+        state = state_for(context)
+        try:
+            await state.close()
+        finally:
+            states.pop(key, None)
         return {"ok": True}
 
 
