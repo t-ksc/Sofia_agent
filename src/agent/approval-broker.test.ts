@@ -47,3 +47,31 @@ test("approval broker rejects requests without an authenticated principal", asyn
   assert.equal(await broker.handle(request(" ")), false);
   assert.equal(broker.list("owner-key").length, 0);
 });
+
+
+test("approval broker validates TTL bounds and enforces per-owner queue limits", async () => {
+  assert.throws(() => new ApprovalBroker(999), /between 1000 and 3600000/);
+  assert.throws(() => new ApprovalBroker(3_600_001), /between 1000 and 3600000/);
+
+  const broker = new ApprovalBroker(10_000);
+  const waiting = Array.from({ length: 32 }, () => broker.handle(request("busy-owner")));
+  assert.equal(broker.list("busy-owner").length, 32);
+  assert.equal(await broker.handle(request("busy-owner")), false);
+  const pending = broker.list("busy-owner");
+  for (const item of pending) {
+    assert.equal(broker.decide(item.id, "busy-owner", item.actionHash, "deny"), "decided");
+  }
+  assert.deepEqual(await Promise.all(waiting), Array(32).fill(false));
+  assert.equal(broker.list("busy-owner").length, 0);
+});
+
+test("expired approvals are removed and cannot be approved", async () => {
+  const broker = new ApprovalBroker(1_000);
+  const waiting = broker.handle(request("expiry-owner"));
+  const [pending] = broker.list("expiry-owner");
+  assert.ok(pending);
+  await new Promise((resolve) => setTimeout(resolve, 1_100));
+  assert.equal(await waiting, false);
+  assert.equal(broker.list("expiry-owner").length, 0);
+  assert.equal(broker.decide(pending.id, "expiry-owner", pending.actionHash, "approve"), "not_found");
+});
