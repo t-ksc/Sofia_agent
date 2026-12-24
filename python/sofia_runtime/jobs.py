@@ -35,7 +35,15 @@ class SQLiteJobStore:
 
     def _decode(self, raw: str, job_id: str, principal_id: str | None, field: str) -> Any:
         if self.keyring is None:
-            return raw if field == "task" else json.loads(raw)
+            try:
+                parsed = json.loads(raw)
+            except json.JSONDecodeError:
+                if field == "task":
+                    return raw
+                raise
+            if isinstance(parsed, dict) and parsed.get("algorithm") == "CHACHA20-POLY1305":
+                raise ValueError("Encrypted SQLite record requires its configured keyring")
+            return raw if field == "task" else parsed
         return decode_json(raw, keyring=self.keyring, purpose=self._purpose(job_id, principal_id, field))
 
     def _connect(self) -> sqlite3.Connection:
