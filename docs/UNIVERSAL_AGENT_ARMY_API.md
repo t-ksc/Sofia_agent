@@ -150,6 +150,26 @@ with replay blocked on uncertainty, not exactly-once external execution.
   external systems for side effects.
 
 
+## Durable Army scheduler admission
+
+The existing `SQLiteJobStore.claim_next` now performs scheduler admission and
+lease acquisition in the same SQLite `BEGIN IMMEDIATE` transaction. By
+default, no more than four jobs for the same authenticated owner and root Army
+may be running at once. `DurableWorker` exposes this as
+`army_scheduler_max_concurrency` (1–64). Jobs for an Army already at capacity
+are skipped while the scheduler considers other queued Armies and ordinary
+jobs, so one busy Army does not block unrelated work. The limit is owner-scoped:
+two tenants using the same Army ID do not share capacity.
+
+This is a job-level admission limit, distinct from the per-Army
+`max_concurrency` used for specialist execution inside one job. The scheduler
+does not yet dynamically load each Army definition's configured limit, reserve
+or meter `budget_units`, or provide distributed multi-host coordination.
+Budget remains bounded by execution-plan validation; actual token/cost metering
+is a separate capability. SQLite scheduling is intended for the existing
+single-host worker deployment. Expired leases remain uncertain and are not
+replayed automatically.
+
 ## Agent-level recovery roster
 
 Before executing any Army member, the DurableWorker persists the deterministic
