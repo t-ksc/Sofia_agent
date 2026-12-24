@@ -39,6 +39,14 @@ class IsolatedPatchApplier:
     _SKIP_SUFFIXES = (".pem", ".key", ".p12", ".pfx")
 
     @classmethod
+    def _skip_directory(cls, name: str) -> bool:
+        lowered = name.lower()
+        return (
+            lowered in cls._SKIP_DIRS
+            or lowered.startswith((".env", "credentials", "secret"))
+        )
+
+    @classmethod
     def _skip_file(cls, name: str) -> bool:
         lowered = name.lower()
         return (
@@ -70,7 +78,7 @@ class IsolatedPatchApplier:
             kept_dirs: list[str] = []
             for name in dirs:
                 candidate = root_path / name
-                if name.lower() in self._SKIP_DIRS or candidate.is_symlink():
+                if self._skip_directory(name) or candidate.is_symlink():
                     continue
                 kept_dirs.append(name)
             dirs[:] = kept_dirs
