@@ -79,11 +79,12 @@ def create_app(
             target_brain.on_event = combined_observer
             target_brain._sofia_event_store_attached = True
 
-    if composed_brain is not None and not getattr(composed_brain, "on_event", None):
-        # Model-composed Brain already receives the callback at construction.
-        composed_brain._sofia_event_store_attached = True
-    else:
-        attach_event_observer(composed_brain)
+    if composed_brain is not None:
+        if getattr(composed_brain, "on_event", None) is persist_brain_event:
+            # Model-composed Brain already receives the callback at construction.
+            composed_brain._sofia_event_store_attached = True
+        else:
+            attach_event_observer(composed_brain)
     if worker is not None and getattr(worker, "brain", None) is not composed_brain:
         attach_event_observer(worker.brain)
 
