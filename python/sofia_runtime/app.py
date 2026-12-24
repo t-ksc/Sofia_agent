@@ -354,7 +354,12 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         if not items:
-            return {\n                "status": "empty", "claims": [], "disagreements": [],\n                "limitations": ["No matching evidence was found."],\n                "evidence_count": 0, "provider_error": None,\n                "query": q, "evidence": [],\n            }
+            return {
+                "status": "empty", "claims": [], "disagreements": [],
+                "limitations": ["No matching evidence was found."],
+                "evidence_count": 0, "provider_error": None,
+                "query": q, "evidence": [],
+            }
         provider = research_provider or getattr(
             getattr(composed_brain, "planner", None), "provider", None,
         )
