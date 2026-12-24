@@ -71,7 +71,7 @@ export interface ToolResult {
   data: unknown;
   evidenceId: string;
   /** completed = acknowledged; not_started = proven preflight rejection; uncertain = adapter may have acted. */
-  outcome?: "completed" | "not_started" | "uncertain";
+  outcome?: "completed" | "not_started" | "safe_to_retry" | "uncertain";
   error?: { category: FailureCategory; message: string };
 }
 
