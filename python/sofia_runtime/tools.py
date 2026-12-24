@@ -192,11 +192,13 @@ class RegistryToolGateway:
                                "run_id": context.run_id, "evidence_id": evidence_id})
             raise
         except TimeoutError as exc:
-            await self._audit({"event": "tool.approval_timeout", "tool": name,
+            category = "tool_timeout" if execution_started else "approval_timeout"
+            await self._audit({"event": category, "tool": name,
                                "principal_id": context.principal_id, "run_id": context.run_id,
                                "evidence_id": evidence_id})
             return ToolResult(False, None, evidence_id,
-                              {"category": "approval_timeout", "message": str(exc)}, "not_started")
+                              {"category": category, "message": str(exc)},
+                              "uncertain" if execution_started else "not_started")
         except Exception as exc:
             await self._audit({"event": "tool.denied_or_failed", "tool": name, "principal_id": context.principal_id,
                                "run_id": context.run_id, "evidence_id": evidence_id,
