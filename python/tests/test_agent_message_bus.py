@@ -89,11 +89,30 @@ class AgentMessageBusTests(unittest.TestCase):
                 "UPDATE sofia_agent_messages SET envelope_json=?",
                 ('{"message_id":"forged"}',),
             )
-        with self.assertRaises(AgentMessageError):
-            self.bus.receive(
-                tenant_id="tenant-1", army_id="army-1", run_id="run-1",
-                recipient_id="agent-b",
+        self.assertEqual(self.bus.receive(
+            tenant_id="tenant-1", army_id="army-1", run_id="run-1",
+            recipient_id="agent-b",
+        ), [])
+
+    def test_quarantined_message_does_not_block_later_valid_handoff(self):
+        self.send()
+        import sqlite3
+        with sqlite3.connect(self.database) as db:
+            db.execute(
+                "UPDATE sofia_agent_messages SET envelope_json=?",
+                ('{"message_id":"forged"}',),
             )
+        self.bus.send(
+            tenant_id="tenant-1", army_id="army-1", run_id="run-1",
+            sender_id="agent-a", recipient_id="agent-b",
+            payload={"summary": "valid later report"}, idempotency_key="step-2",
+        )
+        messages = self.bus.receive(
+            tenant_id="tenant-1", army_id="army-1", run_id="run-1",
+            recipient_id="agent-b",
+        )
+        self.assertEqual(len(messages), 1)
+        self.assertEqual(messages[0]["payload"]["summary"], "valid later report")
 
 
 if __name__ == "__main__":
