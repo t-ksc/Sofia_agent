@@ -209,7 +209,7 @@ Durable jobs accept an integer priority from -100 to 100 (default 0). Eligible j
 
 Jobs may declare up to 32 required resource labels (for example, `gpu`, `cuda`, or `browser`). A `DurableWorker` advertises its trusted host labels through `worker_labels`; the SQLite claim transaction selects only jobs whose required labels are a subset of that worker's labels. A worker with no labels can still claim ordinary jobs but cannot claim resource-constrained jobs. A mismatched job remains queued for a compatible worker; it is not silently executed on an incapable host.
 
-Priority is strict, so sustained high-priority traffic can delay lower-priority work. Per-owner quotas, resource quantity reservations (CPU/RAM/GPU memory), cluster-wide worker discovery, and starvation aging are not implemented in this increment. Resource labels are scheduling hints supplied by the authenticated owner/host configuration, not security capabilities; tool authorization remains independently enforced by the capability policy.
+Priority is strict, so sustained high-priority traffic can delay lower-priority work. Resource quantity reservations (CPU/RAM/GPU memory), cluster-wide worker discovery, and starvation aging are not implemented in this increment. Resource labels are scheduling hints supplied by the authenticated owner/host configuration, not security capabilities; tool authorization remains independently enforced by the capability policy.
 
 
 ## Fair owner scheduling and concurrency quotas
