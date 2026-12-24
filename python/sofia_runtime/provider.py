@@ -38,11 +38,35 @@ class OpenAICompatibleProvider:
         self.config = config
         self._client = client
 
-    async def complete(self, messages: list[dict[str, str]], *,
+    async def complete(self, messages: list[dict[str, Any]], *,
                        temperature: float = 0.2, max_tokens: int = 4096) -> str:
-        if not messages or any(m.get("role") not in {"system", "user", "assistant", "tool"} or
-                               not isinstance(m.get("content"), str) for m in messages):
-            raise ValueError("Messages must contain supported roles and string content")
+        if not messages:
+            raise ValueError("At least one model message is required")
+        for message in messages:
+            if not isinstance(message, dict) or message.get("role") not in {"system", "user", "assistant", "tool"}:
+                raise ValueError("Messages must contain supported roles")
+            content = message.get("content")
+            if isinstance(content, str):
+                continue
+            if not isinstance(content, list) or message["role"] not in {"user"}:
+                raise ValueError("Only user messages may contain multimodal content")
+            if not content or len(content) > 32:
+                raise ValueError("Multimodal content must contain 1 to 32 parts")
+            for part in content:
+                if not isinstance(part, dict) or part.get("type") not in {"text", "image_url"}:
+                    raise ValueError("Unsupported multimodal content part")
+                if part["type"] == "text":
+                    if not isinstance(part.get("text"), str):
+                        raise ValueError("Text content parts require a string")
+                else:
+                    image_url = part.get("image_url")
+                    if not isinstance(image_url, dict) or not isinstance(image_url.get("url"), str):
+                        raise ValueError("Image content parts require an image_url")
+                    url = image_url["url"]
+                    if not url.startswith(("data:image/png;base64,", "data:image/jpeg;base64,", "data:image/webp;base64,")):
+                        raise ValueError("Only inline PNG, JPEG, or WebP image data is supported")
+                    if len(url) > 12_000_000:
+                        raise ValueError("Inline image exceeds the provider input size limit")
         payload = {
             "model": self.config.model,
             "messages": messages,
