@@ -1,16 +1,41 @@
 """Owner-scoped, idempotent ledger for provider-reported model usage.
 
-This module is an accounting primitive only. It does not infer token counts or
-prices, and it is not wired into the Brain/provider request path yet.
+Provider usage attribution and owner-scoped, idempotent persistence. Token counts
+and prices are accepted only from trusted provider response metadata.
 """
 from __future__ import annotations
 
 import asyncio
 import sqlite3
+from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
+
+
+@dataclass(frozen=True, slots=True)
+class UsageAttribution:
+    principal_id: str | None
+    run_id: str
+    agent_id: str | None = None
+
+
+_usage_attribution: ContextVar[UsageAttribution | None] = ContextVar(
+    "sofia_usage_attribution", default=None,
+)
+
+
+def set_usage_attribution(attribution: UsageAttribution) -> Token:
+    return _usage_attribution.set(attribution)
+
+
+def reset_usage_attribution(token: Token) -> None:
+    _usage_attribution.reset(token)
+
+
+def get_usage_attribution() -> UsageAttribution | None:
+    return _usage_attribution.get()
 
 
 @dataclass(frozen=True, slots=True)
