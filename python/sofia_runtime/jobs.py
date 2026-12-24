@@ -141,18 +141,28 @@ class SQLiteJobStore:
     async def get(self, job_id: str) -> dict[str, Any]:
         return await asyncio.to_thread(self.get_sync, job_id)
 
-    async def claim_next(self, *, worker_id: str, lease_seconds: float = 30) -> dict[str, Any] | None:
-        """Atomically claim the oldest queued job; expired running jobs are never replayed."""
+    async def claim_next(
+        self, *, worker_id: str, lease_seconds: float = 30,
+        max_running_per_army: int = 4,
+    ) -> dict[str, Any] | None:
+        """Claim the oldest eligible job while applying owner/Army concurrency admission.
+
+        Army jobs at their per-owner, per-Army running limit are skipped so other
+        armies and ordinary jobs can make progress. Admission and lease acquisition
+        happen in one IMMEDIATE transaction, so concurrent workers cannot overbook.
+        Expired leases are marked uncertain and are never replayed automatically.
+        """
         if not worker_id.strip():
             raise ValueError("worker_id must not be empty")
         if lease_seconds <= 0:
             raise ValueError("lease_seconds must be positive")
+        if not 1 <= max_running_per_army <= 64:
+            raise ValueError("max_running_per_army must be between 1 and 64")
         now = time.time()
+
         def write() -> dict[str, Any] | None:
             with self._connect() as db:
                 db.execute("BEGIN IMMEDIATE")
-                # A crashed worker may leave a running row forever. Mark expired leases
-                # as uncertain before polling, but never replay those jobs automatically.
                 db.execute(
                     """UPDATE sofia_jobs SET status='failed',updated_at=?,lease_owner=NULL,
                        lease_expires_at=NULL,
@@ -160,22 +170,54 @@ class SQLiteJobStore:
                        WHERE status='running' AND (lease_expires_at IS NULL OR lease_expires_at<=?)""",
                     (now, now),
                 )
-                row = db.execute(
-                    "SELECT id FROM sofia_jobs WHERE status='queued' ORDER BY created_at,id LIMIT 1"
-                ).fetchone()
-                if row is None:
-                    db.rollback()
+                running_rows = db.execute(
+                    "SELECT principal_id,payload_json FROM sofia_jobs WHERE status='running'"
+                ).fetchall()
+                running_by_army: dict[tuple[str | None, str], int] = {}
+                for running in running_rows:
+                    try:
+                        running_payload = json.loads(running["payload_json"] or "{}")
+                    except (TypeError, json.JSONDecodeError):
+                        continue
+                    if running_payload.get("kind") != "army_execution":
+                        continue
+                    running_army = running_payload.get("army_id")
+                    if isinstance(running_army, str) and running_army:
+                        key = (running["principal_id"], running_army)
+                        running_by_army[key] = running_by_army.get(key, 0) + 1
+
+                candidates = db.execute(
+                    "SELECT id,principal_id,payload_json FROM sofia_jobs "
+                    "WHERE status='queued' ORDER BY created_at,id LIMIT 512"
+                ).fetchall()
+                selected_id: str | None = None
+                for candidate in candidates:
+                    try:
+                        candidate_payload = json.loads(candidate["payload_json"] or "{}")
+                    except (TypeError, json.JSONDecodeError):
+                        candidate_payload = {}
+                    if candidate_payload.get("kind") == "army_execution":
+                        candidate_army = candidate_payload.get("army_id")
+                        if isinstance(candidate_army, str) and candidate_army:
+                            key = (candidate["principal_id"], candidate_army)
+                            if running_by_army.get(key, 0) >= max_running_per_army:
+                                continue
+                    selected_id = candidate["id"]
+                    break
+
+                if selected_id is None:
+                    db.commit()
                     return None
                 cursor = db.execute(
                     """UPDATE sofia_jobs SET status='running',lease_owner=?,lease_expires_at=?,
                        updated_at=?,error=NULL WHERE id=? AND status='queued'""",
-                    (worker_id, now + lease_seconds, now, row["id"]),
+                    (worker_id, now + lease_seconds, now, selected_id),
                 )
                 if cursor.rowcount != 1:
                     db.rollback()
                     return None
                 db.commit()
-            return self.get_sync(row["id"])
+            return self.get_sync(selected_id)
         return await asyncio.to_thread(write)
 
     async def claim(self, job_id: str, *, worker_id: str, lease_seconds: float = 30) -> dict[str, Any] | None:
