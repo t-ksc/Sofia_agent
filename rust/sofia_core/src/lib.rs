@@ -6,7 +6,6 @@ use chacha20poly1305::{
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
-use zeroize::Zeroize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Effect { Read, Write, Shell, Network, Browser, Destructive }
@@ -97,7 +96,7 @@ mod python_bindings {
     fn classify_effects(tool_name: &str) -> Vec<String> {
         classify_effects(tool_name).into_iter().map(|effect| effect.as_str().to_owned()).collect()
     }
-    #[pyfunction]
+    #[pyfunction(name = "sha256_hex")]
     fn sha256_hex_py(input: Vec<u8>) -> String { sha256_hex(&input) }
     #[pyfunction]
     fn random_bytes_py(length: usize) -> PyResult<Vec<u8>> { random_bytes(length).map_err(value_error) }
