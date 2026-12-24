@@ -40,12 +40,19 @@ def create_app(
     if composed_brain is None and gateway is not None and runtime_settings.model_is_configured:
         composed_brain = create_brain(runtime_settings, gateway, verifier=verifier)
 
-    store = job_store or SQLiteJobStore(str(Path(runtime_settings.state_dir) / "jobs.sqlite3"))
+    store = job_store
     application = FastAPI(title="Sofia Agent", version="0.4.0")
     application.state.settings = runtime_settings
     application.state.gateway = gateway
     application.state.brain = composed_brain
     application.state.job_store = store
+
+    def get_store() -> SQLiteJobStore:
+        nonlocal store
+        if store is None:
+            store = SQLiteJobStore(str(Path(runtime_settings.state_dir) / "jobs.sqlite3"))
+            application.state.job_store = store
+        return store
 
     def authenticated_principal(authorization: str | None) -> str:
         expected = runtime_settings.api_bearer_token.get_secret_value()
@@ -62,7 +69,7 @@ def create_app(
 
     async def owned_job(job_id: str, principal_id: str) -> dict[str, Any]:
         try:
-            job = await store.get(job_id)
+            job = await get_store().get(job_id)
         except KeyError:
             raise HTTPException(status_code=404, detail="Job not found") from None
         if job.get("principal_id") != principal_id:
@@ -105,7 +112,7 @@ def create_app(
     ) -> dict[str, Any]:
         """Persist a task for a separately composed DurableWorker to execute."""
         principal_id = authenticated_principal(authorization)
-        return await store.submit(request.task, principal_id=principal_id)
+        return await get_store().submit(request.task, principal_id=principal_id)
 
     @application.get("/v1/jobs", tags=["jobs"])
     async def list_jobs(
@@ -113,7 +120,7 @@ def create_app(
         limit: int = Query(default=50, ge=1, le=200),
     ) -> dict[str, Any]:
         principal_id = authenticated_principal(authorization)
-        return {"jobs": await store.list(principal_id=principal_id, limit=limit)}
+        return {"jobs": await get_store().list(principal_id=principal_id, limit=limit)}
 
     @application.get("/v1/jobs/{job_id}", tags=["jobs"])
     async def get_job(
@@ -132,9 +139,10 @@ def create_app(
         job = await owned_job(job_id, principal_id)
         if job["status"] in {"completed", "failed", "cancelled"}:
             raise HTTPException(status_code=409, detail="Job is already terminal")
-        if not await store.cancel(job_id, principal_id=principal_id):
+        active_store = get_store()
+        if not await active_store.cancel(job_id, principal_id=principal_id):
             raise HTTPException(status_code=409, detail="Job could not be cancelled")
-        return await store.get(job_id)
+        return await active_store.get(job_id)
 
     return application
 
