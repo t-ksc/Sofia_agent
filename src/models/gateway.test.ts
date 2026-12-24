@@ -303,13 +303,14 @@ test("Anthropic thinking-only recovery explicitly disables provider-default thin
 for (const protocol of ["openai-compatible", "anthropic-messages"] as const) {
   test(`${protocol} structured Brain requests return JSON instead of provider-native tool calls`, async () => {
     const originalFetch = globalThis.fetch;
+    const json = JSON.stringify({ ok: true });
     let requestedBody: Record<string, unknown> = {};
     globalThis.fetch = async (_input, init) => {
       requestedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
-      return new Response(protocol === "anthropic-messages"
-        ? JSON.stringify({ content: [{ type: "text", text: "{\\"ok\\":true}" }], usage: { input_tokens: 5, output_tokens: 3 } })
-        : JSON.stringify({ choices: [{ message: { content: "{\\"ok\\":true}" } }], usage: { prompt_tokens: 5, completion_tokens: 3 } }),
-        { status: 200, headers: { "content-type": "application/json" } });
+      const payload = protocol === "anthropic-messages"
+        ? { content: [{ type: "text", text: json }], usage: { input_tokens: 5, output_tokens: 3 } }
+        : { choices: [{ message: { content: json } }], usage: { prompt_tokens: 5, completion_tokens: 3 } };
+      return new Response(JSON.stringify(payload), { status: 200, headers: { "content-type": "application/json" } });
     };
     try {
       const gateway = new SofiaModelGateway({ coding: {
@@ -323,7 +324,7 @@ for (const protocol of ["openai-compatible", "anthropic-messages"] as const) {
           name: "browser.navigate", description: "Navigate", parameters: { type: "object", properties: {} },
         } }],
       }, route);
-      assert.equal(result.text, "{\\"ok\\":true}");
+      assert.equal(result.text, json);
       assert.equal("tools" in requestedBody, false);
       if (protocol === "openai-compatible") {
         assert.deepEqual(requestedBody.response_format, { type: "json_object" });
