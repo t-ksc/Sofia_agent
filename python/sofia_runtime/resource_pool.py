@@ -210,38 +210,34 @@ class WorkerPoolPlanner:
             current = current_workers.get(pool.pool_id, 0)
             if not isinstance(current, int) or isinstance(current, bool) or current < 0:
                 raise ValueError("current worker counts must be non-negative integers")
-            eligible: list[ResourceVector] = []
-            for job in remaining_jobs:
-                labels = frozenset(job.get("required_labels", ()))
-                if labels.issubset(pool.labels):
-                    eligible.append(ResourceVector.from_mapping(job.get("resources")))
-            # Estimate workers by packing each job into the first bin with enough
-            # remaining capacity. Existing worker count is a lower bound on bins.
             bins = [pool.capacity for _ in range(current)]
-            placed = 0
-            for request in eligible:
+            placed_indexes: set[int] = set()
+            eligible_count = 0
+            for job_index, job in enumerate(remaining_jobs):
+                labels = frozenset(job.get("required_labels", ()))
+                if not labels.issubset(pool.labels):
+                    continue
+                request = ResourceVector.from_mapping(job.get("resources"))
                 if not request.fits(pool.capacity):
                     continue
+                eligible_count += 1
                 for index, available in enumerate(bins):
                     if request.fits(available):
                         bins[index] = available.remaining_after(request)
-                        placed += 1
+                        placed_indexes.add(job_index)
                         break
                 else:
-                    if len(bins) >= pool.max_workers:
-                        continue
-                    bins.append(pool.capacity.remaining_after(request))
-                    placed += 1
+                    if len(bins) < pool.max_workers:
+                        bins.append(pool.capacity.remaining_after(request))
+                        placed_indexes.add(job_index)
             desired = min(pool.max_workers, max(pool.min_workers, len(bins)))
             plans.append(WorkerPoolPlan(
                 pool_id=pool.pool_id, current_workers=current,
-                desired_workers=desired, queued_jobs_fit=placed,
-                queued_jobs_unplaced=max(0, len(eligible) - placed),
+                desired_workers=desired, queued_jobs_fit=len(placed_indexes),
+                queued_jobs_unplaced=max(0, eligible_count - len(placed_indexes)),
             ))
-            # A queued task is assigned to at most one pool in this planning pass.
             remaining_jobs = [
-                job for job in remaining_jobs
-                if not (frozenset(job.get("required_labels", ())).issubset(pool.labels)
-                        and ResourceVector.from_mapping(job.get("resources")).fits(pool.capacity))
+                job for index, job in enumerate(remaining_jobs)
+                if index not in placed_indexes
             ]
         return tuple(plans)
