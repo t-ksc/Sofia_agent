@@ -390,7 +390,7 @@ class SQLiteJobStore:
                 if should_retry:
                     delay = min(60.0, 2.0 ** max(0, row["attempt_count"] - 1))
                     cursor = db.execute(
-                        """UPDATE sofia_jobs SET status='queued',updated_at=?,error=?,
+                        """UPDATE sofia_jobs SET status='queued',updated_at=?,error=?,result_json=NULL,
                            lease_owner=NULL,lease_expires_at=NULL,next_attempt_at=?
                            WHERE id=? AND status='running' AND lease_owner=?""",
                         (now, error, now + delay, job_id, worker_id),
