@@ -176,9 +176,16 @@ class SofiaBrain:
                         # Browser operations are stateful even when classified as
                         # read/network: navigation and page actions must not be replayed
                         # blindly after a lost acknowledgement.
-                        is_side_effecting = step.call.tool.startswith("browser.") or any(
+                        read_only_browser_tools = {
+                            "browser.observe", "browser.screenshot", "browser.profile.list",
+                        }
+                        is_browser_stateful = (
+                            step.call.tool.startswith("browser.") and
+                            step.call.tool not in read_only_browser_tools
+                        )
+                        is_side_effecting = is_browser_stateful or any(
                             effect in effects for effect in (
-                                ToolEffect.WRITE, ToolEffect.SHELL, ToolEffect.DESTRUCTIVE,
+                                ToolEffect.WRITE, ToolEffect.SHELL, ToolEffect.NETWORK, ToolEffect.DESTRUCTIVE,
                             )
                         )
                         effect_key = json.dumps(
@@ -214,6 +221,7 @@ class SofiaBrain:
                                     "category": "timeout",
                                     "message": f"Tool timed out after {self.limits.tool_timeout_seconds} seconds; outcome may be uncertain",
                                 },
+                                "outcome": "uncertain" if is_side_effecting else "safe_to_retry",
                                 "replan_count": replans,
                             }
                         # The gateway converts adapter exceptions into ok=False.
@@ -243,7 +251,7 @@ class SofiaBrain:
                                     # failed and its fingerprint stays reserved.
                                     pass
                         observations.append(observation)
-                        if not observation["ok"] and observation.get("outcome") == "not_started":
+                        if not observation["ok"] and observation.get("outcome") in {"not_started", "safe_to_retry"}:
                             # The gateway proved this was rejected before tool execution;
                             # it is safe to release the attempt reservation for replanning.
                             attempted_effects.discard(effect_key)
