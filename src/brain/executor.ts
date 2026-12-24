@@ -1122,6 +1122,8 @@ export class SofiaBrain {
       if (inFlightStepIds.size > 0) {
         const previousCompleted = new Set(completedStepIds);
         const previousInFlight = new Set(inFlightStepIds);
+        const previousObservationsLength = this.observations.length;
+        const previousEvidenceLength = this.evidenceIndex.length;
         const reconciledBrowserSteps: Array<{ stepId: string; tool: string; evidenceId: string; data: unknown }> = [];
         const safeReadSteps: string[] = [];
         const stepsById = new Map(currentPlan.steps.map((step) => [step.id, step]));
@@ -1200,8 +1202,8 @@ export class SofiaBrain {
         } catch {
           completedStepIds = previousCompleted;
           inFlightStepIds = previousInFlight;
-          this.observations = this.observations.slice(0, this.observations.length - reconciledBrowserSteps.length);
-          this.evidenceIndex = this.evidenceIndex.slice(0, this.evidenceIndex.length - reconciledBrowserSteps.length);
+          this.observations.length = previousObservationsLength;
+          this.evidenceIndex.length = previousEvidenceLength;
           throw new Stop("Reconciliation could not be durably checkpointed; the previous in-flight guard is retained.");
         }
       }
