@@ -335,6 +335,16 @@ def test_army_checkpoint_is_lease_fenced_bounded_and_owner_reconciled(tmp_path):
             "summary": "Lead finished", "completed": True,
         }
         assert queued["checkpoint"]["in_progress"] == []
+        assert queued["checkpoint"]["reconciliation_history"][-1] == {
+            "principal_id": "owner",
+            "at": queued["checkpoint"]["reconciliation_history"][-1]["at"],
+            "confirmed_no_side_effect": True,
+            "note": "Reviewed interrupted step; safe to continue",
+        }
+        assert not await store.checkpoint_step_completed(
+            job["id"], worker_id="worker-a", army_id="army-a",
+            step_id="army-a:never-started", summary="forged receipt", completed=True,
+        )
         assert not await store.checkpoint_step_started(
             job["id"], worker_id="worker-a", army_id="army-a", step_id="stale",
         )
