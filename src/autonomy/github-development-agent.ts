@@ -185,7 +185,7 @@ export async function runGitHubDevelopmentAgent(
     if (!validation.passed) return fail("rejected", validation.detail || "Patch validation failed.");
 
     const touchesProtectedSurface = patch.files.some((file) =>
-      file.path.replaceAll("\\\\", "/").startsWith(".github/workflows/") ||
+      file.path.replaceAll("\\", "/").startsWith(".github/workflows/") ||
       file.path === "package.json" || file.path === "pyproject.toml" ||
       file.path.startsWith("rust/") || file.path.startsWith("python/sofia_runtime/security/"),
     );
