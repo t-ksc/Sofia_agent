@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sqlite3
 import time
 import uuid
@@ -55,8 +56,11 @@ class SQLiteApprovalStore:
                       effects: tuple[ToolEffect, ...]) -> bool:
         if not principal_id:
             return False
+        if not isinstance(input_hash, str) or re.fullmatch(r"[a-fA-F0-9]{64}", input_hash) is None:
+            raise ValueError("Approval action hash must be a 64-character SHA-256 hex digest")
         request_id = str(uuid.uuid4())
         now = time.time()
+
         def redact(value: Any, key: str = "") -> Any:
             if any(word in key.lower() for word in ("secret", "password", "token", "api_key", "authorization")):
                 return "[REDACTED]"
@@ -65,7 +69,9 @@ class SQLiteApprovalStore:
             if isinstance(value, list):
                 return [redact(item) for item in value]
             return value
+
         preview_json = json.dumps(redact(dict(input_preview)), ensure_ascii=False, sort_keys=True)
+
         def create() -> None:
             with self._connect() as db:
                 db.execute(
@@ -76,6 +82,7 @@ class SQLiteApprovalStore:
                      json.dumps([effect.value for effect in effects]), preview_json,
                      now, now + self.ttl_seconds),
                 )
+
         await asyncio.to_thread(create)
         while True:
             def poll() -> str:
@@ -105,6 +112,7 @@ class SQLiteApprovalStore:
                         return "consumed"
                     db.commit()
                     return status
+
             status = await asyncio.to_thread(poll)
             if status == "consumed":
                 return True
@@ -114,6 +122,7 @@ class SQLiteApprovalStore:
 
     async def list_pending(self, principal_id: str, *, limit: int = 50) -> list[dict]:
         now = time.time()
+
         def read() -> list[dict]:
             with self._connect() as db:
                 db.execute(
@@ -132,10 +141,14 @@ class SQLiteApprovalStore:
                 "input": json.loads(row["input_json"]),
                 "created_at": row["created_at"], "expires_at": row["expires_at"],
             } for row in rows]
+
         return await asyncio.to_thread(read)
 
     async def decide(self, request_id: str, principal_id: str, *, input_hash: str, approve: bool) -> bool:
+        if not isinstance(input_hash, str) or re.fullmatch(r"[a-fA-F0-9]{64}", input_hash) is None:
+            return False
         now = time.time()
+
         def write() -> bool:
             with self._connect() as db:
                 db.execute("BEGIN IMMEDIATE")
@@ -146,4 +159,5 @@ class SQLiteApprovalStore:
                 )
                 db.commit()
                 return cursor.rowcount == 1
+
         return await asyncio.to_thread(write)
