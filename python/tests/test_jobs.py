@@ -874,3 +874,65 @@ def test_expired_army_job_resumes_checkpoint_only_after_owner_reconciliation(tmp
         assert completed["status"] == "completed"
 
     asyncio.run(scenario())
+
+
+
+def test_failure_classification_and_bounded_safe_retry(tmp_path):
+    import sqlite3
+    import time
+
+    from sofia_runtime.jobs import (
+        MAX_AUTOMATIC_ATTEMPTS, SafeRetryableJobError, classify_job_failure,
+    )
+
+    assert classify_job_failure(SafeRetryableJobError("pre-dispatch")) == "retryable"
+    assert classify_job_failure(TimeoutError("timed out")) == "timeout"
+    assert classify_job_failure(PermissionError("denied")) == "permanent_failure"
+    assert classify_job_failure(RuntimeError("unknown")) == "uncertain_side_effect"
+
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        job = await store.submit("safe retry", principal_id="owner")
+        for attempt in range(1, MAX_AUTOMATIC_ATTEMPTS + 1):
+            claim = await store.claim(
+                job["id"], worker_id=f"worker-{attempt}", lease_seconds=60,
+            )
+            if claim is None:
+                with sqlite3.connect(store.database) as db:
+                    db.execute(
+                        "UPDATE sofia_jobs SET next_attempt_at=? WHERE id=?",
+                        (time.time() - 1, job["id"]),
+                    )
+                claim = await store.claim(
+                    job["id"], worker_id=f"worker-{attempt}", lease_seconds=60,
+                )
+            assert claim is not None and claim["attempt_count"] == attempt
+            assert await store.finish(
+                job["id"], worker_id=f"worker-{attempt}",
+                error="known safe pre-dispatch error", failure_class="retryable",
+            )
+        final = await store.get(job["id"])
+        assert final["status"] == "failed"
+        assert final["attempt_count"] == MAX_AUTOMATIC_ATTEMPTS
+        assert final["failure_class"] == "retryable"
+        assert final["next_attempt_at"] is None
+
+    asyncio.run(scenario())
+
+
+def test_timeout_and_uncertain_failures_never_auto_retry(tmp_path):
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        for failure_class in ("timeout", "uncertain_side_effect", "permanent_failure"):
+            job = await store.submit(failure_class, principal_id="owner")
+            assert await store.claim(job["id"], worker_id="worker", lease_seconds=60)
+            assert await store.finish(
+                job["id"], worker_id="worker", error="failed",
+                failure_class=failure_class,
+            )
+            saved = await store.get(job["id"])
+            assert saved["status"] == "failed"
+            assert saved["next_attempt_at"] is None
+            assert await store.claim(job["id"], worker_id="worker-2") is None
+
+    asyncio.run(scenario())
