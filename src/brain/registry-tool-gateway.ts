@@ -44,26 +44,26 @@ export class RegistryToolGateway implements ToolGateway {
     this.security.assertRunning();
     const descriptor=this.describe(call.tool);
     const evidenceId=randomUUID();
-    if(!descriptor)return{ok:false,data:null,evidenceId,error:{category:"tool_error",message:`Unknown tool: ${call.tool}`}};
+    if(!descriptor)return{ok:false,outcome:"not_started",data:null,evidenceId,error:{category:"tool_error",message:`Unknown tool: ${call.tool}`}};
     const registeredTool=this.dependencies.tools.get(call.tool);
-    if(!registeredTool)return{ok:false,data:null,evidenceId,error:{category:"tool_error",message:"Tool disappeared during execution."}};
+    if(!registeredTool)return{ok:false,outcome:"not_started",data:null,evidenceId,error:{category:"tool_error",message:"Tool disappeared during execution."}};
     try {
       validateToolInput(registeredTool.inputSchema, input);
     } catch (error) {
       const detail=String(redactSecrets(error instanceof Error?error.message:"Invalid tool input"));
-      return{ok:false,data:null,evidenceId,error:{category:"tool_error",message:`Invalid input for ${call.tool}: ${detail}`}};
+      return{ok:false,outcome:"not_started",data:null,evidenceId,error:{category:"tool_error",message:`Invalid input for ${call.tool}: ${detail}`}};
     }
-    if(!this.policy.allowTools)return{ok:false,data:null,evidenceId,error:{category:"permission_error",message:"Tool execution is disabled by policy."}};
+    if(!this.policy.allowTools)return{ok:false,outcome:"not_started",data:null,evidenceId,error:{category:"permission_error",message:"Tool execution is disabled by policy."}};
     const permission=toolPermission(this.policy,call.tool,descriptor.effects);
-    if(permission.allow===false)return{ok:false,data:null,evidenceId,error:{category:"permission_error",message:`Tool execution is disabled by policy: ${call.tool}`}};
+    if(permission.allow===false)return{ok:false,outcome:"not_started",data:null,evidenceId,error:{category:"permission_error",message:`Tool execution is disabled by policy: ${call.tool}`}};
     const assessment=assessAction({runId:context.runId,principalId:context.principalId,toolName:call.tool,input:input,effects:descriptor.effects},this.policy.blockedPaths,this.policy.allowedHosts);
     if(!assessment.allowed){
       await this.audit?.record({id:randomUUID(),at:new Date().toISOString(),runId:context.runId,principalId:context.principalId,toolName:call.tool,actionHash:assessment.actionHash,risk:assessment.risk,decision:"deny",reason:assessment.reason,input:redactSecrets(input)});
-      return{ok:false,data:null,evidenceId,error:{category:"permission_error",message:assessment.reason??"Security policy denied the action."}};
+      return{ok:false,outcome:"not_started",data:null,evidenceId,error:{category:"permission_error",message:assessment.reason??"Security policy denied the action."}};
     }
     if(riskRank[assessment.risk]>riskRank[this.policy.maxRisk]){
       await this.audit?.record({id:randomUUID(),at:new Date().toISOString(),runId:context.runId,principalId:context.principalId,toolName:call.tool,actionHash:assessment.actionHash,risk:assessment.risk,decision:"deny",reason:"Risk exceeds policy maximum.",input:redactSecrets(input)});
-      return{ok:false,data:null,evidenceId,error:{category:"permission_error",message:"Action risk exceeds Sofia security policy."}};
+      return{ok:false,outcome:"not_started",data:null,evidenceId,error:{category:"permission_error",message:"Action risk exceeds Sofia security policy."}};
     }
     // Safe, workspace-scoped file edits are already constrained by assertSafePath,
     // secret-path blocking, immutable input snapshots, and the configured workspace root.
@@ -91,42 +91,44 @@ export class RegistryToolGateway implements ToolGateway {
       || descriptor.effects.some((effect) => (effect === "shell" && !scopedProjectVerification) || effect === "destructive" || (effect === "browser" && !scopedBrowserRead));
     const capabilitySecret=this.policy.capabilitySecret;
     const capability=capabilitySecret?issueCapability({principalId:context.principalId??"anonymous",runId:context.runId,tool:call.tool,effects:descriptor.effects,risk:assessment.risk},capabilitySecret):undefined;
-    if(capabilitySecret && capability && !verifyCapability(capability,{principalId:context.principalId??"anonymous",runId:context.runId,tool:call.tool,effects:descriptor.effects,risk:assessment.risk},capabilitySecret)) return{ok:false,data:null,evidenceId,error:{category:"permission_error",message:"Capability verification failed."}};
+    if(capabilitySecret && capability && !verifyCapability(capability,{principalId:context.principalId??"anonymous",runId:context.runId,tool:call.tool,effects:descriptor.effects,risk:assessment.risk},capabilitySecret)) return{ok:false,outcome:"not_started",data:null,evidenceId,error:{category:"permission_error",message:"Capability verification failed."}};
     await this.audit?.record({id:randomUUID(),at:new Date().toISOString(),runId:context.runId,principalId:context.principalId,toolName:call.tool,actionHash:assessment.actionHash,risk:assessment.risk,decision:requiresApproval?"approval_required":"allow",input:redactSecrets(input)});
     if(requiresApproval){
-      if(!this.approval)return{ok:false,data:null,evidenceId,error:{category:"permission_error",message:"Approval is required for this tool."}};
+      if(!this.approval)return{ok:false,outcome:"not_started",data:null,evidenceId,error:{category:"permission_error",message:"Approval is required for this tool."}};
       context.notifyApproval(true);
       try{
         const approved=await this.approval({runId:context.runId,principalId:context.principalId,toolName:call.tool,input:structuredClone(input),actionHash:assessment.actionHash,risk:assessment.risk});
         if(!approved){
           await this.audit?.record({id:randomUUID(),at:new Date().toISOString(),runId:context.runId,principalId:context.principalId,toolName:call.tool,actionHash:assessment.actionHash,risk:assessment.risk,decision:"approval_denied",reason:"Approval handler denied the exact action.",input:redactSecrets(input)});
-          return{ok:false,data:null,evidenceId,error:{category:"permission_error",message:"Tool execution was not approved."}};
+          return{ok:false,outcome:"not_started",data:null,evidenceId,error:{category:"permission_error",message:"Tool execution was not approved."}};
         }
       }finally{context.notifyApproval(false);}
     }
+    let executionStarted = false;
     try{
       this.security.assertRunning();
       context.signal.throwIfAborted();
       if(capabilitySecret && (!capability || !verifyCapability(capability,{principalId:context.principalId??"anonymous",runId:context.runId,tool:call.tool,effects:descriptor.effects,risk:assessment.risk},capabilitySecret))) {
-        return {ok:false,data:null,evidenceId,error:{category:"permission_error",message:"Capability validation failed immediately before execution."}};
+        return {ok:false,outcome:"not_started",data:null,evidenceId,error:{category:"permission_error",message:"Capability validation failed immediately before execution."}};
       }
       if(!capabilitySecret && (process.env.NODE_ENV==="production"||process.env.SOFIA_ENV==="production")) {
-        return {ok:false,data:null,evidenceId,error:{category:"permission_error",message:"Production tool execution requires a capability secret."}};
+        return {ok:false,outcome:"not_started",data:null,evidenceId,error:{category:"permission_error",message:"Production tool execution requires a capability secret."}};
       }
       const boundSignal=this.security.bindSignal(context.signal);
       let data:unknown;
       try {
+        executionStarted = true;
         data=await registeredTool.execute(input,{runtime:this.dependencies.runtime,signal:boundSignal.signal});
       } finally {
         boundSignal.dispose();
       }
       const safeData = redactSecrets(data);
       await this.audit?.record({id:randomUUID(),at:new Date().toISOString(),runId:context.runId,principalId:context.principalId,toolName:call.tool,actionHash:assessment.actionHash,risk:assessment.risk,decision:"completed",input:redactSecrets(input),result:safeData});
-      return{ok:true,data:safeData,evidenceId};
+      return{ok:true,outcome:"completed",data:safeData,evidenceId};
     }catch(error){
       const message=String(redactSecrets(error instanceof Error?error.message:String(error)));
       await this.audit?.record({id:randomUUID(),at:new Date().toISOString(),runId:context.runId,principalId:context.principalId,toolName:call.tool,actionHash:assessment.actionHash,risk:assessment.risk,decision:"failed",reason:message,input:redactSecrets(input)});
-      return{ok:false,data:null,evidenceId,error:{category:descriptor.effects.includes("network")?"network_error":"tool_error",message}};
+      return{ok:false,outcome:executionStarted?"uncertain":"not_started",data:null,evidenceId,error:{category:descriptor.effects.includes("network")?"network_error":"tool_error",message}};
     }
   }
 
