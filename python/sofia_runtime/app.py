@@ -78,6 +78,7 @@ def create_app(
     tool_approval: ApprovalHandler | None = None,
     tool_audit: AuditSink | None = None,
     development_store: DevelopmentTaskStore | None = None,
+    development_worker: Any | None = None,
 ) -> FastAPI:
     """Build the authenticated API and durable owner-scoped job queue."""
     runtime_settings = settings or Settings()
@@ -205,33 +206,56 @@ def create_app(
     application.state.worker = active_worker
     application.state.run_events = run_events
     development_tasks = development_store
+    if development_worker is not None and development_tasks is None:
+        development_tasks = DevelopmentTaskStore(
+            str(Path(runtime_settings.state_dir) / "development.sqlite3")
+        )
+    if development_worker is not None and development_worker.store is not development_tasks:
+        raise ValueError("API and DevelopmentWorker must share the same DevelopmentTaskStore instance")
     application.state.development_store = development_tasks
+    application.state.development_worker = development_worker
     worker_stop = asyncio.Event()
     worker_task: asyncio.Task | None = None
+    development_worker_stop = asyncio.Event()
+    development_worker_task: asyncio.Task | None = None
 
     @application.on_event("startup")
     async def start_durable_worker() -> None:
-        nonlocal worker_task
+        nonlocal worker_task, development_worker_task
         if active_worker is not None:
             worker_stop.clear()
             worker_task = asyncio.create_task(
                 active_worker.serve(poll_interval=runtime_settings.worker_poll_interval if runtime_settings.worker_enabled else worker_poll_interval, stop=worker_stop),
                 name="sofia-durable-worker",
             )
+        if development_worker is not None:
+            development_worker_stop.clear()
+            development_worker_task = asyncio.create_task(
+                development_worker.serve(stop=development_worker_stop),
+                name="sofia-development-worker",
+            )
 
     @application.on_event("shutdown")
     async def stop_durable_worker() -> None:
-        nonlocal worker_task
-        if worker_task is None:
-            return
-        worker_stop.set()
-        try:
-            await asyncio.wait_for(worker_task, timeout=10.0)
-        except TimeoutError:
-            worker_task.cancel()
-            await asyncio.gather(worker_task, return_exceptions=True)
-        finally:
-            worker_task = None
+        nonlocal worker_task, development_worker_task
+        if worker_task is not None:
+            worker_stop.set()
+            try:
+                await asyncio.wait_for(worker_task, timeout=10.0)
+            except TimeoutError:
+                worker_task.cancel()
+                await asyncio.gather(worker_task, return_exceptions=True)
+            finally:
+                worker_task = None
+        if development_worker_task is not None:
+            development_worker_stop.set()
+            try:
+                await asyncio.wait_for(development_worker_task, timeout=10.0)
+            except TimeoutError:
+                development_worker_task.cancel()
+                await asyncio.gather(development_worker_task, return_exceptions=True)
+            finally:
+                development_worker_task = None
 
     def get_store() -> SQLiteJobStore:
         nonlocal store
