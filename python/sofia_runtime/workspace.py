@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -33,6 +34,13 @@ class WorkspaceRuntime:
         except ValueError as exc:
             raise PermissionError("Path escapes the configured workspace") from exc
         rel = resolved.relative_to(self.root).as_posix()
+        if re.search(
+            r"(^|/)(?:\\.env(?:\\..*)?|.*\\.(?:pem|key|p12|pfx|crt)|"
+            r"id_(?:rsa|ed25519)|credentials(?:\\.json)?|secrets?(?:\\.json|\\.ya?ml)?)$",
+            rel,
+            flags=re.IGNORECASE,
+        ):
+            raise PermissionError("Access to credential/secret files is blocked")
         parts = Path(rel).parts
         for blocked in self.policy.blocked_paths:
             blocked_parts = Path(blocked).parts
