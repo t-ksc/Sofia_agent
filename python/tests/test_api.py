@@ -114,6 +114,38 @@ def test_run_fails_closed_without_gateway_even_if_brain_is_injected(tmp_path):
     assert response.status_code == 503
 
 
+def test_durable_job_api_idempotency_is_owner_scoped_and_conflicts_on_payload_change(tmp_path):
+    store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+    client = TestClient(create_app(settings(state_dir=str(tmp_path)), job_store=store))
+    first = client.post(
+        "/v1/jobs", headers=auth(),
+        json={"task": "run an audit", "idempotency_key": "audit-001"},
+    )
+    duplicate = client.post(
+        "/v1/jobs", headers=auth(),
+        json={"task": "run an audit", "idempotency_key": "audit-001"},
+    )
+    assert first.status_code == duplicate.status_code == 202
+    assert first.json()["id"] == duplicate.json()["id"]
+
+    conflict = client.post(
+        "/v1/jobs", headers=auth(),
+        json={"task": "different task", "idempotency_key": "audit-001"},
+    )
+    assert conflict.status_code == 409
+
+    other = TestClient(create_app(
+        settings(api_principal_id="other-owner", state_dir=str(tmp_path / "other")),
+        job_store=store,
+    ))
+    separate_owner = other.post(
+        "/v1/jobs", headers=auth(),
+        json={"task": "run an audit", "idempotency_key": "audit-001"},
+    )
+    assert separate_owner.status_code == 202
+    assert separate_owner.json()["id"] != first.json()["id"]
+
+
 def test_durable_job_api_submit_list_get_and_owner_isolation(tmp_path):
     store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
     client = TestClient(create_app(settings(state_dir=str(tmp_path)), job_store=store))
