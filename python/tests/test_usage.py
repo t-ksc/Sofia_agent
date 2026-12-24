@@ -78,3 +78,20 @@ def test_usage_ledger_rejects_invalid_provider_values(tmp_path, kwargs):
         with pytest.raises(ValueError):
             await ledger.record(ProviderUsage(**values))
     asyncio.run(scenario())
+
+
+def test_usage_ledger_sums_decimal_costs_without_float_rounding(tmp_path):
+    async def scenario():
+        ledger = SQLiteProviderUsageLedger(str(tmp_path / "usage.sqlite3"))
+        for key, amount in [("one", "0.1"), ("two", "0.2")]:
+            await ledger.record(ProviderUsage(
+                principal_id="owner", idempotency_key=key,
+                provider="provider", model="model", run_id="run",
+                cost_amount=amount, cost_currency="USD",
+            ))
+        summary = await ledger.summary(principal_id="owner", run_id="run")
+        assert summary["reported_costs_by_currency"] == [
+            {"currency": "USD", "amount": "0.3"}
+        ]
+        assert summary["cost_is_complete"] is True
+    asyncio.run(scenario())
