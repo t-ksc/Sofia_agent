@@ -207,3 +207,47 @@ def test_agent_identity_api_register_list_pause_and_revoke(tmp_path):
         json={"status": "active"},
     ).status_code == 404
     assert client.get("/v1/agents").status_code == 401
+
+
+def test_agent_team_api_creates_hierarchy_and_reports_progress(tmp_path):
+    from sofia_runtime.army import AgentArmy
+    from sofia_runtime.jobs import SQLiteJobStore
+
+    store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+    army = AgentArmy(store)
+    app = create_app(settings(state_dir=str(tmp_path)), brain=FakeBrain(), agent_army=army)
+    client = TestClient(app)
+    headers = {"Authorization": "Bearer test-token"}
+
+    created = client.post(
+        "/v1/teams", headers=headers,
+        json={
+            "agents": [
+                {"agent_id": "lead", "role": "Coordinator"},
+                {"agent_id": "researcher", "role": "Researcher", "parent_agent_id": "lead"},
+            ],
+            "tasks": [
+                {"agent_id": "researcher", "task": "Research the codebase"},
+            ],
+        },
+    )
+    assert created.status_code == 200
+    team_id = created.json()["team_id"]
+    status = client.get(f"/v1/teams/{team_id}", headers=headers)
+    assert status.status_code == 200
+    assert status.json()["status"] == "running"
+    assert status.json()["progress"]["total"] == 1
+    assert {member["agent_id"] for member in status.json()["members"]} == {"lead", "researcher"}
+
+
+def test_agent_team_api_requires_configured_army(tmp_path):
+    app = create_app(settings(state_dir=str(tmp_path)), brain=FakeBrain())
+    response = TestClient(app).post(
+        "/v1/teams",
+        headers={"Authorization": "Bearer test-token"},
+        json={
+            "agents": [{"agent_id": "lead", "role": "Coordinator"}],
+            "tasks": [{"agent_id": "lead", "task": "Do work"}],
+        },
+    )
+    assert response.status_code == 503
