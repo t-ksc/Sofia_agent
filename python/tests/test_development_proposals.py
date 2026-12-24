@@ -89,10 +89,10 @@ def test_store_decision_never_applies_code(tmp_path):
     assert approved["applied"] is False
 
 
-def make_settings(tmp_path, principal="owner", owner="owner"):
+def make_settings(tmp_path, principal="owner"):
     return Settings(
         _env_file=None, api_bearer_token="test-secret",
-        api_principal_id=principal, development_owner_principal_id=owner,\n        development_owner_token="owner-secret",
+        api_principal_id=principal, development_owner_token="owner-secret",
         state_dir=str(tmp_path),
     )
 
@@ -134,7 +134,7 @@ def test_proposal_api_requires_authentication_and_owner_for_decisions(tmp_path):
 
 
 def test_proposal_decision_fails_closed_without_owner_configuration(tmp_path):
-    settings = make_settings(tmp_path, owner="")
+    settings = make_settings(tmp_path)
     store = SQLiteDevelopmentProposalStore(tmp_path / "proposals.sqlite3")
     store.create({
         "proposal_id": "proposal-2", "created_at": "2026-12-24T00:00:00+00:00",
