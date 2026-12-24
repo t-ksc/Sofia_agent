@@ -85,7 +85,7 @@ class BubblewrapProcessRunner:
         # Mask policy-blocked paths inside the writable project mount.
         for relative in self.blocked_paths:
             blocked = Path(relative)
-            if blocked.is_absolute() or ".." in blocked.parts:
+            if blocked.is_absolute() or not blocked.parts or blocked.as_posix() in {"", "."} or ".." in blocked.parts:
                 raise ValueError(f"Invalid blocked path in sandbox policy: {relative}")
             host_target = root / blocked
             if not host_target.exists() and not host_target.is_symlink():
@@ -119,6 +119,7 @@ class BubblewrapProcessRunner:
             f"--as={self.max_memory_bytes}",
             f"--nproc={self.max_processes}",
             f"--fsize={self.max_file_bytes}",
+            "--core=0",
             "--nofile=64",
             "--",
             *sandbox,
