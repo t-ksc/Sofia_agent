@@ -7,13 +7,13 @@ from __future__ import annotations
 
 import asyncio
 import difflib
-import inspect
 import hashlib
+import inspect
 import os
 import shutil
 import tempfile
-from pathlib import Path
 from collections.abc import Awaitable, Callable, Mapping
+from pathlib import Path
 from typing import Any
 
 from .development_patches import PatchProposalValidator
@@ -238,7 +238,9 @@ class IsolatedPatchApplier:
         )
         workspace = Path(result["workspace"])
         try:
-            validation = await asyncio.to_thread(validation_runner, workspace)
+            validation = await asyncio.wait_for(
+                asyncio.to_thread(validation_runner, workspace), timeout=300,
+            )
             if inspect.isawaitable(validation):
                 validation = await asyncio.wait_for(validation, timeout=300)
             if not isinstance(validation, Mapping):
