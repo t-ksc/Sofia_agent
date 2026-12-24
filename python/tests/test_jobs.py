@@ -473,3 +473,34 @@ def test_worker_reports_retry_scheduled_then_completes_safe_job(tmp_path):
         assert final["attempt_count"] == 2
         assert brain.calls == 2
     asyncio.run(scenario())
+
+
+def test_priority_scheduler_claims_highest_priority_first_and_keeps_fifo_ties(tmp_path):
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        low = await store.submit("low", principal_id="owner", priority=-10)
+        normal_a = await store.submit("normal-a", principal_id="owner", priority=0)
+        normal_b = await store.submit("normal-b", principal_id="owner", priority=0)
+        high = await store.submit("high", principal_id="owner", priority=90)
+        claimed = [await store.claim_next(worker_id=f"worker-{i}", lease_seconds=60) for i in range(4)]
+        assert [item["id"] for item in claimed] == [high["id"], normal_a["id"], normal_b["id"], low["id"]]
+    asyncio.run(scenario())
+
+
+def test_priority_is_bounded_and_persisted_for_atomic_team_submission(tmp_path):
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        for invalid in (-101, 101, True, 1.5):
+            try:
+                await store.submit("invalid", priority=invalid)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Out-of-range priority must be rejected")
+        records = await store.submit_many([
+            {"task": "urgent", "principal_id": "owner", "task_key": "urgent", "priority": 75},
+            {"task": "normal", "principal_id": "owner", "task_key": "normal"},
+        ])
+        assert records[0]["priority"] == 75
+        assert records[1]["priority"] == 0
+    asyncio.run(scenario())
