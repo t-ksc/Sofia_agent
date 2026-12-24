@@ -56,6 +56,64 @@ class SQLiteJobStore:
             if "reconciliation_note" not in columns:
                 db.execute("ALTER TABLE sofia_jobs ADD COLUMN reconciliation_note TEXT")
             db.execute("CREATE INDEX IF NOT EXISTS sofia_jobs_status_created ON sofia_jobs(status, created_at)")
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS sofia_job_checkpoints (
+                    job_id TEXT PRIMARY KEY,
+                    principal_id TEXT NOT NULL,
+                    checkpoint_json TEXT NOT NULL,
+                    updated_at REAL NOT NULL,
+                    FOREIGN KEY(job_id) REFERENCES sofia_jobs(id) ON DELETE CASCADE
+                )
+            """)
+
+    async def save_checkpoint(
+        self, job_id: str, *, worker_id: str, checkpoint: dict[str, Any],
+    ) -> bool:
+        """Persist bounded progress only while this worker owns a live job lease."""
+        encoded = json.dumps(checkpoint, ensure_ascii=False, default=str)
+        if len(encoded.encode("utf-8")) > 256_000:
+            raise ValueError("Job checkpoint exceeds 256 KB")
+        now = time.time()
+
+        def write() -> bool:
+            with self._connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                row = db.execute(
+                    """SELECT principal_id FROM sofia_jobs
+                       WHERE id=? AND status='running' AND lease_owner=? AND lease_expires_at>?""",
+                    (job_id, worker_id, now),
+                ).fetchone()
+                if row is None or not row["principal_id"]:
+                    db.rollback()
+                    return False
+                db.execute(
+                    """INSERT INTO sofia_job_checkpoints(job_id,principal_id,checkpoint_json,updated_at)
+                       VALUES(?,?,?,?)
+                       ON CONFLICT(job_id) DO UPDATE SET
+                         principal_id=excluded.principal_id,
+                         checkpoint_json=excluded.checkpoint_json,
+                         updated_at=excluded.updated_at""",
+                    (job_id, row["principal_id"], encoded, now),
+                )
+                db.commit()
+                return True
+
+        return await asyncio.to_thread(write)
+
+    async def get_checkpoint(
+        self, job_id: str, *, principal_id: str,
+    ) -> dict[str, Any] | None:
+        def read() -> dict[str, Any] | None:
+            with self._connect() as db:
+                row = db.execute(
+                    """SELECT c.checkpoint_json FROM sofia_job_checkpoints c
+                       JOIN sofia_jobs j ON j.id=c.job_id
+                       WHERE c.job_id=? AND c.principal_id=? AND j.principal_id=?""",
+                    (job_id, principal_id, principal_id),
+                ).fetchone()
+            return json.loads(row["checkpoint_json"]) if row else None
+
+        return await asyncio.to_thread(read)
 
     async def submit(self, task: str, *, principal_id: str | None = None,
                      payload: dict[str, Any] | None = None) -> dict[str, Any]:
