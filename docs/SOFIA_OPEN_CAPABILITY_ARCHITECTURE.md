@@ -81,9 +81,8 @@ is not implemented.
 
 ## Integration sequence
 
-- Ensure every separately launched DurableWorker host calls
-  `SQLiteCapabilityRegistry.attach_policy_provider()` with its trusted owner
-  policy and the same durable registry.
+- Configure every DurableWorker process with the same persistent registry path
+  and its trusted owner capability policy.
 - Carry the same principal and delegated grant set through Agent Army creation,
   nested armies, and worker execution.
 - Expose owner-configurable concurrency and budget ceilings; never interpret
