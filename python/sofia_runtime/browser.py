@@ -21,6 +21,7 @@ class BrowserPage(Protocol):
     async def content(self) -> str: ...
     async def goto(self, url: str) -> None: ...
     async def click(self, selector: str) -> None: ...
+    async def click_at(self, x: int, y: int) -> None: ...
     async def fill(self, selector: str, value: str) -> None: ...
     async def select(self, selector: str, value: str) -> None: ...
     async def scroll(self, x: int, y: int) -> None: ...
@@ -145,8 +146,17 @@ def create_browser_tools(runtime: BrowserRuntime) -> list[SofiaTool]:
                 "content": (await page.content())[:100_000]}
 
     async def click(input: dict[str, Any], context: ToolContext) -> Any:
-        await state_for(context).page(input["page_id"]).click(input["selector"])
-        return {"ok": True}
+        page = state_for(context).page(input["page_id"])
+        if "selector" in input:
+            await page.click(input["selector"])
+            return {"ok": True, "mode": "selector"}
+        x, y = input.get("x"), input.get("y")
+        if not isinstance(x, int) or isinstance(x, bool) or not isinstance(y, int) or isinstance(y, bool):
+            raise ValueError("Coordinate click requires integer x and y")
+        if x < 0 or y < 0 or x > 10_000 or y > 10_000:
+            raise ValueError("Browser click coordinates exceed the allowed range")
+        await page.click_at(x, y)
+        return {"ok": True, "mode": "coordinate", "x": x, "y": y}
 
     async def fill(input: dict[str, Any], context: ToolContext) -> Any:
         await state_for(context).page(input["page_id"]).fill(input["selector"], input["text"])
@@ -219,8 +229,10 @@ def create_browser_tools(runtime: BrowserRuntime) -> list[SofiaTool]:
                          ["page_id", "url"]), navigate, (ToolEffect.BROWSER, ToolEffect.NETWORK)),
         SofiaTool("browser.observe", "Read the current page URL, title and bounded text content.",
                   schema({"page_id": page_id}, ["page_id"]), observe, (ToolEffect.BROWSER, ToolEffect.NETWORK)),
-        SofiaTool("browser.click", "Click a selector on the current browser page.",
-                  schema({"page_id": page_id, "selector": selector}, ["page_id", "selector"]),
+        SofiaTool("browser.click", "Click a selector or viewport coordinate on the current browser page.",
+                  schema({"page_id": page_id, "selector": selector,
+                          "x": {"type": "integer"}, "y": {"type": "integer"}},
+                         ["page_id"]),
                   click, (ToolEffect.BROWSER, ToolEffect.NETWORK)),
         SofiaTool("browser.fill", "Fill a form field on the current browser page.",
                   schema({"page_id": page_id, "selector": selector,
@@ -268,6 +280,9 @@ class PlaywrightPage:
 
     async def click(self, selector: str) -> None:
         await self._page.locator(selector).click(timeout=15_000)
+
+    async def click_at(self, x: int, y: int) -> None:
+        await self._page.mouse.click(x, y)
 
     async def fill(self, selector: str, value: str) -> None:
         await self._page.locator(selector).fill(value, timeout=15_000)
