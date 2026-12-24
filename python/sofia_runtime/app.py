@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import importlib.util
+import os
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -274,6 +276,10 @@ def create_app(
     @application.get("/ready", tags=["system"])
     async def readiness() -> dict[str, Any]:
         missing = []
+        state_path = Path(runtime_settings.state_dir)
+        storage_ready = state_path.is_dir() and os.access(state_path, os.W_OK)
+        if not storage_ready:
+            missing.append("writable_persistent_state_dir")
         if not runtime_settings.api_bearer_token.get_secret_value():
             missing.append("SOFIA_API_BEARER_TOKEN")
         if not runtime_settings.model_is_configured and composed_brain is None:
@@ -290,7 +296,27 @@ def create_app(
             missing.append("durable_worker_requires_brain_and_tool_gateway")
         if composed_brain is None:
             missing.append("brain")
-        return {"ready": not missing, "runtime": "python", "missing": missing}
+        browser_configured = browser_runtime is not None
+        browser_ready = None
+        if browser_configured:
+            browser_ready = bool(getattr(browser_runtime, "egress_protected", False))
+            if not browser_ready:
+                missing.append("verified_browser_egress_proxy")
+            if isinstance(browser_runtime, PlaywrightBrowserRuntime) and importlib.util.find_spec("playwright") is None:
+                missing.append("playwright_python_package")
+        return {
+            "ready": not missing,
+            "runtime": "python",
+            "missing": missing,
+            "components": {
+                "state_storage_writable": storage_ready,
+                "brain_configured": composed_brain is not None,
+                "tool_gateway_configured": gateway is not None,
+                "worker_configured": active_worker is not None,
+                "browser_configured": browser_configured,
+                "browser_egress_verified": browser_ready,
+            },
+        }
 
     @application.post("/v1/runs", tags=["agent"])
     async def run_task(
