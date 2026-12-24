@@ -152,6 +152,30 @@ def create_app(
             "id", "status", "created_at", "updated_at", "result", "error",
         )}
 
+    @application.post("/v1/jobs/{run_id}/cancel", tags=["agent"])
+    async def cancel_job(
+        run_id: str,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal = authenticate(authorization)
+        if job_store is None:
+            raise HTTPException(status_code=503, detail="Durable job store is not configured")
+        cancelled = await job_store.cancel(run_id, principal_id=principal)
+        if not cancelled:
+            try:
+                job = await job_store.get(run_id)
+            except KeyError:
+                raise HTTPException(status_code=404, detail="Run not found") from None
+            if job["principal_id"] != principal:
+                raise HTTPException(status_code=404, detail="Run not found")
+            return {"run_id": run_id, "status": job["status"], "cancel_requested": False}
+        job = await job_store.get(run_id)
+        return {
+            "run_id": run_id,
+            "status": job["status"],
+            "cancel_requested": job.get("cancel_requested_at") is not None,
+        }
+
     @application.get("/v1/runs/{run_id}/events", tags=["agent"])
     async def run_events(
         run_id: str,
