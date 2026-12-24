@@ -621,7 +621,9 @@ def test_army_worker_skips_checkpointed_agents_and_continues_remaining_steps(tmp
             "task_fingerprint": __import__("hashlib").sha256(
                 "continue army".encode("utf-8")
             ).hexdigest(),
-            "plan_identity": [
+            "plan_fingerprint": __import__("hashlib").sha256(
+                __import__("json").dumps(
+                    [
                 {
                     "army_id": "root", "agent_id": "lead", "name": "Lead",
                     "role": "commander", "objective": "Coordinate",
@@ -634,7 +636,9 @@ def test_army_worker_skips_checkpointed_agents_and_continues_remaining_steps(tmp
                     "depends_on_agent_ids": [], "capability_labels": [],
                     "model_profile": "default",
                 },
-            ],
+            ], ensure_ascii=False, sort_keys=True, separators=(",", ":")
+                ).encode("utf-8")
+            ).hexdigest(),
             "completed_agents": [{"army_id": "root", "agent_id": "lead"}],
             "reports": [{"army_id": "root", "agent_id": "lead", "summary": "lead done"}],
         }
@@ -676,12 +680,16 @@ def test_army_checkpoint_rejects_changed_task_or_definition(tmp_path):
             "task_fingerprint": __import__("hashlib").sha256(
                 "different task".encode("utf-8")
             ).hexdigest(),
-            "plan_identity": [{
+            "plan_fingerprint": __import__("hashlib").sha256(
+                __import__("json").dumps(
+                    [{
                 "army_id": "root", "agent_id": "lead", "name": "Lead",
                 "role": "commander", "objective": "Coordinate",
                 "depends_on_agent_ids": [], "capability_labels": [],
                 "model_profile": "default",
-            }],
+            }], ensure_ascii=False, sort_keys=True, separators=(",", ":")
+                ).encode("utf-8")
+            ).hexdigest(),
             "completed_agents": [{"army_id": "root", "agent_id": "lead"}],
             "reports": [{"army_id": "root", "agent_id": "lead", "summary": "done"}],
         }
