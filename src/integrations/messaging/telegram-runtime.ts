@@ -69,9 +69,10 @@ export async function reportTelegramRunCompletion(input: {
   }
 
   input.onEvent?.("telegram_run_terminal run_id=" + input.runId + " status=" + run.status);
-  const output = typeof run.result?.output === "string"
-    ? String(redactSecrets(run.result.output)).trim()
-    : "";
+  const rawOutput = typeof run.result?.output === "string"
+    ? run.result.output
+    : typeof run.result?.summary === "string" ? run.result.summary : "";
+  const output = rawOutput ? String(redactSecrets(rawOutput)).trim() : "";
   let text: string;
   if (run.status === "completed") {
     text = "✅ Sofia completed the task.\nRun ID: " + input.runId +
@@ -234,7 +235,7 @@ export function createTelegramMessagingRuntime(
     const usePythonJobs = env.SOFIA_TELEGRAM_PYTHON_JOBS === "true";
     const chatClient = usePythonJobs
       ? {
-          start: async (input: { task: string }) => {
+          start: async (input: { task: string; context?: string; sessionId?: string }) => {
             const job = await client.startJob(input);
             return { id: job.id, status: job.status };
           },
