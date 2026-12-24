@@ -26,7 +26,9 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Build production image
-        run: docker build --pull -t sofia-agent-runtime:ci .
+        run: |
+          set -o pipefail
+          docker build --progress=plain --pull -t sofia-agent-runtime:ci . 2>&1 | tee image-build.log
 
       - name: Start container
         run: docker run --detach --name sofia-runtime-smoke -p 8080:8080 sofia-agent-runtime:ci
@@ -47,6 +49,18 @@ jobs:
         if: always()
         run: docker rm --force sofia-runtime-smoke || true
 
+      - name: Upload image diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-image-diagnostics
+          path: |
+            image-build.log
+            image-health.log
+            image-container.log
+          if-no-files-found: warn
+          retention-days: 14
+
   python-tests:
     name: Python runtime tests
     runs-on: ubuntu-latest
@@ -62,10 +76,25 @@ jobs:
           cache: pip
 
       - name: Install runtime and test dependencies
-        run: python -m pip install -e ".[dev]"
+        run: |
+          set -o pipefail
+          python -m pip install -e ".[dev]" 2>&1 | tee python-install.log
 
       - name: Run Python tests
-        run: python -m pytest -q
+        run: |
+          set -o pipefail
+          python -m pytest -q 2>&1 | tee python-tests.log
+
+      - name: Upload Python diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-runtime-diagnostics
+          path: |
+            python-install.log
+            python-tests.log
+          if-no-files-found: warn
+          retention-days: 14
 
   rust-tests:
     name: Rust core tests
@@ -79,4 +108,15 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Run Rust tests
-        run: cargo test --manifest-path rust/sofia_core/Cargo.toml
+        run: |
+          set -o pipefail
+          cargo test --manifest-path rust/sofia_core/Cargo.toml 2>&1 | tee rust-tests.log
+
+      - name: Upload Rust diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-core-diagnostics
+          path: rust-tests.log
+          if-no-files-found: warn
+          retention-days: 14
