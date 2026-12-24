@@ -307,3 +307,17 @@ async def test_army_scheduler_rejects_task_when_no_agent_has_required_capability
             ),),
         )
     assert store.records == []
+
+
+@pytest.mark.asyncio
+async def test_agent_task_persists_priority_and_resource_requirements():
+    store = FakeStore()
+    result = await AgentArmy(store).create_team(
+        owner_principal_id="owner", parent_policy=CapabilityPolicy(),
+        agents=(AgentSpec("lead", "Coordinator"), AgentSpec("gpu-worker", "GPU worker", parent_agent_id="lead")),
+        tasks=(AgentTask("gpu-worker", "Run model inference", priority=80,
+                         required_labels=("gpu", "cuda")),),
+    )
+    assert result.job_ids
+    assert store.records[0]["priority"] == 80
+    assert store.records[0]["required_labels"] == ("gpu", "cuda")
