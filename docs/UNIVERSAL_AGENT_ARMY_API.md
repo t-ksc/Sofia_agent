@@ -8,6 +8,7 @@ Grant the API key these scopes explicitly:
 
 - `army:read` — list and read the caller's armies.
 - `army:write` — create, update, and archive the caller's armies.
+- `army:execute` — execute the caller's Army through independent Brain runs. This scope is separate and must be granted explicitly.
 
 The owner identity is derived from the authenticated API key. Clients must not submit an owner ID.
 
@@ -18,6 +19,7 @@ The owner identity is derived from the authenticated API key. Clients must not s
 - `GET /v1/armies/:id` — read one army.
 - `PATCH /v1/armies/:id` — update an army; request body must include `expectedVersion`.
 - `DELETE /v1/armies/:id` — soft-archive an army; request body must include `expectedVersion`.
+- `POST /v1/armies/:id/execute` — run the commander first, then other members sequentially. Body: `{ "task": "..." }`.
 
 Create body:
 
@@ -47,7 +49,7 @@ Create body:
 }
 ```
 
-Capability labels and role names are descriptive metadata only. They never grant permissions or authorize tools. A future execution adapter must map user-defined roles to bounded profiles and route every proposed action through the existing Brain and RegistryToolGateway.
+Capability labels and role names are descriptive metadata only. They never grant permissions or authorize tools. Execution currently creates one Brain run per Army member, in commander-first sequence, using the authenticated API principal. Every action remains subject to the existing Brain and RegistryToolGateway policy, approvals, audit, and per-key tool-call quota. Execution is limited to eight members per request and stops after the first failed member to avoid continuing against uncertain workspace state.
 
 ## Persistence and deployment
 
