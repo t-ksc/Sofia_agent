@@ -9,6 +9,8 @@ This is additive. It does not replace the Brain, memory, skills, Agent Army, mod
 ## Implemented foundation
 
 - Explicit source registry supplied by the host application.
+- Curated candidate catalogue for OpenAI, Google DeepMind, Hugging Face, arXiv cs.AI, and Google Research; all candidates remain disabled until an operator performs a live feed probe and review.
+- Source health records distinguish last attempt from last successful collection; failures do not erase the last-success timestamp.
 - HTTPS-only feeds with exact-host validation and redirects disabled.
 - Response size capped at 2 MB; each feed capped at 250 entries.
 - RSS and Atom metadata parsing.
@@ -66,8 +68,8 @@ The hostname in any example must be verified before production use. No unverifie
 ### Phase 1 — Evidence foundation (implemented)
 Feed ingestion, parsing, provenance, deduplication, deterministic ranking, SQLite storage, and tests.
 
-### Phase 2 — Verified source catalogue
-Curated official feeds, source health monitoring, last-success timestamps, and source review workflow.
+### Phase 2 — Source catalogue and health tracking (partially implemented)
+A curated candidate catalogue and last-success health tracking are implemented. Candidates are intentionally disabled by default. Production verification still requires a live HTTPS probe, response-format validation, freshness checks, and operator review for each endpoint. No candidate is described as live-verified merely because it appears in the catalogue.
 
 ### Phase 3 — Research synthesis
 Use the existing configured model router to cluster evidence, compare claims, identify disagreement, and generate Thai/English briefings. Every factual claim must link to supporting evidence; separate fact, inference, and forecast.
@@ -89,7 +91,9 @@ Measure source coverage, freshness, citation precision, duplicate rate, false-po
 - [x] Provenance, stable IDs, evidence hashes.
 - [x] SQLite persistence and duplicate suppression.
 - [x] Deterministic digest with explicit limitations.
-- [ ] Verified production source catalogue.
+- [x] Curated candidate source catalogue with disabled-by-default policy.
+- [x] Last-success timestamps preserved across failed checks.
+- [ ] Live-verified production source catalogue and operator review.
 - [ ] Scheduled collection through existing durable jobs.
 - [ ] LLM synthesis with claim-level citations.
 - [ ] Human-approved GitHub proposal workflow.
