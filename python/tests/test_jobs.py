@@ -547,3 +547,23 @@ def test_explicit_claim_cannot_bypass_resource_label_matching(tmp_path):
         claimed = await store.claim(job["id"], worker_id="gpu-worker", worker_labels=("gpu",))
         assert claimed and claimed["status"] == "running"
     asyncio.run(scenario())
+
+
+
+def test_active_loads_counts_queued_and_running_by_execution_principal(tmp_path):
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        await store.submit_many([
+            {"task": "one", "principal_id": "owner", "execution_principal_id": "agent-a"},
+            {"task": "two", "principal_id": "owner", "execution_principal_id": "agent-a"},
+            {"task": "three", "principal_id": "owner", "execution_principal_id": "agent-b"},
+            {"task": "other owner", "principal_id": "other", "execution_principal_id": "agent-a"},
+        ])
+        jobs = await store.list(principal_id="owner")
+        assert await store.claim(jobs[0]["id"], worker_id="worker")
+        assert await store.active_loads(principal_id="owner") == {
+            "agent-a": 2,
+            "agent-b": 1,
+        }
+        assert await store.active_loads(principal_id="other") == {"agent-a": 1}
+    asyncio.run(scenario())
