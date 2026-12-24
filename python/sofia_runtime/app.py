@@ -283,6 +283,8 @@ def create_app(
                     capability_scope=item.capability_scope,
                 ) for item in request.tasks),
             )
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(status_code=409, detail="Agent identity already exists") from exc
         except (ValueError, PermissionError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {
