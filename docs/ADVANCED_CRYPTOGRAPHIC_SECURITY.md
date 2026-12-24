@@ -59,10 +59,13 @@ Every encrypted record stores `version`, `algorithm`, `key_id`, `nonce`, and `ci
 - Rust native core: OS CSPRNG, ChaCha20-Poly1305 AEAD, HKDF-SHA-256, HMAC-SHA-256, SHA-256, and PyO3 exports.
 - Python facade: versioned encrypted envelopes, purpose-bound AAD, key IDs, key-ring rotation semantics, and constant-time HMAC verification.
 - Tests: tampering, wrong key/context, rotation compatibility, and native primitive round trips.
+- Encrypted blob storage: owner- and namespace-bound records, hashed filesystem identifiers, atomic private-file writes, authenticated reads, and key-ring rotation support.
+- Encrypted user-memory adapter: drop-in implementation of the existing memory-store interface; legacy plaintext files trigger an explicit migration error rather than being silently hidden or overwritten.
+- Tests: storage plaintext absence, owner/namespace isolation, tampering, rotation, and legacy-memory migration guard.
 
 ## Remaining phases
 
-- Phase 2: integrate encrypted storage adapters for Python Memory, Brain checkpoints/events, audit persistence, Browser profiles, Desktop pairing/device vault, and job snapshots. Add migration/versioning and key-provider interfaces.
+- Phase 2 (in progress): encrypted blob storage and an opt-in encrypted user-memory adapter are implemented. Remaining integrations: Brain checkpoints/events, audit persistence, Browser profiles, Desktop pairing/device vault, job snapshots, and production key-provider interfaces.
 - Phase 3: integrate TypeScript API and Agent Army message signing with interoperable envelope contracts, identity binding, and distributed replay protection.
 - Phase 4: production KMS/secret-manager adapter, key rotation jobs, encrypted backups, incident response and restore drills.
 - Phase 5: evaluate and adopt FIPS 203 ML-KEM / FIPS 204 ML-DSA implementations; interoperability, downgrade prevention, hybrid key establishment, and crypto agility testing.
