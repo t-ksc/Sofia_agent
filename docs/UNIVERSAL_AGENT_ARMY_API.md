@@ -100,6 +100,14 @@ interrupted step performed an external action. It is still not an exactly-once
 guarantee: external systems may have changed before a worker lost its lease,
 and the owner must verify that state before authorizing continuation.
 
+Each successful reconciliation also appends a bounded audit receipt to the job
+checkpoint: the authenticated principal ID, timestamp, explicit no-side-effect
+confirmation, and operator note. Receipts are append-only (up to 64 per job);
+notes are limited to 2,000 characters and the overall checkpoint remains under
+256 KiB. A worker cannot manufacture a completion receipt for a step that it
+did not first mark in-flight, and an existing completion receipt cannot be
+overwritten.
+
 
 
 ## Durable execution integration
