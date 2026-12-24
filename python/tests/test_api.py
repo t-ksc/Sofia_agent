@@ -394,11 +394,8 @@ def test_tool_approval_api_is_authenticated_and_owner_scoped(tmp_path):
         assert listed.json()["approvals"][0]["toolName"] == "workspace.write_file"
 
         other = TestClient(create_app(
-            settings(
-                api_principal_id="other-owner",
-                state_dir=str(tmp_path / "state"),
-                tool_root=str(root),
-            ),
+            settings(api_principal_id="other-owner", state_dir=str(tmp_path / "other")),
+            gateway=object(),
         ))
         assert other.post(
             f"/v1/approvals/{request['id']}",
@@ -488,13 +485,16 @@ def test_army_execution_endpoint_requires_worker(tmp_path):
 
 
 
-def test_app_composes_bubblewrap_only_when_explicitly_enabled(tmp_path):
+def test_app_composes_bubblewrap_only_when_explicitly_enabled(tmp_path, monkeypatch):
+    monkeypatch.setattr("sofia_runtime.sandbox.os.geteuid", lambda: 1000)
     root = tmp_path / "project"
     root.mkdir()
     bwrap = tmp_path / "bwrap"
     prlimit = tmp_path / "prlimit"
     bwrap.write_text("placeholder", encoding="utf-8")
     prlimit.write_text("placeholder", encoding="utf-8")
+    bwrap.chmod(0o755)
+    prlimit.chmod(0o755)
     app = create_app(settings(
         state_dir=str(tmp_path / "state"),
         tool_root=str(root),
