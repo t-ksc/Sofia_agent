@@ -64,18 +64,25 @@ task payload fields. `DurableWorker` passes those trusted fields to
 against the aggregate delegated policy returned by `AgentArmy.create_team`.
 The host must inject that policy into the worker's gateway.
 
-This is a runtime foundation, not yet the production API composition: an
-authenticated owner-facing endpoint and durable grant lifecycle (create,
-revoke, expiry, audit history) still need to be wired before exposing team
-creation to external users. Worker process count remains the deployment-level
-concurrency control; the Army's async helper only bounds operations explicitly
-submitted to it.
+The Python API now exposes authenticated grant creation, revocation, and audit
+history under `/v1/capabilities`. The API binds the actor to the configured
+`SOFIA_API_PRINCIPAL_ID`; request bodies cannot choose the owner. Grant creation
+is disabled unless the host injects a trusted `owner_capability_policy`, and
+the registry intersects each requested child grant with that policy before
+persisting it. Expired and revoked grants are excluded when the registry builds
+a policy. Worker process count remains the deployment-level concurrency
+control; the Army's async helper only bounds operations explicitly submitted
+to it.
+
+The API registry is durable, but the host must still load its current policy
+with `policy_for_owner()` and inject that policy into the Tool Gateway used by
+workers. Automatic live refresh/revocation during an already-running tool call
+is not implemented.
 
 ## Integration sequence
 
-- Add an owner-facing grant management API with authenticated principal
-  binding, revocation, expiry, and audit history; grants are currently supplied
-  by the trusted host composition.
+- Connect `SQLiteCapabilityRegistry.policy_for_owner()` to worker startup and a
+  safe refresh boundary so newly revoked grants take effect for subsequent calls.
 - Carry the same principal and delegated grant set through Agent Army creation,
   nested armies, and worker execution.
 - Expose owner-configurable concurrency and budget ceilings; never interpret
