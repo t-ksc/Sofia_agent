@@ -140,7 +140,11 @@ class WorldIntelligenceStore:
                 UNIQUE(source_id, url))""")
             db.execute("""CREATE TABLE IF NOT EXISTS sources (
                 source_id TEXT PRIMARY KEY, name TEXT NOT NULL, feed_url TEXT NOT NULL,
-                checked_at TEXT NOT NULL, last_error TEXT)""")
+                checked_at TEXT NOT NULL, last_error TEXT,
+                last_success_at TEXT)""")
+            source_columns = {row["name"] for row in db.execute("PRAGMA table_info(sources)")}
+            if "last_success_at" not in source_columns:
+                db.execute("ALTER TABLE sources ADD COLUMN last_success_at TEXT")
 
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.path, timeout=10)
@@ -148,13 +152,18 @@ class WorldIntelligenceStore:
         return db
 
     def record_source(self, source: IntelligenceSource, checked: str,
-                      error: str | None = None) -> None:
+                      error: str | None = None, *, succeeded: bool = False) -> None:
         with self._connect() as db:
-            db.execute("""INSERT INTO sources VALUES (?, ?, ?, ?, ?)
+            db.execute("""INSERT INTO sources
+                (source_id, name, feed_url, checked_at, last_error, last_success_at)
+                VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(source_id) DO UPDATE SET name=excluded.name,
                 feed_url=excluded.feed_url, checked_at=excluded.checked_at,
-                last_error=excluded.last_error""",
-                (source.source_id, source.name, source.feed_url, checked, error))
+                last_error=excluded.last_error,
+                last_success_at=CASE WHEN ? THEN excluded.checked_at
+                                     ELSE sources.last_success_at END""",
+                (source.source_id, source.name, source.feed_url, checked, error,
+                 checked if succeeded else None, int(succeeded)))
 
     def add_items(self, source: IntelligenceSource, entries: Iterable[dict[str, str | None]],
                   retrieved: str) -> tuple[int, int]:
@@ -242,7 +251,7 @@ class WorldIntelligence:
                             chunks.append(chunk)
                     entries = parse_feed(b"".join(chunks))
                     inserted, skipped = self.store.add_items(source, entries, checked)
-                    self.store.record_source(source, checked)
+                    self.store.record_source(source, checked, succeeded=True)
                     results.append(IngestionResult(source.source_id, len(entries), inserted, skipped))
                 except (httpx.HTTPError, ValueError) as exc:
                     message = str(exc)[:500]
