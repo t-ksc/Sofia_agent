@@ -92,6 +92,13 @@ class DurableWorker:
             definitions[current] = definition
             pending.extend(child for child in definition.child_army_ids if child not in definitions)
         plan = build_execution_plan(army_id, definitions, max_agents=256)
+        if self.message_bus is not None:
+            agent_ids = [step["agent_id"] for step in plan["steps"]]
+            if len(set(agent_ids)) != len(agent_ids):
+                raise ValueError(
+                    "Authenticated Agent Army messaging requires globally unique agent IDs "
+                    "within the expanded army plan"
+                )
         army_run_id = f"{job['id']}:army"
         outcomes: list[dict[str, Any]] = []
         shared_context: list[dict[str, str]] = []
@@ -110,7 +117,7 @@ class DurableWorker:
                 if index > 0:
                     received = self.message_bus.receive(
                         tenant_id=principal_id, army_id=army_id, run_id=army_run_id,
-                        recipient_id=f"{step['army_id']}::{step['agent_id']}",
+                        recipient_id=step["agent_id"],
                     )
                     context_items = [item["payload"] for item in received]
             if context_items:
@@ -153,8 +160,8 @@ class DurableWorker:
                 next_step = plan["steps"][index + 1]
                 self.message_bus.send(
                     tenant_id=principal_id, army_id=army_id, run_id=army_run_id,
-                    sender_id=f"{step['army_id']}::{step['agent_id']}",
-                    recipient_id=f"{next_step['army_id']}::{next_step['agent_id']}",
+                    sender_id=step["agent_id"],
+                    recipient_id=next_step["agent_id"],
                     payload={
                         "source_army_id": step["army_id"],
                         "source_agent_id": step["agent_id"],
