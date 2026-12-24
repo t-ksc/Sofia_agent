@@ -9,6 +9,7 @@ import os
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Mapping, Sequence
+from urllib.parse import urlsplit
 
 
 class ToolEffect(StrEnum):
@@ -140,6 +141,23 @@ def assert_security_configuration(policy: ExecutionPolicy, environ: Mapping[str,
         import re
         if not re.fullmatch(r".+@sha256:[a-f0-9]{64}", image, flags=re.IGNORECASE):
             raise ValueError("Production shell execution requires SOFIA_SANDBOX_IMAGE pinned by an immutable sha256 digest.")
+
+
+def assert_network_url_allowed(url: str, allowed_hosts: Sequence[str]) -> None:
+    """Enforce the operator host allowlist for explicit outbound HTTP(S) URLs."""
+    try:
+        parsed = urlsplit(url)
+        host = (parsed.hostname or "").rstrip(".").lower()
+        port = parsed.port
+    except ValueError as exc:
+        raise PermissionError("Network URL is malformed") from exc
+    if parsed.scheme not in {"http", "https"} or not host or parsed.username is not None or parsed.password is not None:
+        raise PermissionError("Network actions require a credential-free HTTP(S) URL")
+    if port not in {None, 80 if parsed.scheme == "http" else 443}:
+        raise PermissionError("Network URL uses a non-standard port")
+    normalized = tuple(item.strip().lower().rstrip(".") for item in allowed_hosts if item.strip())
+    if not normalized or not any(host == allowed or host.endswith("." + allowed) for allowed in normalized):
+        raise PermissionError(f"Network host is not allowlisted: {host}")
 
 
 def assert_tool_allowed(policy: ExecutionPolicy, name: str, effects: Sequence[ToolEffect]) -> ToolPermission:
