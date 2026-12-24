@@ -12,6 +12,8 @@ def test_scanner_reports_markers_and_language_counts_without_executing_code(tmp_
         "// FIXME handle lease expiry\n", encoding="utf-8",
     )
     (tmp_path / ".env").write_text("TOKEN=do-not-read", encoding="utf-8")
+    (tmp_path / "credentials").mkdir()
+    (tmp_path / "credentials" / "config.py").write_text("# TODO private", encoding="utf-8")
     (tmp_path / "node_modules").mkdir()
     (tmp_path / "node_modules" / "vendor.py").write_text("# TODO vendor", encoding="utf-8")
 
