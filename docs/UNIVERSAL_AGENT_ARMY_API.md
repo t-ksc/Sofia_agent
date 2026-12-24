@@ -131,3 +131,19 @@ heartbeats, cancellation, and conservative expired-lease handling. An expired
 job is marked uncertain and is not automatically replayed, because external
 side effects may already have occurred. This is at-least-once queue submission
 with replay blocked on uncertainty, not exactly-once external execution.
+
+
+## Read-only execution recovery inspection
+
+- `GET /v1/jobs/{job_id}/recovery` returns an owner-scoped, read-only
+  recovery summary. It reports completed receipts, in-flight steps that became
+  uncertain after an expired lease, and the append-only reconciliation history.
+- A lease-expired job with uncertain in-flight steps is classified as
+  `needs_reconciliation`; the response indicates whether explicit owner
+  reconciliation can requeue it. Completed receipts are identified as either
+  `completed` or `agent_failed`.
+- The response deliberately omits the original task, submission payload, raw
+  Brain result, and internal error text. Inspection never changes job state.
+  The endpoint does not authorize execution or requeue; use the separate
+  owner-confirmed `POST /v1/jobs/{job_id}/reconcile` only after checking
+  external systems for side effects.
