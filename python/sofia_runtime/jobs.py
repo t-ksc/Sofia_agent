@@ -69,7 +69,9 @@ class SQLiteJobStore:
                 db.execute("ALTER TABLE sofia_jobs ADD COLUMN next_attempt_at REAL")
             if "timeout_seconds" not in columns:
                 db.execute("ALTER TABLE sofia_jobs ADD COLUMN timeout_seconds REAL")
-            db.execute("CREATE INDEX IF NOT EXISTS sofia_jobs_status_created ON sofia_jobs(status, created_at)")
+            if "priority" not in columns:
+                db.execute("ALTER TABLE sofia_jobs ADD COLUMN priority INTEGER NOT NULL DEFAULT 0")
+            db.execute("CREATE INDEX IF NOT EXISTS sofia_jobs_priority_created ON sofia_jobs(status, priority DESC, created_at, id)")
             db.execute("""
                 CREATE TABLE IF NOT EXISTS sofia_job_dependencies (
                     job_id TEXT NOT NULL REFERENCES sofia_jobs(id) ON DELETE CASCADE,
@@ -82,7 +84,8 @@ class SQLiteJobStore:
 
     async def submit(self, task: str, *, principal_id: str | None = None,
                      payload: dict[str, Any] | None = None, retry_safe: bool = False,
-                     max_attempts: int = 1, timeout_seconds: float | None = None) -> dict[str, Any]:
+                     max_attempts: int = 1, timeout_seconds: float | None = None,
+                     priority: int = 0) -> dict[str, Any]:
         if not isinstance(retry_safe, bool):
             raise ValueError("retry_safe must be a boolean")
         if not isinstance(max_attempts, int) or isinstance(max_attempts, bool) or not 1 <= max_attempts <= 10:
@@ -96,13 +99,19 @@ class SQLiteJobStore:
             raise ValueError("timeout_seconds must be between 0.1 and 86400")
         if not task.strip():
             raise ValueError("Task must not be empty")
+        if not isinstance(priority, int) or isinstance(priority, bool) or not -100 <= priority <= 100:
+            raise ValueError("priority must be an integer between -100 and 100")
         now, job_id = time.time(), str(uuid.uuid4())
         def write() -> dict[str, Any]:
             with self._connect() as db:
                 db.execute("BEGIN IMMEDIATE")
                 db.execute(
-                    "INSERT INTO sofia_jobs(id,status,task,principal_id,created_at,updated_at,payload_json,retry_safe,max_attempts,timeout_seconds) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                    (job_id, "queued", task, principal_id, now, now, json.dumps(payload or {}), int(retry_safe), max_attempts, timeout_seconds),
+                    """INSERT INTO sofia_jobs
+                       (id,status,task,principal_id,created_at,updated_at,payload_json,
+                        retry_safe,max_attempts,timeout_seconds,priority)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                    (job_id, "queued", task, principal_id, now, now, json.dumps(payload or {}),
+                     int(retry_safe), max_attempts, timeout_seconds, priority),
                 )
                 db.commit()
             return self.get_sync(job_id)
@@ -112,7 +121,7 @@ class SQLiteJobStore:
         """Insert a batch atomically so a team is never half-enqueued."""
         if not jobs:
             return []
-        prepared: list[tuple[str, str | None, str | None, str, str, str | None, tuple[str, ...], bool, int, float | None]] = []
+        prepared: list[tuple[Any, ...]] = []
         task_keys: dict[str, int] = {}
         for item in jobs:
             task = item.get("task")
@@ -144,9 +153,14 @@ class SQLiteJobStore:
                 json.dumps(payload, separators=(",", ":"), default=str), task_key, tuple(dependencies),
                 item.get("retry_safe", False), item.get("max_attempts", 1),
                 item.get("timeout_seconds"),
+                item.get("priority", 0),
             ))
 
-        for _task, _principal, _execution, _scope, _payload, task_key, dependencies, retry_safe, max_attempts, timeout_seconds in prepared:
+        for item in prepared:
+            (_task, _principal, _execution, _scope, _payload, task_key, dependencies,
+             retry_safe, max_attempts, timeout_seconds, priority) = item
+            if not isinstance(priority, int) or isinstance(priority, bool) or not -100 <= priority <= 100:
+                raise ValueError("priority must be an integer between -100 and 100")
             if not isinstance(retry_safe, bool):
                 raise ValueError("retry_safe must be a boolean")
             if not isinstance(max_attempts, int) or isinstance(max_attempts, bool) or not 1 <= max_attempts <= 10:
@@ -181,7 +195,8 @@ class SQLiteJobStore:
             visit(key)
 
         owner_by_key = {item[5]: item[1] for item in prepared if item[5] is not None}
-        for _task, principal, _execution, _scope, _payload, _key, dependencies, _retry_safe, _max_attempts, _timeout_seconds in prepared:
+        for item in prepared:
+            principal, dependencies = item[1], item[6]
             if any(owner_by_key.get(dependency) != principal for dependency in dependencies):
                 raise ValueError("dependencies cannot cross owner boundaries")
 
@@ -194,15 +209,12 @@ class SQLiteJobStore:
                 db.executemany(
                     """INSERT INTO sofia_jobs
                        (id,status,task,principal_id,execution_principal_id,capability_scope,
-                        created_at,updated_at,payload_json,retry_safe,max_attempts,timeout_seconds)
-                       VALUES(?,'queued',?,?,?,?,?,?,?,?,?,?)""",
+                        created_at,updated_at,payload_json,retry_safe,max_attempts,timeout_seconds,priority)
+                       VALUES(?,'queued',?,?,?,?,?,?,?,?,?,?,?)""",
                     [
-                        (job_id, task, principal_id, execution_principal_id,
-                         capability_scope, now, now, payload_json, int(retry_safe), max_attempts, timeout_seconds)
-                        for job_id, (task, principal_id, execution_principal_id,
-                                     capability_scope, payload_json, _task_key, _dependencies,
-                                     retry_safe, max_attempts, timeout_seconds)
-                        in zip(identifiers, prepared, strict=True)
+                        (job_id, item[0], item[1], item[2], item[3], now, now, item[4],
+                         int(item[7]), item[8], item[9], item[10])
+                        for job_id, item in zip(identifiers, prepared, strict=True)
                     ],
                 )
                 dependency_rows = []
@@ -234,7 +246,7 @@ class SQLiteJobStore:
         return await asyncio.to_thread(self.get_sync, job_id)
 
     async def claim_next(self, *, worker_id: str, lease_seconds: float = 30) -> dict[str, Any] | None:
-        """Atomically claim the oldest queued job; expired running jobs are never replayed."""
+        """Atomically claim the highest-priority eligible job; expired running jobs are never replayed."""
         if not worker_id.strip():
             raise ValueError("worker_id must not be empty")
         if lease_seconds <= 0:
@@ -272,7 +284,7 @@ class SQLiteJobStore:
                          SELECT 1 FROM sofia_job_dependencies d
                          JOIN sofia_jobs p ON p.id=d.depends_on_job_id
                          WHERE d.job_id=j.id AND p.status<>'completed'
-                       ) ORDER BY j.created_at,j.id LIMIT 1""", (now,)
+                       ) ORDER BY j.priority DESC,j.created_at ASC,j.id ASC LIMIT 1""", (now,)
                 ).fetchone()
                 if row is None:
                     # Persist expired-lease transitions and dependency failure propagation
