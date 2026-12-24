@@ -25,6 +25,8 @@ class AgentTask:
     task: str
     payload: dict[str, Any] | None = None
     capability_scope: str = "default"
+    task_key: str | None = None
+    depends_on: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,6 +129,40 @@ class AgentArmy:
             if not progressed:
                 raise ValueError("agent hierarchy contains a cycle or unresolved parent")
 
+        task_keys = [task.task_key for task in task_list if task.task_key is not None]
+        if len(task_keys) != len(set(task_keys)):
+            raise ValueError("task_key values must be unique within a team")
+        if any(not isinstance(key, str) or not key.strip() for key in task_keys):
+            raise ValueError("task_key must be a non-empty string")
+        known_task_keys = set(task_keys)
+        dependency_graph: dict[str, tuple[str, ...]] = {}
+        for index, task in enumerate(task_list):
+            key = task.task_key or f"__task_{index}"
+            if task.depends_on and task.task_key is None:
+                raise ValueError("tasks with dependencies must define task_key")
+            if len(task.depends_on) != len(set(task.depends_on)):
+                raise ValueError(f"task {key} contains duplicate dependencies")
+            if key in task.depends_on:
+                raise ValueError(f"task {key} cannot depend on itself")
+            unknown = set(task.depends_on) - known_task_keys
+            if unknown:
+                raise ValueError(f"task {key} depends on unknown task keys: {sorted(unknown)}")
+            dependency_graph[key] = task.depends_on
+        visiting: set[str] = set()
+        visited: set[str] = set()
+        def visit_task(key: str) -> None:
+            if key in visiting:
+                raise ValueError("task dependency graph contains a cycle")
+            if key in visited:
+                return
+            visiting.add(key)
+            for dependency in dependency_graph[key]:
+                visit_task(dependency)
+            visiting.remove(key)
+            visited.add(key)
+        for key in dependency_graph:
+            visit_task(key)
+
         for task in task_list:
             if task.agent_id not in by_id:
                 raise ValueError(f"task references unknown agent: {task.agent_id}")
@@ -161,6 +197,8 @@ class AgentArmy:
                     "principal_id": owner,
                     "execution_principal_id": task.agent_id,
                     "capability_scope": task.capability_scope,
+                    "task_key": task.task_key,
+                    "depends_on": list(task.depends_on),
                     "payload": {
                         **(task.payload or {}),
                         "team_id": team_id,
