@@ -86,6 +86,15 @@ class SQLiteJobStore:
         def write() -> dict[str, Any] | None:
             with self._connect() as db:
                 db.execute("BEGIN IMMEDIATE")
+                # An expired worker lease has an uncertain side-effect outcome.
+                # Mark it failed for explicit reconciliation; never replay it.
+                db.execute(
+                    """UPDATE sofia_jobs SET status='failed',updated_at=?,lease_owner=NULL,
+                       lease_expires_at=NULL,
+                       error='Worker lease expired; execution outcome is uncertain. Manual reconciliation required; automatic replay blocked.'
+                       WHERE status='running' AND lease_expires_at IS NOT NULL AND lease_expires_at<=?""",
+                    (now, now),
+                )
                 row = db.execute(
                     "SELECT id FROM sofia_jobs WHERE status='queued' ORDER BY created_at,id LIMIT 1"
                 ).fetchone()
