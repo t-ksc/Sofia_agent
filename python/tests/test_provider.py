@@ -131,7 +131,7 @@ def test_provider_reports_only_trusted_usage_with_brain_attribution():
                         "prompt_tokens": 120,
                         "completion_tokens": 30,
                         "total_tokens": 150,
-                        "cost": "0.0025",
+                        "cost": 0.0025,
                         "currency": "USD",
                     },
                 },
