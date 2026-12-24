@@ -12,7 +12,7 @@ on:
       - "docs/UNIVERSAL_AGENT_ARMY_API.md"
       - ".github/workflows/agent-army-rust.yml"
   push:
-    branches: [feat/universal-agent-army-hybrid]
+    branches: [feat/universal-agent-army-main-sync]
     paths:
       - "rust/sofia_army_runtime/**"
       - "src/army/**"
