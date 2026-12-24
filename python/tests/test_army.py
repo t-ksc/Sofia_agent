@@ -3,6 +3,7 @@ import pytest
 from sofia_runtime.army import AgentArmy, AgentSpec, AgentTask
 from sofia_runtime.capabilities import CapabilityGrant, CapabilityPolicy, Effect
 from sofia_runtime.agent_directory import SQLiteAgentDirectory
+from sofia_runtime.scheduler import AgentCandidate, AgentScheduler
 
 
 class FakeStore:
@@ -372,3 +373,22 @@ async def test_scheduler_rejects_explicit_agent_missing_required_capability():
             ),),
         )
     assert store.records == []
+
+
+
+def test_scheduler_excludes_stale_inactive_and_overloaded_candidates():
+    scheduler = AgentScheduler(stale_after_seconds=30)
+    candidates = (
+        AgentCandidate("stale", "Developer", heartbeat_age_seconds=90),
+        AgentCandidate("paused", "Developer", active=False),
+        AgentCandidate("busy", "Developer"),
+        AgentCandidate("ready", "Developer", heartbeat_age_seconds=5),
+    )
+    selected = scheduler.select(
+        candidates=candidates,
+        policies={},
+        loads={"busy": 4},
+        scope="default",
+        max_agent_load=4,
+    )
+    assert selected.agent_id == "ready"
