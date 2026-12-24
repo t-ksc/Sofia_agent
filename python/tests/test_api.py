@@ -5,6 +5,7 @@ from pydantic import SecretStr
 
 from sofia_runtime.app import create_app
 from sofia_runtime.config import Settings
+from sofia_runtime.events import SQLiteRunEventStore
 from sofia_runtime.jobs import SQLiteJobStore
 
 
@@ -356,3 +357,37 @@ def test_production_project_gateway_requires_injected_audit_sink(tmp_path):
         assert "audit sink" in str(exc)
     else:
         raise AssertionError("Production tools must require a durable audit sink")
+
+
+
+def test_job_events_require_authenticated_owner_and_use_sequence_cursor(tmp_path):
+    jobs = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+    events = SQLiteRunEventStore(str(tmp_path / "events.sqlite3"))
+    job = __import__("asyncio").run(jobs.submit("inspect progress", principal_id="test-owner"))
+    __import__("asyncio").run(events.append(
+        job["id"], principal_id="test-owner",
+        event={"type": "brain.state", "state": "planning"},
+    ))
+    __import__("asyncio").run(events.append(
+        job["id"], principal_id="test-owner",
+        event={"type": "brain.state", "state": "executing"},
+    ))
+    app = create_app(
+        settings(state_dir=str(tmp_path)), job_store=jobs, event_store=events,
+    )
+    client = TestClient(app)
+    response = client.get(f"/v1/jobs/{job['id']}/events?after=0&limit=1", headers=auth())
+    assert response.status_code == 200
+    assert response.json()["events"][0]["event"]["state"] == "planning"
+    cursor = response.json()["next_cursor"]
+    next_page = client.get(
+        f"/v1/jobs/{job['id']}/events?after={cursor}", headers=auth(),
+    )
+    assert next_page.json()["events"][0]["event"]["state"] == "executing"
+
+    other = TestClient(create_app(
+        settings(api_principal_id="other-owner", state_dir=str(tmp_path / "other")),
+        job_store=jobs, event_store=events,
+    ))
+    assert other.get(f"/v1/jobs/{job['id']}/events", headers=auth()).status_code == 404
+    assert client.get(f"/v1/jobs/{job['id']}/events").status_code == 401
