@@ -10,9 +10,26 @@ import json
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Awaitable, Callable, Protocol, Sequence
+from urllib.parse import urlsplit, urlunsplit
 
 from .security import ToolEffect, effective_tool_effects
 from .tools import RegistryToolGateway, ToolContext
+
+
+def _canonical_browser_url(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = urlsplit(value)
+        scheme = parsed.scheme.lower()
+        if scheme not in {"http", "https"} or not parsed.hostname:
+            return None
+        port = parsed.port
+        host = parsed.hostname.lower()
+        netloc = host if port is None or (scheme, port) in {("http", 80), ("https", 443)} else f"{host}:{port}"
+        return urlunsplit((scheme, netloc, parsed.path or "/", parsed.query, ""))
+    except ValueError:
+        return None
 
 
 class BrainState(StrEnum):
@@ -156,7 +173,10 @@ class SofiaBrain:
                         effects = effective_tool_effects(
                             step.call.tool, tool_definition.effects if tool_definition else None,
                         )
-                        is_side_effecting = any(
+                        # Browser operations are stateful even when classified as
+                        # read/network: navigation and page actions must not be replayed
+                        # blindly after a lost acknowledgement.
+                        is_side_effecting = step.call.tool.startswith("browser.") or any(
                             effect in effects for effect in (
                                 ToolEffect.WRITE, ToolEffect.SHELL, ToolEffect.DESTRUCTIVE,
                             )
@@ -196,6 +216,32 @@ class SofiaBrain:
                                 },
                                 "replan_count": replans,
                             }
+                        # The gateway converts adapter exceptions into ok=False.
+                        # Reconcile browser navigation through a separate read-only
+                        # observation; accept only an exact normalized destination match.
+                        if (not observation["ok"] and
+                                step.call.tool in {"browser.goto", "browser.navigate"}):
+                            page_id = step.call.input.get("page_id", step.call.input.get("pageId"))
+                            target_url = _canonical_browser_url(step.call.input.get("url"))
+                            if isinstance(page_id, str) and target_url is not None:
+                                try:
+                                    observed = await self.gateway.execute(
+                                        "browser.observe", {"page_id": page_id}, context,
+                                    )
+                                    observed_url = _canonical_browser_url(
+                                        observed.data.get("url") if observed.ok and isinstance(observed.data, dict) else None
+                                    )
+                                    if observed.ok and observed.evidence_id and observed_url == target_url:
+                                        observation = {
+                                            "step_id": step.id, "tool": step.call.tool, "ok": True,
+                                            "evidence_id": observed.evidence_id,
+                                            "data": {"url": observed_url, "reconciled_after_uncertain_navigation": True},
+                                            "reconciled": True, "replan_count": replans,
+                                        }
+                                except Exception:
+                                    # Without trustworthy evidence the navigation remains
+                                    # failed and its fingerprint stays reserved.
+                                    pass
                         observations.append(observation)
                         if not observation["ok"]:
                             failure = observation
