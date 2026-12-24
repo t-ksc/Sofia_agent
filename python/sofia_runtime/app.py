@@ -347,6 +347,9 @@ def create_app(
         principal_id = authenticated_principal(authorization)
         return await owned_job(job_id, principal_id)
 
+    # Keep the POST /cancel shape used by the existing TypeScript SDK while
+    # retaining REST-style DELETE /{job_id} for Python clients.
+    @application.post("/v1/jobs/{job_id}/cancel", tags=["jobs"])
     @application.delete("/v1/jobs/{job_id}", tags=["jobs"])
     async def cancel_job(
         job_id: str,
