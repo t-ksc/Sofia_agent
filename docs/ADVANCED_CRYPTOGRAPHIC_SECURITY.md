@@ -26,7 +26,7 @@ Every encrypted record stores `version`, `algorithm`, `key_id`, `nonce`, and `ci
 - Derive purpose-specific keys with HKDF and unique salts; do not reuse provider API keys, capability secrets, or audit secrets as encryption keys.
 - Store only key IDs with encrypted records. Maintain old keys as decrypt-only during rotation; make the new key active for writes; re-encrypt records in a controlled migration before retiring old keys.
 - Back up key material separately from ciphertext. Loss of keys means data loss; compromised keys require rotation and incident response.
-- Rust zeroization is applied to transient native key material where feasible; Python immutable bytes cannot guarantee zeroization.
+- Python immutable bytes and some native cipher internals cannot guarantee complete zeroization; minimize key lifetime and use a KMS/HSM boundary for high-assurance deployments.
 
 ## Platform integration map
 
