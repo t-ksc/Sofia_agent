@@ -91,5 +91,23 @@ class AgentIdentityTests(unittest.TestCase):
             )
 
 
+    def test_replay_consumption_rolls_back_with_inbox_transaction(self):
+        connection = self.guard._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            result = verify_and_consume_agent_message(
+                self.envelope, keyring=self.keys, replay_guard=self.guard,
+                expected_tenant_id="tenant-1", expected_army_id="army-1",
+                expected_run_id="run-1", recipient_id="agent-b", now=1010,
+                replay_connection=connection,
+            )
+            self.assertEqual(result, {"summary": "finished"})
+            connection.execute("ROLLBACK")
+        finally:
+            connection.close()
+        # A crash/rollback before the inbox acknowledgement must not burn the nonce.
+        self.assertEqual(self.verify(), {"summary": "finished"})
+
+
 if __name__ == "__main__":
     unittest.main()
