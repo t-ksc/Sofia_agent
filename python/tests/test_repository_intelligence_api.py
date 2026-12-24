@@ -61,9 +61,46 @@ def test_repository_scan_can_create_idempotent_owner_approved_proposals(tmp_path
     assert first.status_code == 200
     assert second.status_code == 200
     assert first.json()["approval_required"] is True
+    assert first.json()["execution_started"] is False
+    assert first.json()["proposal_count"] == 1
     assert len(first.json()["proposals"]) == 1
     proposal = first.json()["proposals"][0]
     assert proposal["status"] == "proposed"
     assert proposal["requires_approval"] is True
     assert second.json()["proposals"][0]["id"] == proposal["id"]
     assert len(client.get("/v1/development/tasks", headers=headers).json()["tasks"]) == 1
+
+
+
+def test_repository_scan_proposals_are_bounded_and_prioritize_hacks(tmp_path):
+    (tmp_path / "markers.py").write_text(
+        "# TODO: ordinary follow-up\\n# HACK: unsafe temporary bypass\\n",
+        encoding="utf-8",
+    )
+    settings = Settings(
+        api_bearer_token=SecretStr("scan-token"),
+        api_principal_id="owner-1",
+        tool_root=str(tmp_path),
+        state_dir=str(tmp_path / ".state"),
+    )
+    client = TestClient(create_app(settings))
+    headers = {"Authorization": "Bearer scan-token"}
+
+    limited = client.post(
+        "/v1/development/scan/proposals?max_proposals=1", headers=headers,
+    )
+    assert limited.status_code == 200
+    assert limited.json()["proposal_count"] == 1
+    assert limited.json()["truncated"] is True
+    assert limited.json()["execution_started"] is False
+
+    complete = client.post(
+        "/v1/development/scan/proposals?max_proposals=50", headers=headers,
+    )
+    assert complete.status_code == 200
+    proposals = complete.json()["proposals"]
+    assert len(proposals) == 2
+    hack = next(item for item in proposals if "HACK" in item["title"])
+    assert hack["risk"] == "high"
+    assert hack["status"] == "proposed"
+    assert hack["requires_approval"] is True
