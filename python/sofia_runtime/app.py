@@ -522,11 +522,40 @@ def create_app(
             raise HTTPException(status_code=422, detail="Repository analysis could not be completed") from exc
 
         proposals: list[dict[str, Any]] = []
-        for finding in inventory["findings"][:max_proposals]:
-            kind = str(finding["kind"]).upper()
-            relative_path = str(finding["path"])
-            line_number = int(finding["line"])
-            summary = str(finding["summary"])[:240]
+        candidates: list[dict[str, Any]] = [
+            {"kind": "marker", **finding} for finding in inventory["findings"]
+        ]
+        if inventory["source_files"] > 0 and inventory["test_files"] == 0:
+            candidates.append({
+                "kind": "test-coverage",
+                "summary": "No conventional automated test files were detected in the bounded scan.",
+            })
+
+        for candidate in candidates[:max_proposals]:
+            if candidate["kind"] == "test-coverage":
+                fingerprint = hashlib.sha256(
+                    f"{inventory['root_name']}:no-test-files-detected".encode("utf-8")
+                ).hexdigest()
+                proposals.append(await get_development_store().propose(
+                    owner_id=principal_id,
+                    source="repository-intelligence",
+                    title="Assess automated test coverage",
+                    description=(
+                        "The repository scan found source files but no conventional test files. "
+                        "Verify the project's test conventions, identify critical untested paths, "
+                        "and propose focused regression tests. This is a heuristic, not proof that "
+                        "the project has no tests."
+                    ),
+                    risk="medium",
+                    requires_approval=True,
+                    idempotency_key=f"repo-test-coverage:{fingerprint}",
+                ))
+                continue
+
+            kind = str(candidate["kind"]).upper()
+            relative_path = str(candidate["path"])
+            line_number = int(candidate["line"])
+            summary = str(candidate["summary"])[:240]
             fingerprint = hashlib.sha256(
                 f"{inventory['root_name']}:{relative_path}:{line_number}:{kind}:{summary}".encode("utf-8")
             ).hexdigest()
@@ -547,9 +576,14 @@ def create_app(
         return {
             "root_name": inventory["root_name"],
             "scanned_files": inventory["scanned_files"],
+            "language_counts": inventory["language_counts"],
+            "source_files": inventory["source_files"],
+            "test_files": inventory["test_files"],
+            "test_coverage_signal": inventory["test_coverage_signal"],
+            "project_manifests": inventory["project_manifests"],
             "finding_count": len(inventory["findings"]),
             "proposal_count": len(proposals),
-            "truncated": inventory["truncated"] or len(inventory["findings"]) > max_proposals,
+            "truncated": inventory["truncated"] or len(candidates) > max_proposals,
             "proposals": proposals,
             "execution_started": False,
         }
