@@ -1,6 +1,6 @@
 """Owner-scoped atomic request/token budget reservations.
 
-This is an admission-control primitive, not yet wired into provider dispatch.
+Provider-boundary admission control with owner-scoped recovery inspection.
 It deliberately does not estimate currency cost or infer model prices.
 """
 from __future__ import annotations
@@ -50,10 +50,28 @@ class SQLiteBudgetLedger:
                     reserved_tokens INTEGER NOT NULL CHECK(reserved_tokens >= 0),
                     actual_tokens INTEGER,
                     state TEXT NOT NULL CHECK(state IN ('reserved','settled','released')),
+                    run_id TEXT,
+                    agent_id TEXT,
+                    provider TEXT,
+                    model TEXT,
+                    settlement_source TEXT,
+                    settlement_reference TEXT,
                     created_at REAL NOT NULL,
                     updated_at REAL NOT NULL,
                     PRIMARY KEY(owner_id, reservation_id)
                 )
+            """)
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(sofia_budget_reservations)").fetchall()}
+            for name, declaration in (
+                ("run_id", "TEXT"), ("agent_id", "TEXT"), ("provider", "TEXT"),
+                ("model", "TEXT"), ("settlement_source", "TEXT"),
+                ("settlement_reference", "TEXT"),
+            ):
+                if name not in columns:
+                    db.execute(f"ALTER TABLE sofia_budget_reservations ADD COLUMN {name} {declaration}")
+            db.execute("""
+                CREATE INDEX IF NOT EXISTS sofia_budget_active
+                ON sofia_budget_reservations(owner_id, state, created_at)
             """)
             db.execute("""
                 CREATE INDEX IF NOT EXISTS sofia_budget_window
@@ -119,6 +137,8 @@ class SQLiteBudgetLedger:
     async def reserve(
         self, *, owner_id: str, reservation_id: str,
         request_units: int = 1, reserved_tokens: int = 0,
+        run_id: str | None = None, agent_id: str | None = None,
+        provider: str | None = None, model: str | None = None,
         now: float | None = None,
     ) -> dict[str, Any]:
         self._validate_owner(owner_id)
@@ -167,9 +187,10 @@ class SQLiteBudgetLedger:
                 db.execute("""
                     INSERT INTO sofia_budget_reservations
                     (owner_id,reservation_id,window_start,request_units,reserved_tokens,
-                     actual_tokens,state,created_at,updated_at)
-                    VALUES(?,?,?,?,?,NULL,'reserved',?,?)
-                """, (owner_id, reservation_id, window_start, request_units, reserved_tokens, timestamp, timestamp))
+                     actual_tokens,state,run_id,agent_id,provider,model,created_at,updated_at)
+                    VALUES(?,?,?,?,?,NULL,'reserved',?,?,?,?,?,?)
+                """, (owner_id, reservation_id, window_start, request_units, reserved_tokens,
+                      run_id, agent_id, provider, model, timestamp, timestamp))
                 row = db.execute(
                     "SELECT * FROM sofia_budget_reservations WHERE owner_id=? AND reservation_id=?",
                     (owner_id, reservation_id),
@@ -180,9 +201,14 @@ class SQLiteBudgetLedger:
 
     async def settle(
         self, *, owner_id: str, reservation_id: str, actual_tokens: int,
-        now: float | None = None,
+        now: float | None = None, settlement_source: str = "provider_response",
+        settlement_reference: str | None = None,
     ) -> dict[str, Any]:
         self._validate_owner(owner_id)
+        if not isinstance(settlement_source, str) or not settlement_source.strip():
+            raise ValueError("settlement_source is required")
+        if settlement_reference is not None and (not isinstance(settlement_reference, str) or not settlement_reference.strip()):
+            raise ValueError("settlement_reference must be a non-empty string")
         if isinstance(actual_tokens, bool) or not isinstance(actual_tokens, int) or actual_tokens < 0:
             raise ValueError("actual_tokens must be a non-negative integer")
 
@@ -211,9 +237,11 @@ class SQLiteBudgetLedger:
                 # understate spend. The next snapshot exposes the over-limit state.
                 db.execute("""
                     UPDATE sofia_budget_reservations
-                    SET actual_tokens=?,state='settled',updated_at=?
+                    SET actual_tokens=?,state='settled',updated_at=?,
+                        settlement_source=?,settlement_reference=?
                     WHERE owner_id=? AND reservation_id=?
-                """, (actual_tokens, timestamp, owner_id, reservation_id))
+                """, (actual_tokens, timestamp, settlement_source, settlement_reference,
+                      owner_id, reservation_id))
                 settled = db.execute(
                     "SELECT * FROM sofia_budget_reservations WHERE owner_id=? AND reservation_id=?",
                     (owner_id, reservation_id),
@@ -245,6 +273,47 @@ class SQLiteBudgetLedger:
                 db.execute("COMMIT")
                 return True
         return await asyncio.to_thread(write)
+
+    async def list_active(
+        self, *, owner_id: str, older_than_seconds: int = 0,
+        limit: int = 100, now: float | None = None,
+    ) -> list[dict[str, Any]]:
+        """List this owner's unresolved reservations; never expires them automatically."""
+        self._validate_owner(owner_id)
+        if isinstance(older_than_seconds, bool) or not isinstance(older_than_seconds, int) or older_than_seconds < 0:
+            raise ValueError("older_than_seconds must be a non-negative integer")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500:
+            raise ValueError("limit must be between 1 and 500")
+        timestamp = time.time() if now is None else float(now)
+        cutoff = timestamp - older_than_seconds
+
+        def read() -> list[dict[str, Any]]:
+            with self._connect() as db:
+                rows = db.execute(
+                    """SELECT owner_id,reservation_id,window_start,request_units,
+                              reserved_tokens,state,run_id,agent_id,provider,model,
+                              created_at,updated_at
+                       FROM sofia_budget_reservations
+                       WHERE owner_id=? AND state='reserved' AND created_at<=?
+                       ORDER BY created_at ASC LIMIT ?""",
+                    (owner_id, cutoff, limit),
+                ).fetchall()
+            return [dict(row) for row in rows]
+        return await asyncio.to_thread(read)
+
+    async def reconcile(
+        self, *, owner_id: str, reservation_id: str, actual_tokens: int,
+        evidence_reference: str, now: float | None = None,
+    ) -> dict[str, Any]:
+        """Settle an ambiguous reservation only against an authoritative usage record."""
+        if not isinstance(evidence_reference, str) or not evidence_reference.strip():
+            raise ValueError("authoritative evidence_reference is required")
+        return await self.settle(
+            owner_id=owner_id, reservation_id=reservation_id,
+            actual_tokens=actual_tokens, now=now,
+            settlement_source="provider_usage_reconciliation",
+            settlement_reference=evidence_reference,
+        )
 
     async def snapshot(self, *, owner_id: str, now: float | None = None) -> dict[str, Any]:
         self._validate_owner(owner_id)
