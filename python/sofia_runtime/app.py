@@ -52,11 +52,12 @@ class TeamAgentRequest(BaseModel):
     role: str = Field(min_length=1, max_length=128)
     parent_agent_id: str | None = Field(default=None, max_length=256)
     capabilities: list[TeamCapabilityRequest] = Field(default_factory=list, max_length=64)
+    labels: list[str] = Field(default_factory=list, max_length=32)
 
 
 class TeamTaskRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    agent_id: str = Field(min_length=1, max_length=256)
+    agent_id: str = Field(default="", max_length=256)
     task: str = Field(min_length=1, max_length=20_000)
     capability_scope: str = Field(default="default", min_length=1, max_length=256)
     task_key: str | None = Field(default=None, min_length=1, max_length=128)
@@ -66,6 +67,10 @@ class TeamTaskRequest(BaseModel):
     timeout_seconds: float | None = Field(default=None, ge=0.1, le=86400)
     priority: int = Field(default=0, ge=-100, le=100)
     required_labels: list[str] = Field(default_factory=list, max_length=32)
+    required_capabilities: list[str] = Field(default_factory=list, max_length=64)
+    required_effects: list[Effect] = Field(default_factory=list, max_length=4)
+    preferred_role: str | None = Field(default=None, max_length=128)
+    max_agent_load: int = Field(default=64, ge=1, le=500)
 
 
 class TeamCreateRequest(BaseModel):
@@ -277,6 +282,7 @@ def create_app(
                     ) for capability in item.capabilities
                 ),
                 parent_agent_id=item.parent_agent_id,
+                labels=tuple(item.labels),
             )
             for item in request.agents
         )
@@ -295,11 +301,15 @@ def create_app(
                     timeout_seconds=item.timeout_seconds,
                     priority=item.priority,
                     required_labels=tuple(item.required_labels),
+                    required_capabilities=tuple(item.required_capabilities),
+                    required_effects=tuple(item.required_effects),
+                    preferred_role=item.preferred_role,
+                    max_agent_load=item.max_agent_load,
                 ) for item in request.tasks),
             )
         except sqlite3.IntegrityError as exc:
             raise HTTPException(status_code=409, detail="Agent identity already exists") from exc
-        except (ValueError, PermissionError) as exc:
+        except (ValueError, PermissionError, LookupError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {
             "team_id": submission.team_id,
