@@ -5,7 +5,7 @@ import { createGitHubDevelopmentWorktreeResolver } from "./github-development-wo
 
 test("rejects untrusted branch names before invoking git", async () => {
   let calls = 0;
-  const resolve = createGitHubDevelopmentWorktreeResolver({ repoRoot: "/repo", runGit: async () => { calls++; return ""; } });
+  const resolve = createGitHubDevelopmentWorktreeResolver({ repoRoot: "/repo", expectedRemoteUrl: "https://github.com/example/sofia", runGit: async () => { calls++; return ""; } });
   await assert.rejects(resolve("main", new AbortController().signal), /issue-scoped/);
   assert.equal(calls, 0);
 });
