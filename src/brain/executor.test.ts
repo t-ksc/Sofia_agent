@@ -1258,3 +1258,46 @@ test("Brain never replays a persisted uncertain write during resume", async () =
   assert.equal(executions, 0, "uncertain writes must never be replayed automatically");
   assert.match(report.summary, /cannot be replayed safely/);
 });
+
+
+test("Brain safely retries a persisted read-only tool after resume", async () => {
+  const tools = makeTools();
+  let reads = 0;
+  tools.execute = async (call) => {
+    if (call.tool === "workspace.list_files") {
+      reads += 1;
+      return { ok: true, outcome: "completed", data: ["hello.txt"], evidenceId: `read-${reads}` };
+    }
+    return { ok: true, outcome: "completed", data: {}, evidenceId: "other" };
+  };
+  const resumedSnapshot: BrainRunSnapshot = {
+    version: 1,
+    runId: "resume-safe-read",
+    task: "List project files",
+    understanding: {
+      objective: "List project files", constraints: [], assumptions: [],
+      requiredCapabilities: ["file-read"], requiredTools: ["workspace.list_files"],
+      risk: "low", successCriteria: ["Files are listed"], ambiguities: [],
+    },
+    plan: {
+      strategy: "initial", reason: "List files",
+      steps: [{
+        id: "list-files", objective: "List files", dependencies: [],
+        call: { tool: "workspace.list_files", input: { path: "." } },
+      }],
+    },
+    acceptanceCriteria: [],
+    completedStepIds: [],
+    inFlightStepIds: ["list-files"],
+    checkpointId: "checkpoint-read",
+    usage: { steps: 1, toolCalls: 1, modelCalls: 0, reservedOrUsedTokens: 0, replans: 0 },
+    observations: [], diagnoses: [], decisions: [], recoveryRounds: 0, trace: [],
+  };
+  const brain = createSofiaBrain({
+    dependencies: { reasoner: makeReasoner(), tools, allowShell: false, allowNetwork: false },
+    limits: { maxSteps: 4, maxToolCalls: 10, maxReplans: 1, maxModelCalls: 4, maxTokens: 1000, maxContextTokens: 500, maxOutputTokens: 100, timeoutMs: 5000 },
+  });
+  const report = await brain.run({ task: resumedSnapshot.task, resume: resumedSnapshot });
+  assert.equal(report.completed, true, report.summary);
+  assert.equal(reads, 1, "the read-only step is safely retried exactly once");
+});
