@@ -332,7 +332,9 @@ export class SofiaModelGateway implements ModelProvider {
         ...(converted.system ? { system: converted.system } : {}),
         ...(config.thinkingMode ? { thinking: { type: config.thinkingMode } } : {}),
         messages: converted.messages,
-        ...(tools ? {
+        // Structured Brain calls consume tool schemas as planning context and
+        // must return a JSON plan, not execute provider-native tool calls.
+        ...(!brainStructuredOutput && tools ? {
           tools: tools.map((tool) => ({
             name: tool.function.name,
             description: tool.function.description,
@@ -351,8 +353,11 @@ export class SofiaModelGateway implements ModelProvider {
       body = {
         model: config.model,
         messages: outboundMessages,
-        ...(tools ? { tools, tool_choice: "auto" } : {}),
-        ...(!tools && brainStructuredOutput ? { response_format: { type: "json_object" as const } } : {}),
+        // Brain tool schemas are already serialized into its structured
+        // context. Sending them as native tools can make providers return a
+        // tool call with no JSON content, which the Brain adapter cannot parse.
+        ...(!brainStructuredOutput && tools ? { tools, tool_choice: "auto" } : {}),
+        ...(brainStructuredOutput ? { response_format: { type: "json_object" as const } } : {}),
         ...(options.maxOutputTokens
           ? { max_tokens: options.maxOutputTokens }
           : {}),
