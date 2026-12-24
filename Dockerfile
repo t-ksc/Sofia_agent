@@ -2,12 +2,18 @@
 # until migration parity and staging verification are complete.
 FROM python:3.12-slim-bookworm AS builder
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1
-RUN apt-get update && apt-get install -y --no-install-recommends build-essential cargo rustc && rm -rf /var/lib/apt/lists/*
+ENV PATH="/root/.cargo/bin:${PATH}"
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential curl ca-certificates \
+    && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+       | sh -s -- -y --profile minimal --default-toolchain stable \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /build
 COPY pyproject.toml README.md ./
 COPY python ./python
 COPY rust ./rust
 RUN python -m pip install --no-cache-dir --upgrade pip maturin \
+    && rustc --version \
     && maturin build --release --features python --out /wheels
 
 FROM python:3.12-slim-bookworm AS runtime
