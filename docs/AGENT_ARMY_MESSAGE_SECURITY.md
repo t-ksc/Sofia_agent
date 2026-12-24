@@ -5,9 +5,10 @@ Status: implemented as an opt-in single-host transport; not production-ready for
 ## What is implemented
 
 - Per-agent HMAC-SHA256 signing keys with key IDs and an overlap window for rotation.
-- Signatures bind tenant, root army, run, sender, recipient, message ID, validity interval, and payload.
+- Signatures bind tenant, root army, run, sender, recipient, message ID, validity interval, and payload; inbox reads are restricted to the expected previous agent.
 - SQLiteAgentMessageBus persists signed messages in an outbox/inbox table and delivers them to the intended recipient.
 - A deterministic idempotency key prevents duplicate outbox rows when a worker retries the same handoff.
+- Invalid or corrupt inbox records are quarantined so they cannot block later valid messages; a missing expected handoff makes the Worker fail closed.
 - SQLiteReplayGuard atomically consumes message IDs across local worker processes sharing the same SQLite database.
 - DurableWorker._run_army sends each agent's bounded summary to the next agent and verifies the received envelope before adding it to that agent's task context.
 - Worker messaging is opt-in. When no keyring secret is configured, the existing bounded untrusted-summary handoff remains in place.
@@ -46,7 +47,7 @@ A valid signature authenticates the sender and message scope; it does not grant 
 
 The current bus and replay guard use a shared local SQLite file. They support multiple worker processes on one host, not multiple Railway hosts with independent disks. Do not enable multi-replica execution with this adapter. Before scaling horizontally, replace it with a shared transactional database implementation that atomically persists the inbox/outbox state and replay consumption.
 
-Delivery is fail-closed: corrupt, expired, mismatched, unknown-key, tampered, or replayed envelopes are rejected. A process crash between replay consumption and marking the inbox row delivered can leave a message undelivered; this is intentionally not silently retried as a fresh message. A future shared-store adapter should make verification, replay consumption, and inbox acknowledgement one transaction.
+Delivery is fail-closed: corrupt, expired, mismatched, unknown-key, tampered, or replayed envelopes are rejected. A process crash between replay consumption and marking the inbox row delivered can leave a message undelivered. On retry, the already-consumed envelope is quarantined and the Worker refuses to continue without the required verified handoff. A future shared-store adapter should make verification, replay consumption, and inbox acknowledgement one transaction.
 
 ## Validation
 
