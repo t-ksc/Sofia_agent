@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from .army import ArmyConflictError, ArmyDefinition, ArmyNotFoundError, SQLiteArmyStore
+from .army import ArmyConflictError, ArmyDefinition, ArmyNotFoundError, SQLiteArmyStore, build_execution_plan
 from .audit import SQLiteHMACAuditSink
 from .approvals import SQLiteApprovalStore
 from .audit import SQLiteHMACAuditSink
@@ -420,14 +420,31 @@ def create_app(
             army_record = await get_army_store().get(principal_id, army_id)
         except ArmyNotFoundError:
             raise HTTPException(status_code=404, detail="Army not found") from None
-        definition = army_record["definition"]
+        definitions: dict[str, ArmyDefinition] = {}
+        pending = [army_id]
+        try:
+            while pending:
+                current = pending.pop()
+                if current in definitions:
+                    continue
+                record = army_record if current == army_id else await get_army_store().get(principal_id, current)
+                definitions[current] = record["definition"]
+                pending.extend(child for child in record["definition"].child_army_ids if child not in definitions)
+            plan = build_execution_plan(
+                army_id, definitions, max_agents=4096, max_budget_units=100_000_000,
+            )
+        except ArmyNotFoundError:
+            raise HTTPException(status_code=404, detail="Army graph contains an unavailable child Army") from None
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         try:
             return await get_store().submit(
                 request.task, principal_id=principal_id,
                 payload={
                     "kind": "army_execution", "army_id": army_id,
-                    "scheduler_max_concurrency": definition.max_concurrency,
-                    "scheduler_budget_units": definition.budget_units,
+                    "scheduler_max_concurrency": plan["max_concurrency"],
+                    "scheduler_budget_units": plan["budget_units"],
+                    "scheduler_army_limits": plan["army_limits"],
                     "army_definition_version": army_record["version"],
                 },
                 idempotency_key=request.idempotency_key,
