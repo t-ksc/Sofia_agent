@@ -11,6 +11,8 @@ const SHA_PATTERN = /^[a-f0-9]{40}$/i;
 
 export interface GitHubDevelopmentWorktreeOptions {
   repoRoot: string;
+  /** Exact HTTPS GitHub repository URL expected for origin; credentials are forbidden. */
+  expectedRemoteUrl: string;
   tempRoot?: string;
   gitPath?: string;
   timeoutMs?: number;
@@ -24,7 +26,19 @@ function assertContained(parent: string, child: string): void {
   }
 }
 
+function canonicalGitHubRemote(value: string): string {
+  let url: URL;
+  try { url = new URL(value); } catch { throw new Error("Expected repository remote must be a valid HTTPS GitHub URL."); }
+  if (url.protocol !== "https:" || url.hostname !== "github.com" || url.port ||
+      url.username || url.password || url.search || url.hash ||
+      !/^\\/[^/]+\\/[^/]+(?:\\.git)?$/.test(url.pathname)) {
+    throw new Error("Only credential-free HTTPS remotes on github.com are allowed.");
+  }
+  return "https://github.com" + url.pathname.replace(/\\.git$/, "");
+}
+
 export function createGitHubDevelopmentWorktreeResolver(options: GitHubDevelopmentWorktreeOptions) {
+  const expectedRemote = canonicalGitHubRemote(options.expectedRemoteUrl);
   const git = options.runGit ?? (async (args: string[], cwd: string, signal: AbortSignal) => {
     if (signal.aborted) throw new Error("Git operation cancelled.");
     const result = await execFile(options.gitPath ?? "git", args, {
@@ -65,6 +79,10 @@ export function createGitHubDevelopmentWorktreeResolver(options: GitHubDevelopme
       if (removeError) throw new Error("Disposable worktree cleanup failed; host intervention is required.");
     };
     try {
+      const configuredRemote = await git(["remote", "get-url", "origin"], repoRoot, signal);
+      if (canonicalGitHubRemote(configuredRemote) !== expectedRemote) {
+        throw new Error("Configured origin does not match the host-approved Sofia repository.");
+      }
       const remoteRef = "refs/remotes/origin/" + branch;
       await git(["fetch", "--no-tags", "--", "origin", "refs/heads/" + branch + ":" + remoteRef], repoRoot, signal);
       const commit = await git(["rev-parse", "--verify", remoteRef + "^{commit}"], repoRoot, signal);
