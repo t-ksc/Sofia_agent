@@ -2,11 +2,15 @@ import pytest
 
 from sofia_runtime.army import AgentArmy, AgentSpec, AgentTask
 from sofia_runtime.capabilities import CapabilityGrant, CapabilityPolicy, Effect
+from sofia_runtime.agent_directory import SQLiteAgentDirectory
 
 
 class FakeStore:
     def __init__(self):
         self.records = []
+
+    async def list(self, *, principal_id, limit=100):
+        return [item for item in self.records if item.get("principal_id") == principal_id][:limit]
 
     async def submit_many(self, jobs):
         records = []
@@ -87,3 +91,50 @@ async def test_team_rejects_unknown_agent_and_enforces_limits():
             tasks=(AgentTask("one", "Do work"),),
         )
     assert store.records == []
+
+
+@pytest.mark.asyncio
+async def test_team_hierarchy_persists_atomically_and_reports_agent_progress(tmp_path):
+    store = FakeStore()
+    directory = SQLiteAgentDirectory(str(tmp_path / "agents.sqlite3"))
+    army = AgentArmy(store, agent_directory=directory)
+    result = await army.create_team(
+        owner_principal_id="owner",
+        parent_policy=CapabilityPolicy(),
+        agents=(
+            AgentSpec("lead", "Coordinator"),
+            AgentSpec("research", "Researcher", parent_agent_id="lead"),
+            AgentSpec("builder", "Builder", parent_agent_id="lead"),
+        ),
+        tasks=(
+            AgentTask("research", "Research task"),
+            AgentTask("builder", "Build task"),
+        ),
+    )
+    members = await directory.list_team(owner_principal_id="owner", team_id=result.team_id)
+    assert {item["agent_id"] for item in members} == {"lead", "research", "builder"}
+    assert next(item for item in members if item["agent_id"] == "research")["parent_agent_id"] == "lead"
+    status = await army.get_team_status(owner_principal_id="owner", team_id=result.team_id)
+    assert status["status"] == "running"
+    assert status["progress"]["total"] == 2
+    assert {item["agent_id"] for item in status["agents"]} == {"research", "builder"}
+
+
+@pytest.mark.asyncio
+async def test_team_rejects_multiple_roots_and_hierarchy_cycles():
+    army = AgentArmy(FakeStore())
+    with pytest.raises(ValueError):
+        await army.create_team(
+            owner_principal_id="owner", parent_policy=CapabilityPolicy(),
+            agents=(AgentSpec("one", "One"), AgentSpec("two", "Two")),
+            tasks=(AgentTask("one", "Work"),),
+        )
+    with pytest.raises(ValueError):
+        await army.create_team(
+            owner_principal_id="owner", parent_policy=CapabilityPolicy(),
+            agents=(
+                AgentSpec("one", "One", parent_agent_id="two"),
+                AgentSpec("two", "Two", parent_agent_id="one"),
+            ),
+            tasks=(AgentTask("one", "Work"),),
+        )
