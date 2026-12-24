@@ -66,15 +66,22 @@ class OpenAICompatibleProvider:
         headers = {"Authorization": f"Bearer {self.config.api_key}",
                    "Content-Type": "application/json"}
         attribution = get_usage_attribution()
+        owner_id = attribution.principal_id if attribution is not None else None
         reservation_id: str | None = None
-        if self.on_budget_reserve is not None and attribution is not None and attribution.principal_id:
+        if self.on_budget_reserve is not None and owner_id:
+            # Reserve a conservative prompt upper bound (UTF-8 bytes plus message
+            # framing) and the configured completion cap. Actual provider tokens
+            # settle the reservation and release unused capacity.
+            prompt_upper_bound = sum(
+                len(message["content"].encode("utf-8")) + 16 for message in messages
+            )
             reservation_id = await self.on_budget_reserve({
-                "principal_id": attribution.principal_id,
+                "principal_id": owner_id,
                 "run_id": attribution.run_id,
                 "agent_id": attribution.agent_id,
                 "provider": self.config.name,
                 "model": self.config.model,
-                "reserved_tokens": payload["max_tokens"],
+                "reserved_tokens": payload["max_tokens"] + prompt_upper_bound,
                 "reservation_id": str(uuid.uuid4()),
             })
         own_client = self._client is None
@@ -108,7 +115,7 @@ class OpenAICompatibleProvider:
                     if reservation_id is not None and self.on_budget_release is not None:
                         try:
                             await self.on_budget_release({
-                                "principal_id": attribution.principal_id,
+                                "principal_id": owner_id,
                                 "reservation_id": reservation_id,
                             })
                         except Exception:
