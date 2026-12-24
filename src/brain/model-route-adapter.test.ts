@@ -105,3 +105,41 @@ test("gateway accepts a Thai context that only appeared oversized as UTF-8 bytes
   assert.equal((result as { objective: string }).objective, "ตอบแล้ว");
   assert.equal(providerCalls, 1);
 });
+
+test("internal route extracts a valid JSON object after provider reasoning and Markdown fences", async () => {
+  const modelRoute: ModelRoute = {
+    id: "wrapped-json-route",
+    capabilities: ["reasoning"],
+    costWeight: 1,
+    latencyWeight: 1,
+    qualityWeight: 1,
+    healthy: true,
+  };
+  const provider = {
+    async generate() {
+      const fence = String.fromCharCode(96).repeat(3);
+      return {
+        text: 'Analysis example: {not valid JSON}\n' + fence + 'json\n{"objective":"open website","constraints":[]}\n' + fence,
+        usage: { inputTokens: 12, outputTokens: 8 },
+      };
+    },
+  } as unknown as ModelProvider;
+  const route = createInternalRoute({ modelProvider: provider, route: modelRoute });
+  const prepared = route.prepare({
+    core: {
+      instructions: "Return JSON",
+      task: "Open a website",
+      acceptanceCriteria: [],
+      state: { phase: "plan" },
+      toolSchemas: [],
+    },
+    evidence: [],
+  });
+  const result = await prepared.invoke({
+    signal: AbortSignal.timeout(5_000),
+    maxOutputTokens: 256,
+    requestId: "test-wrapped-json",
+    maxAttempts: 1,
+  });
+  assert.deepEqual(result.value, { objective: "open website", constraints: [] });
+});
