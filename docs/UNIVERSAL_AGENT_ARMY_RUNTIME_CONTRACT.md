@@ -19,6 +19,16 @@ so callers do not mistake declarative fields for active runtime controls.
   runs. Team reports are bounded before being passed to later agents.
 - A root commander performs a bounded final supervision pass; limited rework
   and final supervision are also bounded.
+- Capability-based dynamic allocation keeps the root commander and selects only
+  agents that explicitly declare the requested capability. When owner-scoped
+  execution history is available, completion rate and duration rank specialists
+  only after a minimum evidence threshold; otherwise original plan order is
+  preserved. Historical metrics never grant permissions or change tool access.
+- Provider request/token admission is enforced before each model invocation for
+  composed planner and verifier providers, including profile-resolved Army
+  brains. Actual provider-reported token usage settles the reservation; definite
+  client rejection releases it, while ambiguous outcomes remain reserved.
+  Authenticated owners can inspect their own budget and unresolved reservations.
 
 ## Declarative metadata, not runtime guarantees yet
 
@@ -36,9 +46,10 @@ so callers do not mistake declarative fields for active runtime controls.
 - `budget_units` is summed into the expanded plan as an admission ceiling. The
   current worker does not yet reserve or settle invocation units at each Brain
   call; runtime enforcement remains future work.
-- No token, currency, provider-spend, or per-tool metering is active. Provider
-  usage reconciliation is required before presenting any limit as a financial
-  cost control.
+- Currency spend caps and per-tool cost metering are not active.
+  Token admission is not a currency limit: the runtime does not infer provider
+  prices or claim a monetary cap. Ambiguous provider reservations require
+  authoritative reconciliation and are never auto-expired.
 
 Clients must not present concurrency or financial spend as active runtime
 guarantees. Keep sequential execution until concurrency has a dedicated
@@ -54,14 +65,15 @@ guarantees. Keep sequential execution until concurrency has a dedicated
 2. Concurrency: bounded scheduler, cancellation propagation, per-owner and
    global admission limits, lease/fencing-safe result commits, and deterministic
    partial-failure semantics.
-3. Financial budgeting: reserve-before-call accounting, idempotent settlement,
-   provider usage reconciliation, per-owner caps, and explicit handling of
-   unknown spend after timeouts. Invocation-unit limits are an interim execution
-   bound, not a financial spending guarantee.
-4. Invocation and financial budgets: reserve before each Brain call, settle
-   idempotently, reconcile provider usage, enforce per-owner caps, and handle
-   unknown spend after timeouts.
-5. Tests: exercise each gate through DurableWorker and the authenticated API,
+3. Currency budgeting: add a trusted, versioned provider/model price registry,
+   currency-aware aggregation, idempotent cost settlement, and explicit handling
+   of unknown spend after timeouts. Token quotas must never be presented as
+   currency limits.
+4. Recovery: reconcile unresolved reservations only against authoritative
+   provider usage evidence; preserve owner scoping and never auto-release an
+   ambiguous billable request.
+5. Tests: exercise allocation history, provider token reservations, reconciliation,
+   and each remaining gate through DurableWorker and the authenticated API,
    not only through pure plan construction.
 
 No field in an Army definition grants tool permissions. Tool access remains
