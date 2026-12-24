@@ -10,9 +10,7 @@ import json
 import os
 import tempfile
 from pathlib import Path
-from typing import Mapping
-
-from .crypto import EncryptedEnvelope, KeyRing
+from .crypto import KeyRing
 
 
 class EncryptedBlobStore:
