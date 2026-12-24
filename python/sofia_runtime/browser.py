@@ -190,8 +190,14 @@ def create_browser_tools(runtime: BrowserRuntime) -> list[SofiaTool]:
         return {"ok": True}
 
     async def close_session(_input: dict[str, Any], context: ToolContext) -> Any:
-        key = ((context.principal_id or "").strip(), context.run_id.strip())
-        state = state_for(context)
+        principal = (context.principal_id or "").strip()
+        run_id = context.run_id.strip()
+        if not principal or not run_id:
+            raise PermissionError("Browser tools require an authenticated principal and run_id")
+        key = (principal, run_id)
+        state = states.get(key)
+        if state is None:
+            return {"ok": True, "already_closed": True}
         try:
             await state.close()
         finally:
