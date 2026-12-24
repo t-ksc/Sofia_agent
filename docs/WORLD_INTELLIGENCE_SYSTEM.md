@@ -99,3 +99,13 @@ Measure source coverage, freshness, citation precision, duplicate rate, false-po
 - [ ] Human-approved GitHub proposal workflow.
 - [ ] Private Telegram reporting smoke test.
 - [ ] Operational metrics and evaluation baseline.
+
+## Authenticated API integration
+
+The existing FastAPI application exposes the collector without creating a second scheduler:
+
+- `GET /v1/intelligence/sources` lists host-configured sources and the disabled candidate catalogue.
+- `POST /v1/intelligence/collect` performs an explicit, authenticated collection request. It returns HTTP 409 until the host injects at least one enabled source.
+- `GET /v1/intelligence/digest` returns the stored evidence digest with bounded `limit` and `min_relevance` parameters.
+
+All endpoints use the existing bearer-token authentication. The store defaults to `SOFIA_STATE_DIR/world-intelligence.sqlite3` and can be injected by the host for tests or custom composition. Source activation is deliberately host-controlled through the `world_intelligence_sources` argument to `create_app`; catalogue candidates are never enabled implicitly. Collection is request-driven in this phase; no new background scheduler or automatic model synthesis is introduced.
