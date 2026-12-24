@@ -727,7 +727,7 @@ def create_app(
                 status_code=409,
                 detail="Job is not eligible for reconciliation-based requeue",
             )
-        return await active_store.get(job_id)
+        return await active_store.get_owned(job_id, principal_id=principal_id)
 
     @application.get("/v1/jobs/{job_id}/usage", tags=["jobs"])
     async def get_job_usage(
