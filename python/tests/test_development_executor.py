@@ -47,6 +47,8 @@ async def test_validation_runs_in_temporary_snapshot_and_excludes_secrets(tmp_pa
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "module.py").write_text("VALUE = 1", encoding="utf-8")
     (tmp_path / ".env").write_text("TOKEN=secret", encoding="utf-8")
+    (tmp_path / ".env.production").write_text("TOKEN=secret", encoding="utf-8")
+    (tmp_path / "credentials.json").write_text('{"token":"secret"}', encoding="utf-8")
     (tmp_path / ".git").mkdir()
     (tmp_path / ".git" / "config").write_text("secret git config", encoding="utf-8")
     outside = tmp_path.parent / "sofia-external-secret"
@@ -73,6 +75,8 @@ async def test_validation_runs_in_temporary_snapshot_and_excludes_secrets(tmp_pa
         assert Path(call["cwd"]).name == "workspace"
         assert (Path(call["cwd"]) / "src" / "module.py").read_text() == "VALUE = 1"
         assert not (Path(call["cwd"]) / ".env").exists()
+        assert not (Path(call["cwd"]) / ".env.production").exists()
+        assert not (Path(call["cwd"]) / "credentials.json").exists()
         assert not (Path(call["cwd"]) / ".git").exists()
         assert not (Path(call["cwd"]) / "linked-secret").exists()
     assert not (tmp_path / "src" / "module.py").read_text() == "changed"
@@ -99,5 +103,7 @@ def test_snapshot_limits_fail_closed(tmp_path):
         source_root=tmp_path, runner=FakeSandboxRunner(),
         validation_commands=[["python", "--version"]], max_file_bytes=10,
     )
+    destination = tmp_path.parent / "bounded-copy"
+    destination.mkdir()
     with pytest.raises(DevelopmentWorkspaceError, match="size limit"):
-        executor._copy_snapshot(tmp_path / "copy")
+        executor._copy_snapshot(destination)
