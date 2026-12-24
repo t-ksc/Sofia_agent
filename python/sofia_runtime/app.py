@@ -59,6 +59,11 @@ class TeamTaskRequest(BaseModel):
     agent_id: str = Field(min_length=1, max_length=256)
     task: str = Field(min_length=1, max_length=20_000)
     capability_scope: str = Field(default="default", min_length=1, max_length=256)
+    task_key: str | None = Field(default=None, min_length=1, max_length=128)
+    depends_on: list[str] = Field(default_factory=list, max_length=64)
+    retry_safe: bool = False
+    max_attempts: int = Field(default=1, ge=1, le=10)
+    timeout_seconds: float | None = Field(default=None, ge=0.1, le=86400)
 
 
 class TeamCreateRequest(BaseModel):
@@ -281,6 +286,11 @@ def create_app(
                 tasks=tuple(AgentTask(
                     agent_id=item.agent_id, task=item.task,
                     capability_scope=item.capability_scope,
+                    task_key=item.task_key,
+                    depends_on=tuple(item.depends_on),
+                    retry_safe=item.retry_safe,
+                    max_attempts=item.max_attempts,
+                    timeout_seconds=item.timeout_seconds,
                 ) for item in request.tasks),
             )
         except sqlite3.IntegrityError as exc:
