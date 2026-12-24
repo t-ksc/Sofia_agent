@@ -3,6 +3,7 @@ import pytest
 from sofia_runtime.agent_directory import SQLiteAgentDirectory
 from sofia_runtime.jobs import SQLiteJobStore
 from sofia_runtime.supervisor import JobSupervisor
+from sofia_runtime.recovery import EffectState, RecoveryAction
 
 
 @pytest.mark.asyncio
@@ -94,3 +95,30 @@ async def test_agent_heartbeat_cannot_revive_paused_or_revoked_identity(tmp_path
     assert not await directory.heartbeat(
         owner_principal_id="owner", agent_id="agent-1",
     )
+
+
+
+@pytest.mark.asyncio
+async def test_supervisor_advises_recovery_without_mutating_job(tmp_path):
+    store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+    job = await store.submit(
+        "fetch remote metadata", principal_id="owner", retry_safe=True,
+    )
+    assert await store.claim(job["id"], worker_id="worker-a", lease_seconds=60)
+    assert await store.finish(
+        job["id"], worker_id="worker-a",
+        error="service temporarily unavailable",
+    )
+    supervisor = JobSupervisor(store)
+    proposal = await supervisor.advise_recovery(
+        job["id"], owner_principal_id="owner",
+        effect_state=EffectState.NONE_CONFIRMED,
+    )
+    assert proposal["action"] == RecoveryAction.RETRY_SAME_AGENT.value
+    assert proposal["requires_owner_approval"] is True
+    assert (await store.get(job["id"]))["status"] == "failed"
+    with pytest.raises(KeyError):
+        await supervisor.advise_recovery(
+            job["id"], owner_principal_id="other",
+            effect_state=EffectState.NONE_CONFIRMED,
+        )
