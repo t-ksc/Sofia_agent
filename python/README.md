@@ -11,7 +11,7 @@ Python is the primary application/runtime target. Rust is a separate native core
 - Bounded Brain execution with dependency-ordered plans, cancellation, timeouts, state events, and execution limits.
 - Rust core crate with mirrored effect classification, SHA-256 helper, and unit tests; Python fallback remains available.
 - FastAPI liveness/readiness plus authenticated synchronous runs and a durable owner-scoped job API (`POST/GET /v1/jobs`, `GET/DELETE /v1/jobs/{id}`); SQLite queue persistence is initialized lazily under `SOFIA_STATE_DIR`.
-- Optional in-process DurableWorker lifecycle: inject a worker built with the same `SQLiteJobStore` and a fully composed Brain; the API starts/stops its polling loop with application lifespan. The default app does not create an unsafe or partially configured worker.
+- Optional in-process DurableWorker lifecycle: set `SOFIA_WORKER_ENABLED=true` and explicitly compose a Brain plus policy-controlled Tool Gateway; the API creates the shared SQLite queue and starts/stops the worker with application lifespan. Alternatively inject a worker built with the same `SQLiteJobStore`. The default remains disabled and never creates a partially configured worker.
 - Opt-in desktop host tools for screen capture, allowlisted app launch, and approved input control; authority is bound to a local host principal.
 - Versioned skill package registry and verified-only skill dispatcher with trusted approval checks, bounded execution, cancellation, and trace events.
 - Browser tool adapter with URL policy, bounded page operations, session cleanup, and a Playwright runtime that only launches through an explicitly verified SSRF-resistant egress proxy.
@@ -32,7 +32,7 @@ curl http://localhost:8000/v1/jobs \\
   -H "Authorization: Bearer $SOFIA_API_BEARER_TOKEN"
 ```
 
-The job API only persists and manages jobs. Jobs remain queued until an explicitly composed worker is started. Expired worker leases are marked failed with an uncertain outcome and are never replayed automatically; an owner must reconcile external side effects before requeue.
+The job API persists and manages jobs. To execute queued jobs in the API process, explicitly set `SOFIA_WORKER_ENABLED=true`, configure a model, and compose a policy-controlled Tool Gateway in the host application. Tune `SOFIA_WORKER_POLL_INTERVAL` (default `1.0`) and `SOFIA_WORKER_LEASE_SECONDS` (default `30`). The worker remains disabled by default; readiness reports a missing durable worker if enabled without a Brain and Tool Gateway. Expired worker leases are marked failed with an uncertain outcome and are never replayed automatically; an owner must reconcile external side effects before requeue. Use one API/worker process with the SQLite database on a persistent Railway volume; do not scale this SQLite queue across multiple hosts.
 
 Example synchronous run:
 
