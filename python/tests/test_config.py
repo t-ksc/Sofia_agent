@@ -1,6 +1,3 @@
-import pytest
-from pydantic import SecretStr
-
 from sofia_runtime.config import Settings
 
 
