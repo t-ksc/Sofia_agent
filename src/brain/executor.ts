@@ -801,6 +801,48 @@ export class SofiaBrain {
       }
     }
 
+    // RegistryToolGateway reports adapter exceptions as ok:false instead of
+    // throwing. Reconcile that path too; otherwise the in-flight marker remains
+    // set and the outer loop reports a generic uncertain-outcome failure even
+    // when the browser has already committed the requested navigation.
+    if (!result.ok &&
+        (step.call.tool === "browser.goto" || step.call.tool === "browser.navigate") &&
+        typeof step.call.input.pageId === "string" &&
+        typeof step.call.input.url === "string") {
+      try {
+        const observed = await this.dependencies.tools.execute(
+          { tool: "browser.observe", input: { pageId: step.call.input.pageId } },
+          {
+            runId: this.runId,
+            ...(principalId ? { principalId } : {}),
+            signal: this.signal,
+            requireApproval: false,
+            notifyApproval: () => {},
+          },
+        );
+        const requestedUrl = new URL(step.call.input.url).href;
+        const observedData = observed.data && typeof observed.data === "object"
+          ? observed.data as Record<string, unknown>
+          : undefined;
+        const observedUrl = observed.ok && typeof observedData?.url === "string"
+          ? new URL(observedData.url).href
+          : undefined;
+        if (observed.ok && observed.evidenceId && observedUrl === requestedUrl) {
+          result = {
+            ok: true,
+            data: {
+              url: observedUrl,
+              title: observedData?.title,
+              reconciledAfterUncertainNavigation: true,
+            },
+            evidenceId: observed.evidenceId,
+          };
+        }
+      } catch {
+        // No reliable observation: retain the original failure and in-flight guard.
+      }
+    }
+
     const p = preview(result.data);
     const fenced = fenceUntrustedOutput(step.call.tool, p.text);
     const observation: Observation = {
