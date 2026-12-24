@@ -381,20 +381,15 @@ class PlaywrightPage:
         async with self._page.expect_download(timeout=30_000) as pending:
             await self._page.locator(selector).click(timeout=15_000)
         download = await pending.value
-        stream = await download.create_read_stream()
-        chunks: list[bytes] = []
-        total = 0
-        while True:
-            chunk = await stream.read(64 * 1024)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > 10 * 1024 * 1024:
-                await download.cancel()
-                raise ValueError("Browser download exceeds the 10 MiB tool limit")
-            chunks.append(chunk)
+        path = await download.path()
+        if path is None:
+            raise RuntimeError("Browser download did not produce a local file")
+        from pathlib import Path
+        raw = Path(path).read_bytes()
+        if len(raw) > 10 * 1024 * 1024:
+            raise ValueError("Browser download exceeds the 10 MiB tool limit")
         return {"filename": download.suggested_filename,
-                "content_base64": base64.b64encode(b"".join(chunks)).decode("ascii")}
+                "content_base64": base64.b64encode(raw).decode("ascii")}
 
     async def upload(self, selector: str, filename: str, content_base64: str) -> None:
         import base64
