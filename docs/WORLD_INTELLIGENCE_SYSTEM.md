@@ -114,3 +114,17 @@ The existing FastAPI application exposes the collector without creating a second
 - `POST /v1/intelligence/plan?q=...` passes the evidence-grounded synthesis to the existing Brain planner and returns a draft research plan only. The planner receives read-only tools only; returned steps are checked against that allowlist and bounded step/dependency rules. The endpoint never calls `SofiaBrain.run`, never executes a tool, and marks the proposal as requiring human review.
 
 All endpoints use the existing bearer-token authentication. The store defaults to `SOFIA_STATE_DIR/world-intelligence.sqlite3` and can be injected by the host for tests or custom composition. Source activation is deliberately host-controlled through the `world_intelligence_sources` argument to `create_app`; catalogue candidates are never enabled implicitly. Collection is request-driven in this phase; no new background scheduler or automatic Brain tool is introduced. Synthesis runs only through its authenticated endpoint. Search is a bounded retrieval primitive, not semantic search, and results remain untrusted evidence rather than executable instructions.
+
+
+## Development Proposal Engine (review-only foundation)
+
+The authenticated development proposal endpoints convert stored intelligence evidence into structured, persisted proposals. The engine validates repository-relative target paths, rejects traversal and protected/generated/secret paths, bounds all model output, and requires every proposal to cite evidence IDs from the supplied records.
+
+- `POST /v1/development/proposals?q=...` creates a proposal from bounded stored evidence. It requires both the normal API bearer token and the separate `X-Sofia-Owner-Token` header.
+- `GET /v1/development/proposals` lists proposals for the authenticated API principal.
+- `GET /v1/development/proposals/{proposal_id}` reads one proposal owned by that principal.
+- `POST /v1/development/proposals/{proposal_id}/decision` records an approve/reject decision and requires the separate owner token.
+
+Configure `SOFIA_DEVELOPMENT_OWNER_TOKEN` as a high-entropy secret. It is intentionally empty by default; development proposal creation and decisions fail closed until it is configured. Keep it separate from `SOFIA_API_BEARER_TOKEN`.
+
+**Approval is not execution.** The current phase only changes proposal status. It never edits repository files, invokes shell/GitHub tools, commits, merges, changes permissions, or deploys. A future apply phase must add explicit diff review, owner authorization, scoped GitHub permissions, independent validation, audit events, and rollback. The API currently maps the normal bearer token to the configured `SOFIA_API_PRINCIPAL_ID`; deployments serving multiple users must provide distinct authenticated principals before exposing proposal records to those users.
