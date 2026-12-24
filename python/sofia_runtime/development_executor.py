@@ -106,6 +106,43 @@ class SandboxedValidationExecutor:
             shutil.copyfile(path, target)
         return files, total_bytes
 
+    async def validate_workspace(
+        self, workspace_root: str | Path, *, task_id: str, timeout_seconds: float
+    ) -> Mapping[str, Any]:
+        """Run the configured offline validation commands in an existing patched copy."""
+        workspace = Path(workspace_root).resolve(strict=True)
+        if not workspace.is_dir():
+            raise DevelopmentWorkspaceError("Validation workspace must be a directory")
+        if timeout_seconds <= 0:
+            raise ValueError("timeout_seconds must be positive")
+
+        reports: list[dict[str, Any]] = []
+        remaining = min(float(timeout_seconds), self.command_timeout_seconds)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + remaining
+        for argv in self.validation_commands:
+            command_timeout = deadline - loop.time()
+            if command_timeout <= 0:
+                raise TimeoutError("Development validation budget exhausted")
+            report = await self.runner.run(
+                argv=list(argv), cwd=str(workspace),
+                timeout_seconds=command_timeout, network_allowed=False,
+            )
+            reports.append(report)
+            if report.get("return_code") != 0:
+                break
+        return {
+            "adapter": "bubblewrap-validation",
+            "task_id": task_id,
+            "workspace_snapshot": False,
+            "network": "disabled",
+            "source_repository_modified": False,
+            "commands": reports,
+            "passed": bool(reports)
+                and all(item.get("return_code") == 0 for item in reports)
+                and len(reports) == len(self.validation_commands),
+        }
+
     async def execute(
         self, task: Mapping[str, Any], *, timeout_seconds: float
     ) -> Mapping[str, Any]:
