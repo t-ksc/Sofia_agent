@@ -745,3 +745,27 @@ def test_resource_requirements_reject_unknown_or_invalid_units(tmp_path):
             else:
                 raise AssertionError("Invalid resource vector must be rejected")
     asyncio.run(scenario())
+
+
+
+def test_claim_next_skips_unfit_high_priority_job_for_later_fitting_job(tmp_path):
+    from sofia_runtime.resource_pool import ResourceVector
+
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        oversized = await store.submit(
+            "large job", principal_id="owner", priority=10,
+            resource_requirements={"cpu_millicores": 1800},
+        )
+        fitting = await store.submit(
+            "small job", principal_id="owner", priority=0,
+            resource_requirements={"cpu_millicores": 500},
+        )
+        claimed = await store.claim_next(
+            worker_id="worker-a",
+            worker_capacity=ResourceVector(cpu_millicores=1000),
+            lease_seconds=60,
+        )
+        assert claimed and claimed["id"] == fitting["id"]
+        assert (await store.get(oversized["id"]))["status"] == "queued"
+    asyncio.run(scenario())
