@@ -340,3 +340,79 @@ def test_durable_worker_cannot_execute_another_owners_army(tmp_path) -> None:
         assert persisted["status"] == "failed"
 
     asyncio.run(scenario())
+
+
+def test_army_budget_reserves_minimum_execution_before_any_brain_call(tmp_path) -> None:
+    from sofia_runtime.army import ArmyAgent, ArmyDefinition, SQLiteArmyStore
+    from sofia_runtime.worker import DurableWorker
+
+    async def scenario():
+        jobs = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        armies = SQLiteArmyStore(str(tmp_path / "armies.sqlite3"))
+        await armies.create("owner", ArmyDefinition(
+            id="small-budget", name="Small Budget", commander_agent_id="lead",
+            agents=[ArmyAgent(
+                id="lead", name="Lead", role="commander", objective="Complete task",
+            )],
+            budget_units=1,
+        ))
+        brain = _FakeBrain()
+        job = await jobs.submit(
+            "Do a bounded task", principal_id="owner",
+            payload={"kind": "army_execution", "army_id": "small-budget"},
+        )
+        worker = DurableWorker(
+            jobs, brain, worker_id="budget-worker", lease_seconds=3,
+            heartbeat_interval=0.5, army_store=armies,
+        )
+
+        outcome = await worker.run_once()
+        persisted = await jobs.get(job["id"])
+
+        assert outcome and outcome["state"] == "finished"
+        assert persisted["status"] == "failed"
+        assert "budget cannot cover" in persisted["error"]
+        assert brain.calls == []
+
+    asyncio.run(scenario())
+
+
+def test_army_budget_meters_brain_invocations_and_records_usage(tmp_path) -> None:
+    from sofia_runtime.army import ArmyAgent, ArmyDefinition, SQLiteArmyStore
+    from sofia_runtime.worker import DurableWorker
+
+    async def scenario():
+        jobs = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        armies = SQLiteArmyStore(str(tmp_path / "armies.sqlite3"))
+        await armies.create("owner", ArmyDefinition(
+            id="exact-budget", name="Exact Budget", commander_agent_id="lead",
+            agents=[ArmyAgent(
+                id="lead", name="Lead", role="commander", objective="Complete task",
+            )],
+            budget_units=2,
+        ))
+        brain = _FakeBrain()
+        job = await jobs.submit(
+            "Do a bounded task", principal_id="owner",
+            payload={"kind": "army_execution", "army_id": "exact-budget"},
+        )
+        worker = DurableWorker(
+            jobs, brain, worker_id="budget-worker", lease_seconds=3,
+            heartbeat_interval=0.5, army_store=armies,
+        )
+
+        outcome = await worker.run_once()
+        persisted = await jobs.get(job["id"])
+
+        assert outcome and outcome["state"] == "finished"
+        assert persisted["status"] == "completed"
+        assert len(brain.calls) == 2  # one agent invocation plus root supervision
+        assert persisted["result"]["budget"] == {
+            "unit": "brain_invocation",
+            "limit": 2,
+            "used": 2,
+            "remaining": 0,
+            "provider_tokens_or_currency": "not_metered",
+        }
+
+    asyncio.run(scenario())
