@@ -405,6 +405,12 @@ def test_tool_approval_api_is_authenticated_and_owner_scoped(tmp_path):
             headers=auth(), json={"decision": "approve", "actionHash": request["input_hash"]},
         ).status_code == 404
 
+        malformed = client.post(
+            f"/v1/approvals/{request['id']}",
+            headers=auth(), json={"decision": "approve", "actionHash": "not-a-sha256"},
+        )
+        assert malformed.status_code == 422
+
         mismatch = client.post(
             f"/v1/approvals/{request['id']}",
             headers=auth(), json={"decision": "approve", "actionHash": "0" * 64},
