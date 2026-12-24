@@ -43,6 +43,45 @@ curl -X POST http://localhost:8000/v1/runs \
   -d '{"task":"Summarize the current project status"}'
 ```
 
+## Railway Python runtime deployment
+
+The repository includes a Python/Rust Docker image and `railway.toml`. For a Railway
+service that intentionally runs this migration target:
+
+1. Attach a persistent Railway volume mounted at `/var/lib/sofia`; the SQLite job,
+   run-event, approval, army, and audit databases must not live on the ephemeral
+   container filesystem.
+2. Keep this service at one replica while using SQLite. Multi-replica or multi-host
+   workers require a shared transactional database implementation first.
+3. Set `SOFIA_API_BEARER_TOKEN`, `SOFIA_MODEL_BASE_URL`,
+   `SOFIA_MODEL_API_KEY`, and `SOFIA_MODEL_NAME`.
+4. Set `SOFIA_WORKER_ENABLED=true` only when the Brain and Tool Gateway are
+   configured. Set `SOFIA_TOOL_ROOT` only to the intended project root.
+5. For browser automation, configure `SOFIA_BROWSER_PROXY_URL` to an actual
+   SSRF-resistant egress proxy and set `SOFIA_BROWSER_EGRESS_PROXY_VERIFIED=true`
+   only after verifying DNS pinning, redirect checks, CONNECT destinations, and
+   private/metadata address blocking at the proxy. The container installs Playwright
+   and Chromium; it does not provide or certify the egress proxy.
+6. Confirm `GET /ready` reports `ready: true` and inspect its component statuses.
+   Railway's configured health check uses `/health` for liveness; it is not a
+   substitute for the readiness response.
+
+The Dockerfile is an explicit Python migration deployment target. Do not switch the
+existing production Railway service to this image until the intended Railway project,
+volume, secrets, proxy, and staging environment have been confirmed and smoke-tested.
+
+## Durable job checkpoints and recovery
+
+The worker persists a bounded checkpoint before Brain execution and after a result
+is produced. If a process exits after persisting the completed result but before
+finalizing the job row, the next worker reconciles that result without executing the
+task again. If a worker disappears while a Brain/browser operation is still running,
+the job is marked `interrupted_uncertain` and is not replayed automatically: browser
+sessions are process-local and external side effects may already have occurred.
+An owner must inspect the external system and explicitly reconcile before requeueing.
+This is crash-safe result finalization, not transparent restoration of a live browser
+session or arbitrary in-flight model execution.
+
 ## Still to port / verify
 
 Complete API/SDK route parity, production model-provider adapters, the full Brain graph/replanning/verifier/recovery pipeline, checkpoint resume, production-grade egress proxy and Playwright integration, OS-specific desktop drivers, Telegram/Discord transports and private delivery, rate limiting/deduplication, encrypted audit payload storage (the current HMAC chain provides integrity only), persistent owner-approved approval workflow (implemented for local project tools), Bubblewrap deployment smoke test on the target Railway image (including user-namespace availability), complete skills compatibility, Docker/Railway deployment and operational smoke tests.
