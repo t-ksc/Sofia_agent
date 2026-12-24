@@ -13,6 +13,7 @@ from typing import Any, Awaitable, Callable, Protocol, Sequence
 
 from .security import ToolEffect, effective_tool_effects
 from .tools import RegistryToolGateway, ToolContext
+from .usage import UsageAttribution, reset_usage_attribution, set_usage_attribution
 
 
 class BrainState(StrEnum):
@@ -113,9 +114,10 @@ class SofiaBrain:
         self.verifier, self.on_event = verifier, on_event
 
     async def run(self, task: str, *, principal_id: str | None = None,
-                  run_id: str | None = None, cancelled: asyncio.Event | None = None) -> BrainRunResult:
+                  run_id: str | None = None, cancelled: asyncio.Event | None = None,\n                  agent_id: str | None = None) -> BrainRunResult:
         import uuid
         rid = run_id or str(uuid.uuid4())
+        usage_token = set_usage_attribution(UsageAttribution(principal_id, rid, agent_id))
         cancellation = cancelled or asyncio.Event()
         observations: list[dict[str, Any]] = []
         state = BrainState.UNDERSTANDING
@@ -282,3 +284,5 @@ class SofiaBrain:
         except Exception as exc:
             await emit(BrainState.FAILED, failure=type(exc).__name__)
             return BrainRunResult(rid, BrainState.FAILED, False, str(exc), observations)
+        finally:
+            reset_usage_attribution(usage_token)
