@@ -83,6 +83,23 @@ This protects submission retries from creating duplicate queue entries. It does
 not make external side effects exactly-once: expired worker leases remain
 uncertain and require explicit owner reconciliation before requeue.
 
+For Army jobs, the durable job row also stores a bounded checkpoint (maximum
+256 KiB, 4,096 step receipts). Before each agent starts, the worker records an
+in-flight step under its active lease; after the Brain returns, it records a
+compact completion receipt and summary. Checkpoint writes are fenced by job
+status, worker identity, and unexpired lease. Raw Brain outputs are not copied
+into the checkpoint.
+
+After a lease expires, the job is still failed and is never replayed
+automatically. An authenticated owner must reconcile the uncertain in-flight
+steps and explicitly confirm that those steps produced no side effects before
+requeueing. Completed step receipts are preserved and skipped on continuation;
+in-flight markers are cleared only as part of that explicit reconciliation.
+This avoids rerunning known-completed steps while refusing to guess whether an
+interrupted step performed an external action. It is still not an exactly-once
+guarantee: external systems may have changed before a worker lost its lease,
+and the owner must verify that state before authorizing continuation.
+
 
 
 ## Durable execution integration
