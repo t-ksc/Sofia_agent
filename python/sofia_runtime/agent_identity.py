@@ -197,7 +197,7 @@ def verify_and_consume_agent_message(
     }
     if set(envelope) != required:
         raise AgentMessageError("Agent message envelope has missing or unknown fields")
-    if envelope["version"] != 1 or envelope["algorithm"] != "HMAC-SHA256":
+    if type(envelope["version"]) is not int or envelope["version"] != 1 or envelope["algorithm"] != "HMAC-SHA256":
         raise AgentMessageError("Unsupported agent message envelope")
     tenant_id = _valid_identity(envelope["tenant_id"], "tenant ID")
     army_id = _valid_identity(envelope["army_id"], "army ID")
@@ -205,12 +205,20 @@ def verify_and_consume_agent_message(
     sender_id = _valid_identity(envelope["sender_id"], "sender ID")
     actual_recipient = _valid_identity(envelope["recipient_id"], "recipient ID")
     message_id = _valid_identity(envelope["message_id"], "message ID")
-    if not isinstance(envelope["issued_at"], int) or not isinstance(envelope["expires_at"], int):
+    key_id = _valid_identity(envelope["key_id"], "key ID")
+    if (
+        type(envelope["issued_at"]) is not int
+        or type(envelope["expires_at"]) is not int
+    ):
         raise AgentMessageError("Agent message timestamps must be integers")
     issued_at, expires_at = envelope["issued_at"], envelope["expires_at"]
     if expires_at <= issued_at or expires_at - issued_at > 3600:
         raise AgentMessageError("Invalid agent message validity interval")
-    if issued_at > current + max_clock_skew_seconds or expires_at < current:
+    if (
+        not 0 <= max_clock_skew_seconds <= 300
+        or issued_at > current + max_clock_skew_seconds
+        or expires_at <= current
+    ):
         raise AgentMessageError("Agent message is not currently valid")
     if (
         tenant_id != expected_tenant_id or army_id != expected_army_id
@@ -222,7 +230,7 @@ def verify_and_consume_agent_message(
     signature = envelope["signature"]
     if not isinstance(signature, str) or len(signature) != 64:
         raise AgentMessageError("Malformed agent message signature")
-    key = keyring.verification_key(sender_id, envelope["key_id"])
+    key = keyring.verification_key(sender_id, key_id)
     expected = hmac.new(key, _canonical(_signed_fields(envelope)), hashlib.sha256).hexdigest()
     if not hmac.compare_digest(signature, expected):
         raise AgentMessageError("Agent message signature verification failed")
