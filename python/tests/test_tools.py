@@ -179,3 +179,35 @@ def test_workspace_write_can_still_require_explicit_policy_approval() -> None:
         ToolContext(runtime=None, principal_id="owner", run_id="approval-write"),
     ))
     assert result.ok is True
+
+
+def test_gateway_enforces_explicit_network_host_allowlist() -> None:
+    async def navigate(input, _context):
+        return {"url": input["url"]}
+
+    tool = SofiaTool(
+        "browser.goto", "Navigate to an allowlisted public URL.",
+        {"type": "object", "properties": {"url": {"type": "string"}},
+         "required": ["url"], "additionalProperties": False},
+        navigate, (ToolEffect.NETWORK,),
+    )
+    denied = RegistryToolGateway(
+        registry=ToolRegistry([tool]),
+        policy=ExecutionPolicy(allow_network=True, allowed_hosts=("docs.example.org",)),
+    )
+    blocked = asyncio.run(denied.execute(
+        "browser.goto", {"url": "https://evil.example.net/path"},
+        ToolContext(runtime=None, run_id="blocked-host"),
+    ))
+    assert blocked.ok is False
+    assert blocked.error and blocked.error["category"] == "permission_error"
+
+    allowed = RegistryToolGateway(
+        registry=ToolRegistry([tool]),
+        policy=ExecutionPolicy(allow_network=True, allowed_hosts=("example.org",)),
+    )
+    accepted = asyncio.run(allowed.execute(
+        "browser.goto", {"url": "https://docs.example.org/path"},
+        ToolContext(runtime=None, run_id="allowed-host"),
+    ))
+    assert accepted.ok is True
