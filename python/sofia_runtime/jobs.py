@@ -84,6 +84,26 @@ class SQLiteJobStore:
         value.pop("result_json")
         return value
 
+    def get_owned_sync(self, job_id: str, *, principal_id: str) -> dict[str, Any]:
+        """Fetch a job only when its authenticated owner matches the query."""
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT * FROM sofia_jobs WHERE id=? AND principal_id=?",
+                (job_id, principal_id),
+            ).fetchone()
+        if row is None:
+            raise KeyError(job_id)
+        value = dict(row)
+        value["payload"] = json.loads(value.pop("payload_json"))
+        value["result"] = json.loads(value.pop("result_json")) if value["result_json"] else None
+        value.pop("result_json")
+        return value
+
+    async def get_owned(self, job_id: str, *, principal_id: str) -> dict[str, Any]:
+        return await asyncio.to_thread(
+            self.get_owned_sync, job_id, principal_id=principal_id,
+        )
+
     async def get(self, job_id: str) -> dict[str, Any]:
         return await asyncio.to_thread(self.get_sync, job_id)
 

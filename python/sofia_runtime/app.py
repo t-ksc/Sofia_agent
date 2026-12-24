@@ -178,12 +178,9 @@ def create_app(
 
     async def owned_job(job_id: str, principal_id: str) -> dict[str, Any]:
         try:
-            job = await get_store().get(job_id)
+            return await get_store().get_owned(job_id, principal_id=principal_id)
         except KeyError:
             raise HTTPException(status_code=404, detail="Job not found") from None
-        if job.get("principal_id") != principal_id:
-            raise HTTPException(status_code=404, detail="Job not found")
-        return job
 
     @application.get("/health", tags=["system"])
     async def health() -> dict[str, str]:

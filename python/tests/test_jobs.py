@@ -223,3 +223,28 @@ def test_claim_next_marks_expired_running_jobs_failed_without_replay(tmp_path) -
         assert "outcome is uncertain" in interrupted["error"]
         assert interrupted["lease_owner"] is None
     asyncio.run(scenario())
+
+def test_get_owned_hides_jobs_from_other_principals(tmp_path) -> None:
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        job = await store.submit("private task", principal_id="owner-a")
+
+        owned = await store.get_owned(job["id"], principal_id="owner-a")
+        assert owned["id"] == job["id"]
+        assert owned["principal_id"] == "owner-a"
+
+        try:
+            await store.get_owned(job["id"], principal_id="owner-b")
+        except KeyError:
+            pass
+        else:
+            raise AssertionError("A different principal must not retrieve this job")
+
+        try:
+            await store.get_owned("missing-job", principal_id="owner-a")
+        except KeyError:
+            pass
+        else:
+            raise AssertionError("Missing jobs must remain indistinguishable from unowned jobs")
+    asyncio.run(scenario())
+
