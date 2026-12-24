@@ -113,6 +113,7 @@ class SofiaBrain:
         self.verifier, self.on_event = verifier, on_event
 
     async def run(self, task: str, *, principal_id: str | None = None,
+                  capability_scope: str = "default",
                   run_id: str | None = None, cancelled: asyncio.Event | None = None) -> BrainRunResult:
         import uuid
         rid = run_id or str(uuid.uuid4())
@@ -137,7 +138,8 @@ class SofiaBrain:
                 replans = 0
                 verification: dict[str, Any] | None = None
                 verified = False
-                context = ToolContext(runtime=self.gateway.runtime, principal_id=principal_id, run_id=rid,
+                context = ToolContext(runtime=self.gateway.runtime, principal_id=principal_id,
+                                      capability_scope=capability_scope, run_id=rid,
                                       cancelled=cancellation)
                 while True:
                     if len(plan.steps) > min(self.limits.max_steps, self.gateway.policy.max_steps):
