@@ -8,11 +8,15 @@ class FakeStore:
     def __init__(self):
         self.records = []
 
-    async def submit(self, task, *, principal_id=None, payload=None):
-        record = {"id": f"job-{len(self.records) + 1}", "task": task,
-                  "principal_id": principal_id, "payload": payload or {}}
-        self.records.append(record)
-        return record
+    async def submit_many(self, jobs):
+        records = []
+        for item in jobs:
+            record = {"id": f"job-{len(self.records) + 1}", "task": item["task"],
+                      "principal_id": item.get("principal_id"),
+                      "payload": item.get("payload") or {}}
+            records.append(record)
+        self.records.extend(records)
+        return records
 
 
 @pytest.mark.asyncio
@@ -30,10 +34,12 @@ async def test_team_delegates_only_parent_authority_and_queues_jobs():
             CapabilityGrant("researcher", "files.read",
                             frozenset({"project-a"}), frozenset({Effect.READ})),
         )),),
-        tasks=(AgentTask("researcher", "Inspect project files"),),
+        tasks=(AgentTask("researcher", "Inspect project files", capability_scope="project-a"),),
     )
     assert len(result.job_ids) == 1
-    assert store.records[0]["principal_id"] == "researcher"
+    assert store.records[0]["principal_id"] == "owner"
+    assert store.records[0]["payload"]["agent_principal_id"] == "researcher"
+    assert store.records[0]["payload"]["capability_scope"] == "project-a"
     assert store.records[0]["payload"]["team_id"] == result.team_id
     assert result.capability_policy.authorize(
         principal_id="researcher", capability="files.read",
