@@ -106,3 +106,22 @@ def test_enforces_source_snapshot_and_diff_limits(tmp_path):
             workspace_parent=tmp_path,
         )
     assert not list(tmp_path.glob("sofia-patch-*"))
+
+
+def test_snapshot_excludes_secret_files(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "safe.py").write_text("SAFE = True\n", encoding="utf-8")
+    (source / ".env.production").write_text("TOKEN=secret\n", encoding="utf-8")
+    (source / "credentials.json").write_text("{}\n", encoding="utf-8")
+    (source / "private.pem").write_text("PRIVATE KEY\n", encoding="utf-8")
+    result = IsolatedPatchApplier().apply(
+        source, {"edits": [{"operation": "create", "path": "added.py", "content": "x"}]},
+        workspace_parent=tmp_path,
+    )
+    workspace = Path(result["workspace"])
+    assert (workspace / "safe.py").exists()
+    assert not (workspace / ".env.production").exists()
+    assert not (workspace / "credentials.json").exists()
+    assert not (workspace / "private.pem").exists()
+    IsolatedPatchApplier.cleanup(result)
