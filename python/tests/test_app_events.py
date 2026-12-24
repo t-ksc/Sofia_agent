@@ -78,3 +78,27 @@ def test_run_events_are_scoped_to_configured_owner(tmp_path):
     )
     assert response.status_code == 200
     assert response.json()["events"] == []
+
+def test_run_events_lazily_create_store_and_persist_brain_events(tmp_path):
+    settings = Settings(
+        state_dir=str(tmp_path),
+        api_bearer_token="test-token",
+        api_principal_id="private-owner",
+    )
+    app = create_app(settings, gateway=SimpleNamespace(), brain=FakeBrain())
+    client = TestClient(app)
+
+    response = client.post(
+        "/v1/runs", headers={"Authorization": "Bearer test-token"},
+        json={"task": "persist through the default store"},
+    )
+    assert response.status_code == 200
+    assert app.state.run_events is not None
+
+    events = client.get(
+        "/v1/runs/run-private/events",
+        headers={"Authorization": "Bearer test-token"},
+    )
+    assert events.status_code == 200
+    assert [row["event"]["state"] for row in events.json()["events"]] == ["planning"]
+

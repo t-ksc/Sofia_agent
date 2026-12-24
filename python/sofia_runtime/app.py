@@ -66,7 +66,6 @@ def create_app(
                 str(Path(runtime_settings.state_dir) / "run-events.sqlite3")
             )
             application.state.run_events = run_events
-    application.state.army_store = armies
         return run_events
 
     async def persist_brain_event(event: dict[str, Any]) -> None:
