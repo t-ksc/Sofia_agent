@@ -47,3 +47,30 @@ def test_worker_does_not_claim_another_workers_active_job(tmp_path):
         assert not await worker.run_once()
         assert (await jobs.get(submitted["id"]))["lease_owner"] == "other"
     asyncio.run(scenario())
+
+
+
+def test_worker_observes_owner_cancellation_and_finishes_job_as_cancelled(tmp_path):
+    async def scenario():
+        jobs = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        submitted = await jobs.submit("wait for cancellation", principal_id="owner")
+
+        class WaitingBrain:
+            async def run(self, task, *, principal_id, run_id, cancelled):
+                await asyncio.wait_for(cancelled.wait(), timeout=5)
+                return FakeResult(run_id, "cancelled", False, "Run cancelled")
+
+        worker = BrainJobWorker(jobs, WaitingBrain(), lease_seconds=3, poll_seconds=0.01)
+        running = asyncio.create_task(worker.run_once())
+        for _ in range(100):
+            current = await jobs.get(submitted["id"])
+            if current["status"] == "running":
+                break
+            await asyncio.sleep(0.01)
+        assert current["status"] == "running"
+        assert await jobs.cancel(submitted["id"], principal_id="owner")
+        assert await asyncio.wait_for(running, timeout=4)
+        finished = await jobs.get(submitted["id"])
+        assert finished["status"] == "cancelled"
+        assert finished["lease_owner"] is None
+    asyncio.run(scenario())
