@@ -321,3 +321,49 @@ async def test_agent_task_persists_priority_and_resource_requirements():
     assert result.job_ids
     assert store.records[0]["priority"] == 80
     assert store.records[0]["required_labels"] == ("gpu", "cuda")
+
+
+
+@pytest.mark.asyncio
+async def test_scheduler_respects_agent_labels_and_validates_explicit_agent_capabilities():
+    store = FakeStore()
+    policy = CapabilityPolicy((
+        CapabilityGrant("owner", "code.write", frozenset({"repo-a"}), frozenset({Effect.WRITE})),
+    ))
+    result = await AgentArmy(store).create_team(
+        owner_principal_id="owner",
+        parent_policy=policy,
+        agents=(
+            AgentSpec("lead", "Coordinator", labels=("general",)),
+            AgentSpec(
+                "python-worker", "Developer",
+                (CapabilityGrant("python-worker", "code.write",
+                                 frozenset({"repo-a"}), frozenset({Effect.WRITE})),),
+                parent_agent_id="lead",
+                labels=("python", "coding"),
+            ),
+        ),
+        tasks=(AgentTask(
+            "", "Implement Python module", capability_scope="repo-a",
+            required_capabilities=("code.write",),
+            required_effects=(Effect.WRITE,),
+            required_labels=("python",),
+        ),),
+    )
+    assert store.records[0]["execution_principal_id"] == "python-worker"
+    assert result.job_ids == ("job-1",)
+
+
+@pytest.mark.asyncio
+async def test_scheduler_rejects_explicit_agent_missing_required_capability():
+    store = FakeStore()
+    with pytest.raises(LookupError, match="no eligible agent"):
+        await AgentArmy(store).create_team(
+            owner_principal_id="owner",
+            parent_policy=CapabilityPolicy(),
+            agents=(AgentSpec("lead", "Coordinator"),),
+            tasks=(AgentTask(
+                "lead", "Deploy", required_capabilities=("deploy.production",),
+            ),),
+        )
+    assert store.records == []
