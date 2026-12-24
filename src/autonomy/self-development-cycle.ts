@@ -54,6 +54,15 @@ export interface SelfDevelopmentAdapters<Candidate> {
     evidence: SelfDevelopmentEvidence[];
     detail: string;
   }>;
+  /**
+   * High-severity changes require an explicit host-controlled approval.
+   * The model cannot approve its own proposal; the host must provide evidence.
+   */
+  authorizeHighRisk?(
+    finding: SelfDevelopmentFinding,
+    candidate: SelfDevelopmentCandidate<Candidate>,
+    signal: AbortSignal,
+  ): Promise<{ approved: boolean; evidence: SelfDevelopmentEvidence[]; detail: string }>;
   apply(candidate: SelfDevelopmentCandidate<Candidate>, signal: AbortSignal): Promise<{
     checkpointId: string;
     evidence: SelfDevelopmentEvidence[];
@@ -126,6 +135,30 @@ export async function runSelfDevelopmentCycle<Candidate>(
     verificationEvidence.push(...validation.evidence);
     if (!hasTrustedEvidence(validation.evidence) || !validation.passed) {
       return { stage: "rejected", finding, candidate, verificationEvidence, detail: validation.detail };
+    }
+
+    if (finding.severity === "high") {
+      if (!adapters.authorizeHighRisk) {
+        return {
+          stage: "rejected", finding, candidate, verificationEvidence,
+          detail: "High-severity changes require explicit host approval before apply.",
+        };
+      }
+      const authorization = await adapters.authorizeHighRisk(finding, candidate, signal);
+      if (!hasTrustedEvidence(authorization.evidence)) {
+        return {
+          stage: "rejected", finding, candidate,
+          verificationEvidence: [...verificationEvidence],
+          detail: "High-risk approval did not provide trusted host evidence.",
+        };
+      }
+      verificationEvidence.push(...authorization.evidence);
+      if (!authorization.approved) {
+        return {
+          stage: "rejected", finding, candidate, verificationEvidence,
+          detail: authorization.detail || "High-risk change was not approved by the host.",
+        };
+      }
     }
 
     const applied = await adapters.apply(candidate, signal);
