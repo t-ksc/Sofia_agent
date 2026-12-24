@@ -148,6 +148,13 @@ export function createInternalRoute(
             throw new Error("Provider did not return token usage");
           }
 
+          // A length/max-token stop means the structured object may be
+          // truncated. Do not attempt to parse partial JSON; account for the
+          // known usage and let the gateway select another approved route.
+          if (response.finishReason === "length" || response.finishReason === "max_tokens") {
+            throw new MeteredProviderError(response.usage, "provider_output_truncated");
+          }
+
           let value: unknown;
           try {
             value = parseStructured(response.text);
