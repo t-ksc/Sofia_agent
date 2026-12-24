@@ -44,6 +44,16 @@ import type {
   VerificationResult,
 } from "./types.js";
 
+function canonicalHttpUrl(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  try {
+    const url = new URL(value);
+    return url.protocol === "http:" || url.protocol === "https:" ? url.href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 const DEFAULT_LIMITS: BrainLimits = {
   maxSteps: 40,
   maxToolCalls: 100,
@@ -806,48 +816,6 @@ export class SofiaBrain {
       }
     }
 
-    // RegistryToolGateway reports adapter exceptions as ok:false instead of
-    // throwing. Reconcile that path too; otherwise the in-flight marker remains
-    // set and the outer loop reports a generic uncertain-outcome failure even
-    // when the browser has already committed the requested navigation.
-    if (!result.ok &&
-        (step.call.tool === "browser.goto" || step.call.tool === "browser.navigate") &&
-        typeof step.call.input.pageId === "string" &&
-        typeof step.call.input.url === "string") {
-      try {
-        const observed = await this.dependencies.tools.execute(
-          { tool: "browser.observe", input: { pageId: step.call.input.pageId } },
-          {
-            runId: this.runId,
-            ...(principalId ? { principalId } : {}),
-            signal: this.signal,
-            requireApproval: false,
-            notifyApproval: () => {},
-          },
-        );
-        const requestedUrl = new URL(step.call.input.url).href;
-        const observedData = observed.data && typeof observed.data === "object"
-          ? observed.data as Record<string, unknown>
-          : undefined;
-        const observedUrl = observed.ok && typeof observedData?.url === "string"
-          ? new URL(observedData.url).href
-          : undefined;
-        if (observed.ok && observed.evidenceId && observedUrl === requestedUrl) {
-          result = {
-            ok: true,
-            data: {
-              url: observedUrl,
-              title: observedData?.title,
-              reconciledAfterUncertainNavigation: true,
-            },
-            evidenceId: observed.evidenceId,
-          };
-        }
-      } catch {
-        // No reliable observation: retain the original failure and in-flight guard.
-      }
-    }
-
     const p = preview(result.data);
     const fenced = fenceUntrustedOutput(step.call.tool, p.text);
     const observation: Observation = {
@@ -1147,6 +1115,81 @@ export class SofiaBrain {
       }
 
       if (!understanding || !currentPlan) throw new Stop("Run state is incomplete");
+
+      // Reconcile persisted in-flight steps before executeGraph sees them.
+      // A process restart can leave a durable intent even though the external
+      // tool completed. Never blindly replay a stateful action.
+      if (inFlightStepIds.size > 0) {
+        const stepsById = new Map(currentPlan.steps.map((step) => [step.id, step]));
+        for (const stepId of inFlightStepIds) {
+          const step = stepsById.get(stepId);
+          if (!step) throw new Stop("Cannot reconcile missing in-flight step: " + stepId);
+
+          if (step.call.tool === "browser.goto" || step.call.tool === "browser.navigate") {
+            const pageId = step.call.input.pageId;
+            const requestedUrl = canonicalHttpUrl(step.call.input.url);
+            if (typeof pageId !== "string" || !requestedUrl) {
+              throw new Stop("Cannot safely reconcile browser navigation with incomplete page or URL data: " + stepId);
+            }
+            let observed: ToolResult;
+            try {
+              observed = await this.io(() => this.dependencies.tools.execute(
+                { tool: "browser.observe", input: { pageId } },
+                {
+                  runId: this.runId,
+                  ...(input.principalId ? { principalId: input.principalId } : {}),
+                  signal: this.signal,
+                  requireApproval: false,
+                  notifyApproval: () => {},
+                },
+              ));
+            } catch {
+              throw new Stop("Browser navigation remains uncertain; the original page could not be observed: " + stepId);
+            }
+            const observedData = observed.data && typeof observed.data === "object"
+              ? observed.data as Record<string, unknown>
+              : undefined;
+            const observedUrl = observed.ok ? canonicalHttpUrl(observedData?.url) : undefined;
+            if (!observed.ok || !observed.evidenceId || observedUrl !== requestedUrl) {
+              throw new Stop("Browser navigation remains uncertain; observed page does not confirm the requested destination: " + stepId);
+            }
+            const rendered = preview(observed.data);
+            const fenced = fenceUntrustedOutput("browser.observe", rendered.text);
+            this.observations.push({
+              stepId,
+              tool: step.call.tool,
+              ok: true,
+              evidenceId: observed.evidenceId,
+              preview: fenced.text,
+              truncated: rendered.truncated,
+              ...(fenced.suspicious ? { suspicious: true } : {}),
+            });
+            this.evidenceIndex.push(observed.evidenceId);
+            completedStepIds.add(stepId);
+            inFlightStepIds.delete(stepId);
+            this.emit({ type: "brain.tool.reconciled", stepId, passed: true });
+            continue;
+          }
+
+          const effects = this.dependencies.tools.describe(step.call.tool)?.effects;
+          const safeReadOnly = Boolean(effects?.length) &&
+            effects!.every((effect) => effect === "read") &&
+            !step.call.tool.startsWith("browser.");
+          if (!safeReadOnly) {
+            throw new Stop("A persisted tool outcome is uncertain and cannot be replayed safely: " + stepId + " (" + step.call.tool + ")");
+          }
+          // Pure reads have no external side effect; release the stale intent
+          // and let the graph execute the read again.
+          inFlightStepIds.delete(stepId);
+        }
+
+        try {
+          await checkpointState(currentPlan);
+        } catch {
+          throw new Stop("Reconciliation could not be durably checkpointed; the previous in-flight guard is retained.");
+        }
+      }
+
       await checkpointState(currentPlan);
 
       let completed = false;
