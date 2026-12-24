@@ -467,6 +467,7 @@ test("Brain tool gateway rejects invalid schema input before approval or executi
   );
 
   assert.equal(result.ok, false);
+  assert.equal(result.outcome, "not_started");
   assert.equal(result.error?.category, "tool_error");
   assert.match(result.error?.message ?? "", /missing required property "content"/i);
   assert.equal(approvalCalls, 0, "malformed input must be rejected before prompting for approval");
@@ -541,6 +542,7 @@ test("tool gateway redacts provider tokens, private keys, tool outputs, errors, 
 
   const failure = await gateway.execute({ tool: "custom.fail", input: {} }, context);
   assert.equal(failure.ok, false);
+  assert.equal(failure.outcome, "uncertain");
   assert.equal(failure.error?.message.includes("sk-error-secret-value"), false);
 
   const auditText = JSON.stringify(events);
