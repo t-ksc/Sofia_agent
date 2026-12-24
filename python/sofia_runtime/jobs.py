@@ -105,7 +105,7 @@ class SQLiteJobStore:
         """Insert a batch atomically so a team is never half-enqueued."""
         if not jobs:
             return []
-        prepared: list[tuple[str, str | None, str | None, str, str, str | None, tuple[str, ...]]] = []
+        prepared: list[tuple[str, str | None, str | None, str, str, str | None, tuple[str, ...], bool, int]] = []
         task_keys: dict[str, int] = {}
         for item in jobs:
             task = item.get("task")
@@ -168,7 +168,7 @@ class SQLiteJobStore:
             visit(key)
 
         owner_by_key = {item[5]: item[1] for item in prepared if item[5] is not None}
-        for _task, principal, _execution, _scope, _payload, _key, dependencies in prepared:
+        for _task, principal, _execution, _scope, _payload, _key, dependencies, _retry_safe, _max_attempts in prepared:
             if any(owner_by_key.get(dependency) != principal for dependency in dependencies):
                 raise ValueError("dependencies cannot cross owner boundaries")
 
@@ -181,8 +181,8 @@ class SQLiteJobStore:
                 db.executemany(
                     """INSERT INTO sofia_jobs
                        (id,status,task,principal_id,execution_principal_id,capability_scope,
-                        created_at,updated_at,payload_json)
-                       VALUES(?,'queued',?,?,?,?,?,?,?)""",
+                        created_at,updated_at,payload_json,retry_safe,max_attempts)
+                       VALUES(?,'queued',?,?,?,?,?,?,?,?,?)""",
                     [
                         (job_id, task, principal_id, execution_principal_id,
                          capability_scope, now, now, payload_json, int(retry_safe), max_attempts)
@@ -287,8 +287,11 @@ class SQLiteJobStore:
         def write() -> dict[str, Any] | None:
             with self._connect() as db:
                 db.execute("BEGIN IMMEDIATE")
-                row = db.execute("SELECT status,lease_expires_at FROM sofia_jobs WHERE id=?", (job_id,)).fetchone()
+                row = db.execute("SELECT status,lease_expires_at,next_attempt_at FROM sofia_jobs WHERE id=?", (job_id,)).fetchone()
                 if row is not None and row["status"] == "queued":
+                    if row["next_attempt_at"] is not None and row["next_attempt_at"] > now:
+                        db.rollback()
+                        return None
                     blocked = db.execute(
                         """SELECT 1 FROM sofia_job_dependencies d
                            JOIN sofia_jobs p ON p.id=d.depends_on_job_id
@@ -330,7 +333,7 @@ class SQLiteJobStore:
                     return None
                 db.execute(
                     """UPDATE sofia_jobs SET status='running',lease_owner=?,lease_expires_at=?,
-                       updated_at=?,error=NULL WHERE id=? AND status='queued'""",
+                       updated_at=?,error=NULL,attempt_count=attempt_count+1 WHERE id=? AND status='queued'""",
                     (worker_id, now + lease_seconds, now, job_id),
                 )
                 db.commit()
