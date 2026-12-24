@@ -174,16 +174,20 @@ class SQLiteProviderUsageLedger:
                     (principal_id, run_id),
                 ).fetchall()
                 cost_rows = db.execute(
-                    """SELECT cost_currency, SUM(CAST(cost_amount AS NUMERIC)) AS amount
+                    """SELECT cost_currency, cost_amount
                        FROM sofia_provider_usage
                        WHERE principal_id=? AND run_id=? AND cost_amount IS NOT NULL
-                       GROUP BY cost_currency ORDER BY cost_currency""",
+                       ORDER BY cost_currency, sequence""",
                     (principal_id, run_id),
                 ).fetchall()
                 total_requests = db.execute(
                     "SELECT COUNT(*) FROM sofia_provider_usage WHERE principal_id=? AND run_id=?",
                     (principal_id, run_id),
                 ).fetchone()[0]
+            cost_totals: dict[str, Decimal] = {}
+            for row in cost_rows:
+                currency = str(row["cost_currency"])
+                cost_totals[currency] = cost_totals.get(currency, Decimal("0")) + Decimal(row["cost_amount"])
             return {
                 "run_id": run_id,
                 "requests": int(total_requests),
@@ -200,8 +204,8 @@ class SQLiteProviderUsageLedger:
                     for row in rows
                 ],
                 "reported_costs_by_currency": [
-                    {"currency": row["cost_currency"], "amount": str(row["amount"])}
-                    for row in cost_rows
+                    {"currency": currency, "amount": format(amount, "f")}
+                    for currency, amount in sorted(cost_totals.items())
                 ],
                 "cost_is_complete": all(
                     int(row["requests"]) == int(row["priced_requests"]) for row in rows
