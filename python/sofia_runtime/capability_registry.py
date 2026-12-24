@@ -6,6 +6,7 @@ actor and supply the authoritative parent policy from trusted server state.
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 import time
 import uuid
@@ -74,8 +75,8 @@ class SQLiteCapabilityRegistry:
         if not owner or actor != owner:
             raise PermissionError("only the authenticated owner may grant capabilities")
         now = time.time()
-        if expires_at is not None and expires_at <= now:
-            raise ValueError("expires_at must be in the future")
+        if expires_at is not None and (not math.isfinite(expires_at) or expires_at <= now):
+            raise ValueError("expires_at must be a finite timestamp in the future")
 
         requested = tuple(grants)
         if not requested:
