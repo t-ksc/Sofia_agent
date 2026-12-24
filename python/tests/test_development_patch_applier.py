@@ -177,3 +177,25 @@ def test_apply_approved_rejects_missing_owner_approval(tmp_path):
             workspace_parent=tmp_path,
         ))
     assert not list(tmp_path.glob("sofia-patch-*"))
+
+
+def test_apply_approved_cleans_workspace_when_validation_fails(tmp_path):
+    import asyncio
+
+    source = tmp_path / "source-validation-failure"
+    source.mkdir()
+
+    def fail_validation(_workspace):
+        raise RuntimeError("validation unavailable")
+
+    with pytest.raises(RuntimeError, match="validation unavailable"):
+        asyncio.run(IsolatedPatchApplier().apply_approved(
+            source,
+            {"edits": [{"operation": "create", "path": "new.py", "content": "x"}]},
+            owner_id="owner-1", task_id="task-2", approved_by="owner-1",
+            approval_verifier=lambda *_: True,
+            validation_runner=fail_validation,
+            workspace_parent=tmp_path,
+        ))
+    assert not list(tmp_path.glob("sofia-patch-*"))
+    assert not (source / "new.py").exists()
