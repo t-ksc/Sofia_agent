@@ -293,3 +293,52 @@ def test_agent_allocation_keeps_dependency_closure_and_execution_order():
     assert result["selected_agent_ids"] == ["lead", "analyst", "writer"]
     assert result["required_dependency_agents"] == [{"army_id": "root", "agent_id": "analyst"}]
     assert [step["agent_id"] for step in result["steps"]] == ["lead", "analyst", "writer"]
+
+
+
+def test_army_metrics_migrate_supervision_phase_and_exclude_it_from_execution_evidence(tmp_path):
+    import sqlite3
+
+    from sofia_runtime.army_metrics import SQLiteArmyMetricsStore
+
+    database = str(tmp_path / "legacy-metrics.sqlite3")
+    with sqlite3.connect(database) as db:
+        db.execute("""CREATE TABLE sofia_army_agent_metrics (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            owner_id TEXT NOT NULL,
+            army_id TEXT NOT NULL,
+            agent_id TEXT NOT NULL,
+            phase TEXT NOT NULL CHECK(phase IN ('execution','rework')),
+            status TEXT NOT NULL CHECK(status IN ('completed','failed','cancelled')),
+            duration_ms INTEGER NOT NULL CHECK(duration_ms >= 0),
+            created_at REAL NOT NULL
+        )""")
+        db.execute(
+            """INSERT INTO sofia_army_agent_metrics
+               (owner_id,army_id,agent_id,phase,status,duration_ms,created_at)
+               VALUES('owner','army','lead','execution','completed',100,1.0)"""
+        )
+
+    metrics = SQLiteArmyMetricsStore(database)
+
+    async def scenario():
+        await metrics.record(
+            owner_id="owner", army_id="army", agent_id="lead",
+            phase="supervision", status="completed", duration_ms=50,
+        )
+        return await metrics.summary(owner_id="owner", army_id="army")
+
+    rows = asyncio.run(scenario())
+    assert rows == [{
+        "agent_id": "lead",
+        "attempts": 1,
+        "completed": 1,
+        "failed": 0,
+        "cancelled": 0,
+        "rework_attempts": 0,
+        "supervision_attempts": 1,
+        "completion_rate": 1.0,
+        "average_duration_ms": 100,
+        "last_execution_at": rows[0]["last_execution_at"],
+        "evidence": "observed execution outcomes; not a measure of semantic accuracy",
+    }]
