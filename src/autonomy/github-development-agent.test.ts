@@ -123,3 +123,22 @@ test("GitHub development agent rejects invalid identifiers without calling GitHu
   assert.equal(result.stage, "rejected");
   assert.equal(fetched, false);
 });
+
+
+test("GitHub development agent requires approval for workflow changes even when model labels them low risk", async () => {
+  let branchCalled = false;
+  const result = await runGitHubDevelopmentAgent({ issueId: "42" }, adapters({
+    analyze: async () => ({
+      objective: "tune CI workflow", severity: "low", evidence: [evidence("issue-1")],
+    }),
+    propose: async () => ({
+      summary: "Change workflow permissions",
+      files: [{ path: ".github/workflows/sofia-ci.yml", content: "permissions: {}" }],
+      evidenceIds: ["issue-1"],
+    }),
+    createBranch: async () => { branchCalled = true; return [evidence("branch-1")]; },
+  }), new AbortController().signal);
+  assert.equal(result.stage, "rejected");
+  assert.match(result.detail, /explicit host approval/);
+  assert.equal(branchCalled, false);
+});
