@@ -5,12 +5,15 @@ workspace path is temporary and must be passed to the existing sandbox validator
 """
 from __future__ import annotations
 
+import asyncio
 import difflib
+import inspect
 import hashlib
 import os
 import shutil
 import tempfile
 from pathlib import Path
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from .development_patches import PatchProposalValidator
@@ -202,3 +205,61 @@ class IsolatedPatchApplier:
         if not path.name.startswith("sofia-patch-"):
             raise IsolatedPatchApplyError("Refusing to clean an unrecognized workspace")
         shutil.rmtree(path, ignore_errors=False)
+
+
+    async def apply_approved(
+        self,
+        source_root: str | Path,
+        artifact: dict[str, Any],
+        *,
+        owner_id: str,
+        task_id: str,
+        approved_by: str,
+        approval_verifier: Callable[[str, str, str], bool | Awaitable[bool]],
+        validation_runner: Callable[[Path], Mapping[str, Any] | Awaitable[Mapping[str, Any]]],
+        workspace_parent: str | Path | None = None,
+    ) -> dict[str, Any]:
+        """Verify durable owner approval, patch a throwaway copy, validate, then clean it.
+
+        The verifier must consult the authoritative owner-scoped approval ledger. The
+        validation callback must run the configured sandbox against the supplied
+        temporary workspace. The callback and verifier are trusted integration points.
+        """
+        if not owner_id or not task_id or not approved_by:
+            raise IsolatedPatchApplyError("Owner, task, and approver are required")
+        approval = approval_verifier(owner_id, task_id, approved_by)
+        if inspect.isawaitable(approval):
+            approval = await approval
+        if approval is not True:
+            raise IsolatedPatchApplyError("Owner approval could not be verified")
+
+        result = self.apply(
+            source_root, artifact, workspace_parent=workspace_parent,
+        )
+        workspace = Path(result["workspace"])
+        try:
+            validation = validation_runner(workspace)
+            if inspect.isawaitable(validation):
+                validation = await asyncio.wait_for(validation, timeout=300)
+            if not isinstance(validation, Mapping):
+                raise IsolatedPatchApplyError("Validation runner must return a mapping")
+            validation_data = dict(validation)
+            passed = validation_data.get("passed") is True
+            return {
+                "task_id": task_id,
+                "owner_id": owner_id,
+                "approved_by": approved_by,
+                "approval_verified": True,
+                "validated": True,
+                "applied_in_isolated_copy": True,
+                "source_modified": False,
+                "diff": result["diff"],
+                "diff_sha256": result["diff_sha256"],
+                "snapshot_files": result["snapshot_files"],
+                "snapshot_bytes": result["snapshot_bytes"],
+                "validation": validation_data,
+                "passed": passed,
+                "persisted": False,
+            }
+        finally:
+            self.cleanup(result)
