@@ -177,7 +177,7 @@ class SQLiteJobStore:
                     "SELECT id FROM sofia_jobs WHERE status='queued' ORDER BY created_at,id LIMIT 1"
                 ).fetchone()
                 if row is None:
-                    db.rollback()
+                    db.commit()
                     return None
                 cursor = db.execute(
                     """UPDATE sofia_jobs SET status='running',lease_owner=?,lease_expires_at=?,
