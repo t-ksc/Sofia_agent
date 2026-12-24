@@ -27,6 +27,7 @@ class SQLiteAgentDirectory:
                     parent_agent_id TEXT,
                     created_at REAL NOT NULL,
                     updated_at REAL NOT NULL,
+                    last_heartbeat_at REAL,
                     PRIMARY KEY(owner_principal_id, agent_id)
                 )
             """)
@@ -35,6 +36,8 @@ class SQLiteAgentDirectory:
                 db.execute("ALTER TABLE sofia_agents ADD COLUMN team_id TEXT")
             if "parent_agent_id" not in columns:
                 db.execute("ALTER TABLE sofia_agents ADD COLUMN parent_agent_id TEXT")
+            if "last_heartbeat_at" not in columns:
+                db.execute("ALTER TABLE sofia_agents ADD COLUMN last_heartbeat_at REAL")
             db.execute(
                 "CREATE INDEX IF NOT EXISTS sofia_agents_team ON sofia_agents(owner_principal_id, team_id)"
             )
@@ -98,7 +101,7 @@ class SQLiteAgentDirectory:
                      for identity, role, team, parent in prepared],
                 )
                 rows = db.execute(
-                    """SELECT agent_id,role,status,team_id,parent_agent_id,created_at,updated_at
+                    """SELECT agent_id,role,status,team_id,parent_agent_id,created_at,updated_at,last_heartbeat_at
                        FROM sofia_agents WHERE owner_principal_id=? AND agent_id IN (%s)"""
                     % ",".join("?" for _ in prepared),
                     (owner, *(item[0] for item in prepared)),
@@ -160,7 +163,7 @@ class SQLiteAgentDirectory:
         def read() -> dict[str, object] | None:
             with self._connect() as db:
                 row = db.execute(
-                    """SELECT agent_id,role,status,team_id,parent_agent_id,created_at,updated_at
+                    """SELECT agent_id,role,status,team_id,parent_agent_id,created_at,updated_at,last_heartbeat_at
                        FROM sofia_agents WHERE owner_principal_id=? AND agent_id=?""",
                     (owner_principal_id.strip(), agent_id.strip()),
                 ).fetchone()
@@ -173,7 +176,7 @@ class SQLiteAgentDirectory:
         def read() -> list[dict[str, object]]:
             with self._connect() as db:
                 rows = db.execute(
-                    """SELECT agent_id,role,status,team_id,parent_agent_id,created_at,updated_at
+                    """SELECT agent_id,role,status,team_id,parent_agent_id,created_at,updated_at,last_heartbeat_at
                        FROM sofia_agents WHERE owner_principal_id=? ORDER BY created_at DESC LIMIT ?""",
                     (owner_principal_id.strip(), bounded),
                 ).fetchall()
@@ -184,7 +187,7 @@ class SQLiteAgentDirectory:
         def read() -> list[dict[str, object]]:
             with self._connect() as db:
                 rows = db.execute(
-                    """SELECT agent_id,role,status,team_id,parent_agent_id,created_at,updated_at
+                    """SELECT agent_id,role,status,team_id,parent_agent_id,created_at,updated_at,last_heartbeat_at
                        FROM sofia_agents WHERE owner_principal_id=? AND team_id=?
                        ORDER BY created_at,agent_id""",
                     (owner_principal_id.strip(), team_id),
@@ -211,6 +214,23 @@ class SQLiteAgentDirectory:
                 )
                 db.commit()
                 return cursor.rowcount
+        return await asyncio.to_thread(write)
+
+    async def heartbeat(self, *, owner_principal_id: str, agent_id: str) -> bool:
+        """Record liveness only for an active, owner-scoped agent identity."""
+        owner, identity = owner_principal_id.strip(), agent_id.strip()
+        if not owner or not identity:
+            return False
+        now = time.time()
+
+        def write() -> bool:
+            with self._connect() as db:
+                cursor = db.execute(
+                    """UPDATE sofia_agents SET last_heartbeat_at=?,updated_at=?
+                       WHERE owner_principal_id=? AND agent_id=? AND status='active'""",
+                    (now, now, owner, identity),
+                )
+                return cursor.rowcount == 1
         return await asyncio.to_thread(write)
 
     async def is_active(self, *, owner_principal_id: str, agent_id: str) -> bool:
