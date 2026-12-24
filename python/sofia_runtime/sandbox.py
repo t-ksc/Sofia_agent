@@ -74,7 +74,9 @@ class BubblewrapProcessRunner:
             "--tmpfs", "/tmp",
             "--dir", "/workspace",
             "--bind", str(root), "/workspace",
+            "--dir", "/proc",
             "--proc", "/proc",
+            "--dir", "/dev",
             "--dev", "/dev",
         ]
         # Bind the host's shared libraries read-only when present.
