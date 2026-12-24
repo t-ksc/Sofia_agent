@@ -265,6 +265,11 @@ def create_app(
         except KeyError:
             raise HTTPException(status_code=404, detail="Job not found") from None
 
+    @application.get("/", tags=["system"])
+    async def root() -> dict[str, str]:
+        """Basic service identity endpoint for platform route probes."""
+        return {"service": "Sofia Agent", "runtime": "python"}
+
     @application.get("/health", tags=["system"])
     async def health() -> dict[str, str]:
         """Liveness probe; does not imply that execution dependencies are ready."""
