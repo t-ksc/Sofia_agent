@@ -202,3 +202,25 @@ Focused tests: `python/tests/test_development_patches.py`.
 This adapter is not wired into the production worker or API. It does not commit, push, open PRs, merge, or deploy. A caller must still require owner authorization for patch application and validation, persist an audit record, run the isolated validation adapter, and present the diff and test evidence for review. Temporary workspace cleanup is the caller's responsibility.
 
 Focused tests: `python/tests/test_development_patch_applier.py`.
+
+
+## Owner-approved isolated patch application
+
+`python/sofia_runtime/development_patch_applier.py` provides the disposable-copy patch
+stage. Its lower-level `apply()` method checks file SHA-256 preconditions, rejects
+symlink targets, copies a bounded source snapshot without VCS metadata or credentials,
+applies create/update/delete edits only in a temporary directory, and returns a bounded
+unified diff. The caller must explicitly clean up that workspace.
+
+The higher-level `apply_approved()` flow additionally requires an approval verifier
+and a validation callback. The verifier must consult the authoritative owner-scoped
+approval ledger for the exact owner, task, and approving principal; the callback must
+run the existing sandbox validation against the patched temporary workspace. It removes
+the temporary workspace in a `finally` block and returns the diff, validation evidence,
+and a pass/fail result without persisting files or creating Git refs.
+
+This is an integration seam, not an enabled production capability: the approval verifier
+and sandbox callback must be supplied by trusted application wiring. It does not push
+commits, create PRs, merge, deploy, or modify the source checkout. A successful isolated
+validation is not permission to promote a patch; a separate review and owner-approved
+Git adapter remains necessary.
