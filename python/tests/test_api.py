@@ -326,3 +326,33 @@ def test_opt_in_worker_fails_readiness_without_composed_gateway(tmp_path):
     assert response.status_code == 200
     assert response.json()["ready"] is False
     assert "durable_worker_requires_brain_and_tool_gateway" in response.json()["missing"]
+
+
+def test_api_composes_project_gateway_only_from_explicit_root(tmp_path):
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / "README.md").write_text("project root", encoding="utf-8")
+    app = create_app(
+        settings(state_dir=str(tmp_path / "state"), tool_root=str(root)),
+        brain=FakeBrain(),
+    )
+    assert app.state.project_runtime is not None
+    assert app.state.gateway is not None
+    assert {item["name"] for item in app.state.gateway.list_tools()} >= {
+        "workspace.read_file", "workspace.write_file", "workspace.search", "terminal.run",
+    }
+
+
+def test_production_project_gateway_requires_injected_audit_sink(tmp_path):
+    root = tmp_path / "project"
+    root.mkdir()
+    try:
+        create_app(settings(
+            environment="production",
+            state_dir=str(tmp_path / "state"),
+            tool_root=str(root),
+        ), brain=FakeBrain())
+    except ValueError as exc:
+        assert "durable audit sink" in str(exc)
+    else:
+        raise AssertionError("Production tools must require a durable audit sink")
