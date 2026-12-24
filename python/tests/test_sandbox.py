@@ -53,3 +53,26 @@ def test_sandbox_rejects_empty_or_invalid_command(tmp_path):
         runner.build_command([], str(tmp_path))
     with pytest.raises(ValueError):
         runner.build_command(["python", "\\x00"], str(tmp_path))
+
+
+
+def test_sandbox_masks_existing_secret_files_and_metadata_dirs(tmp_path):
+    (tmp_path / ".env").write_text("API_KEY=secret", encoding="utf-8")
+    (tmp_path / ".git").mkdir()
+    runner = _runner(tmp_path)
+    command = runner.build_command(["python", "-V"], str(tmp_path))
+    assert ["/ro-bind", "/dev/null", "/workspace/.env"] == [
+        command[i:i + 4] for i in range(len(command) - 3)
+        if command[i:i + 4] == ["/ro-bind", "/dev/null", "/workspace/.env"]
+    ][0]
+    assert "--tmpfs" in command
+    assert "/workspace/.git" in command
+
+
+def test_sandbox_rejects_blocked_path_symlinks(tmp_path):
+    outside = tmp_path.parent / "external-secret"
+    outside.write_text("secret", encoding="utf-8")
+    (tmp_path / ".env").symlink_to(outside)
+    runner = _runner(tmp_path)
+    with pytest.raises(PermissionError, match="symlinks"):
+        runner.build_command(["python", "-V"], str(tmp_path))
