@@ -91,9 +91,10 @@ def build_execution_plan(
     total_budget = 0
     visited: set[str] = set()
     active: set[str] = set()
-    stack: list[tuple[str, bool]] = [(root_army_id, False)]
+    army_limits: dict[str, dict[str, int]] = {}
+    stack: list[tuple[str, bool, str | None, int]] = [(root_army_id, False, None, 0)]
     while stack:
-        army_id, exiting = stack.pop()
+        army_id, exiting, parent_army_id, depth = stack.pop()
         if exiting:
             active.discard(army_id)
             visited.add(army_id)
@@ -106,6 +107,11 @@ def build_execution_plan(
         if army is None:
             raise ValueError(f"unknown child army: {army_id}")
         total_budget += army.budget_units
+        army_limits[army_id] = {
+            "max_concurrency": army.max_concurrency,
+            "budget_units": army.budget_units,
+            "depth": depth,
+        }
         if total_budget > max_budget_units:
             raise ValueError("expanded army budget exceeds execution plan limit")
 
@@ -116,24 +122,26 @@ def build_execution_plan(
             if len(steps) >= max_agents:
                 raise ValueError("expanded army exceeds execution plan agent limit")
             steps.append({
-                "army_id": army.id, "agent_id": agent.id, "name": agent.name,
+                "army_id": army.id, "parent_army_id": parent_army_id,
+                "depth": depth, "agent_id": agent.id, "name": agent.name,
                 "role": agent.role, "objective": agent.objective,
                 "capability_labels": list(agent.capability_labels),
                 "model_profile": agent.model_profile,
             })
         active.add(army_id)
-        stack.append((army_id, True))
+        stack.append((army_id, True, parent_army_id, depth))
         for child_id in reversed(army.child_army_ids):
             if child_id in active:
                 raise ValueError(f"nested army cycle detected at {child_id}")
             if child_id not in visited:
-                stack.append((child_id, False))
+                stack.append((child_id, False, army_id, depth + 1))
 
     return {
         "root_army_id": root_army_id, "steps": steps,
         "agent_count": len(steps), "army_count": len(visited),
         "budget_units": total_budget,
         "max_concurrency": definitions[root_army_id].max_concurrency,
+        "army_limits": army_limits,
     }
 
 
