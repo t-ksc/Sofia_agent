@@ -20,6 +20,8 @@ def decode_json(raw: str, *, keyring: KeyRing | None, purpose: str) -> Any:
     except json.JSONDecodeError as exc:
         raise ValueError("SQLite record is malformed") from exc
     if keyring is None:
+        if isinstance(value, dict) and value.get("algorithm") == "CHACHA20-POLY1305":
+            raise ValueError("Encrypted SQLite record requires its configured keyring")
         return value
     if not isinstance(value, dict) or value.get("algorithm") != "CHACHA20-POLY1305":
         raise ValueError("Legacy plaintext SQLite record detected; explicit migration is required")
