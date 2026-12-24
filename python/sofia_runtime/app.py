@@ -73,6 +73,20 @@ class JobSubmitRequest(BaseModel):
         return normalized
 
 
+class JobReconciliationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    confirmed_no_side_effect: bool
+    reconciliation_note: str = Field(min_length=12, max_length=2000)
+
+    @field_validator("reconciliation_note")
+    @classmethod
+    def normalize_reconciliation_note(cls, value: str) -> str:
+        normalized = value.strip()
+        if len(normalized) < 12:
+            raise ValueError("reconciliation_note must contain at least 12 non-whitespace characters")
+        return normalized
+
+
 def create_app(
     settings: Settings | None = None,
     *,
@@ -484,6 +498,31 @@ def create_app(
         if not await active_store.cancel(job_id, principal_id=principal_id):
             raise HTTPException(status_code=409, detail="Job could not be cancelled")
         return await active_store.get(job_id)
+
+
+    @application.post("/v1/jobs/{job_id}/reconcile", tags=["jobs"])
+    async def reconcile_job(
+        job_id: str,
+        request: JobReconciliationRequest,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        """Owner-only continuation after manually verifying uncertain side effects."""
+        principal_id = authenticated_principal(authorization)
+        await owned_job(job_id, principal_id)
+        if not request.confirmed_no_side_effect:
+            raise HTTPException(
+                status_code=409,
+                detail="Explicit confirmation that interrupted steps had no side effects is required",
+            )
+        changed = await get_store().requeue_after_reconciliation(
+            job_id,
+            principal_id=principal_id,
+            confirmed_no_side_effect=request.confirmed_no_side_effect,
+            reconciliation_note=request.reconciliation_note,
+        )
+        if not changed:
+            raise HTTPException(status_code=409, detail="Job is not eligible for owner reconciliation")
+        return await get_store().get_owned(job_id, principal_id=principal_id)
 
     return application
 
