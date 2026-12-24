@@ -67,7 +67,10 @@ def classify_tool_effects(name: str) -> tuple[ToolEffect, ...]:
         return (ToolEffect.READ,)
     if name in {"desktop.workspace.write_file", "workspace.write_file", "workspace.apply_patch"}:
         return (ToolEffect.WRITE,)
-    if name in {"desktop.process.run", "terminal.run"}:
+    if name == "terminal.run":
+        # The Linux Bubblewrap runner always isolates networking.
+        return (ToolEffect.SHELL,)
+    if name == "desktop.process.run":
         return (ToolEffect.SHELL, ToolEffect.NETWORK)
     if name == "desktop.app.launch":
         return (ToolEffect.SHELL, ToolEffect.DESTRUCTIVE)
