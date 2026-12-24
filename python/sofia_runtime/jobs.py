@@ -323,17 +323,23 @@ class SQLiteJobStore:
             return self.get_sync(row["id"])
         return await asyncio.to_thread(write)
 
-    async def claim(self, job_id: str, *, worker_id: str, lease_seconds: float = 30) -> dict[str, Any] | None:
+    async def claim(self, job_id: str, *, worker_id: str, lease_seconds: float = 30,
+                    worker_labels: tuple[str, ...] | list[str] = ()) -> dict[str, Any] | None:
         if not worker_id.strip():
             raise ValueError("worker_id must not be empty")
         if lease_seconds <= 0:
             raise ValueError("lease_seconds must be positive")
+        available_labels = set(self._normalize_labels(worker_labels))
         now = time.time()
         def write() -> dict[str, Any] | None:
             with self._connect() as db:
                 db.execute("BEGIN IMMEDIATE")
-                row = db.execute("SELECT status,lease_expires_at,next_attempt_at FROM sofia_jobs WHERE id=?", (job_id,)).fetchone()
+                row = db.execute("SELECT status,lease_expires_at,next_attempt_at,required_labels_json FROM sofia_jobs WHERE id=?", (job_id,)).fetchone()
                 if row is not None and row["status"] == "queued":
+                    required_labels = set(json.loads(row["required_labels_json"] or "[]"))
+                    if not required_labels.issubset(available_labels):
+                        db.rollback()
+                        return None
                     if row["next_attempt_at"] is not None and row["next_attempt_at"] > now:
                         db.rollback()
                         return None
