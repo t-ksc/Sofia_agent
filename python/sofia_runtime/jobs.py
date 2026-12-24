@@ -282,8 +282,40 @@ class SQLiteJobStore:
             raise ValueError("resource labels must contain up to 32 non-empty strings of at most 64 characters")
         return tuple(sorted(set(raw_values)))
 
+    @staticmethod
+    def _reserve_resources_in_transaction(
+        db: sqlite3.Connection, job_id: str, worker_id: str, capacity: Any, now: float,
+    ) -> bool:
+        from .resource_pool import ResourceVector
+        row = db.execute(
+            "SELECT resource_requirements_json FROM sofia_jobs WHERE id=? AND status='queued'",
+            (job_id,),
+        ).fetchone()
+        if row is None:
+            return False
+        request = ResourceVector.from_mapping(json.loads(row["resource_requirements_json"] or "{}"))
+        if not request.fits(capacity):
+            return False
+        rows = db.execute(
+            "SELECT resources_json FROM sofia_job_resource_reservations WHERE worker_id=?",
+            (worker_id,),
+        ).fetchall()
+        used = ResourceVector()
+        for item in rows:
+            used = used + ResourceVector.from_mapping(json.loads(item["resources_json"]))
+        if not (used + request).fits(capacity):
+            return False
+        db.execute(
+            """INSERT INTO sofia_job_resource_reservations
+               (job_id,worker_id,resources_json,state,created_at,updated_at)
+               VALUES(?,?,?,'active',?,?)""",
+            (job_id, worker_id, json.dumps(request.as_dict(), sort_keys=True), now, now),
+        )
+        return True
+
     async def claim_next(self, *, worker_id: str, lease_seconds: float = 30,
-                         worker_labels: tuple[str, ...] | list[str] = ()) -> dict[str, Any] | None:
+                         worker_labels: tuple[str, ...] | list[str] = (),
+                         worker_capacity: Any = None) -> dict[str, Any] | None:
         """Claim the highest-priority job compatible with this worker's resource labels."""
         if not worker_id.strip():
             raise ValueError("worker_id must not be empty")
@@ -296,6 +328,13 @@ class SQLiteJobStore:
                 db.execute("BEGIN IMMEDIATE")
                 # A crashed worker may leave a running row forever. Mark expired leases
                 # as uncertain before polling, but never replay those jobs automatically.
+                db.execute(
+                    """UPDATE sofia_job_resource_reservations SET state='uncertain',updated_at=?
+                       WHERE state='active' AND job_id IN (
+                         SELECT id FROM sofia_jobs WHERE status='running'
+                           AND (lease_expires_at IS NULL OR lease_expires_at<=?)
+                       )""", (now, now),
+                )
                 db.execute(
                     """UPDATE sofia_jobs SET status='failed',updated_at=?,lease_owner=NULL,
                        lease_expires_at=NULL,
@@ -317,7 +356,7 @@ class SQLiteJobStore:
                     )
                     if blocked.rowcount == 0:
                         break
-                row = db.execute(
+                candidates = db.execute(
                     """WITH eligible AS (
                          SELECT j.id,j.principal_id,j.priority,j.created_at,
                            (SELECT COUNT(*) FROM sofia_jobs active
@@ -349,25 +388,34 @@ class SQLiteJobStore:
                          FROM eligible
                        )
                        SELECT id FROM ranked WHERE owner_rank=1
-                       ORDER BY owner_running ASC,priority DESC,created_at ASC,id ASC
-                       LIMIT 1""",
+                       ORDER BY owner_running ASC,priority DESC,created_at ASC,id ASC""",
                     (now, self.max_running_per_owner, available_labels)
-                ).fetchone()
-                if row is None:
-                    # Persist expired-lease transitions and dependency failure propagation
-                    # even when no runnable job is available in this poll.
+                ).fetchall()
+                from .resource_pool import ResourceVector
+                capacity = worker_capacity or ResourceVector()
+                selected_id = None
+                for candidate in candidates:
+                    if not self._reserve_resources_in_transaction(
+                        db, candidate["id"], worker_id, capacity, now,
+                    ):
+                        continue
+                    cursor = db.execute(
+                        """UPDATE sofia_jobs SET status='running',lease_owner=?,lease_expires_at=?,
+                           updated_at=?,error=NULL,attempt_count=attempt_count+1
+                           WHERE id=? AND status='queued'""",
+                        (worker_id, now + lease_seconds, now, candidate["id"]),
+                    )
+                    if cursor.rowcount == 1:
+                        selected_id = candidate["id"]
+                        break
+                    db.execute("DELETE FROM sofia_job_resource_reservations WHERE job_id=? AND state='active'",
+                               (candidate["id"],))
+                if selected_id is None:
                     db.commit()
                     return None
-                cursor = db.execute(
-                    """UPDATE sofia_jobs SET status='running',lease_owner=?,lease_expires_at=?,
-                       updated_at=?,error=NULL,attempt_count=attempt_count+1 WHERE id=? AND status='queued'""",
-                    (worker_id, now + lease_seconds, now, row["id"]),
-                )
-                if cursor.rowcount != 1:
-                    db.rollback()
-                    return None
                 db.commit()
-            return self.get_sync(row["id"])
+
+            return self.get_sync(selected_id)
         return await asyncio.to_thread(write)
 
     async def claim(self, job_id: str, *, worker_id: str, lease_seconds: float = 30,
