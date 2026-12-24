@@ -113,6 +113,8 @@ class ToolResult:
     data: Any
     evidence_id: str
     error: Mapping[str, str] | None = None
+    # completed, not_started (preflight rejection), or uncertain (tool may have acted).
+    outcome: str = "uncertain"
 
 
 class RegistryToolGateway:
@@ -134,9 +136,10 @@ class RegistryToolGateway:
 
     async def execute(self, name: str, raw_input: Mapping[str, Any], context: ToolContext) -> ToolResult:
         evidence_id = str(uuid.uuid4())
+        execution_started = False
         tool = self.registry.get(name)
         if tool is None:
-            return ToolResult(False, None, evidence_id, {"category": "tool_error", "message": f"Unknown tool: {name}"})
+            return ToolResult(False, None, evidence_id, {"category": "tool_error", "message": f"Unknown tool: {name}"}, "not_started")
         effects = effective_tool_effects(name, tool.effects)
         try:
             if context.cancelled.is_set():
@@ -162,6 +165,7 @@ class RegistryToolGateway:
                     raise PermissionError(f"Approval denied or unavailable for tool: {name}")
             if context.cancelled.is_set():
                 raise asyncio.CancelledError("Tool execution cancelled")
+            execution_started = True
             execution_task = asyncio.create_task(tool.execute(frozen_input, ToolContext(
                 runtime=self.runtime, principal_id=context.principal_id,
                 run_id=context.run_id, cancelled=context.cancelled,
@@ -182,7 +186,7 @@ class RegistryToolGateway:
                 await asyncio.gather(execution_task, cancellation_task, return_exceptions=True)
             await self._audit({"event": "tool.completed", "tool": name, "principal_id": context.principal_id,
                                "run_id": context.run_id, "evidence_id": evidence_id, "input_hash": input_hash})
-            return ToolResult(True, result, evidence_id)
+            return ToolResult(True, result, evidence_id, outcome="completed")
         except asyncio.CancelledError:
             await self._audit({"event": "tool.cancelled", "tool": name, "principal_id": context.principal_id,
                                "run_id": context.run_id, "evidence_id": evidence_id})
@@ -192,13 +196,14 @@ class RegistryToolGateway:
                                "principal_id": context.principal_id, "run_id": context.run_id,
                                "evidence_id": evidence_id})
             return ToolResult(False, None, evidence_id,
-                              {"category": "approval_timeout", "message": str(exc)})
+                              {"category": "approval_timeout", "message": str(exc)}, "not_started")
         except Exception as exc:
             await self._audit({"event": "tool.denied_or_failed", "tool": name, "principal_id": context.principal_id,
                                "run_id": context.run_id, "evidence_id": evidence_id,
                                "error": type(exc).__name__})
             category = "permission_error" if isinstance(exc, PermissionError) else "tool_error"
-            return ToolResult(False, None, evidence_id, {"category": category, "message": str(exc)})
+            return ToolResult(False, None, evidence_id, {"category": category, "message": str(exc)},
+                              "uncertain" if execution_started else "not_started")
 
     async def _request_approval(self, *, principal_id: str | None, tool: str,
                                input_hash: str, input_preview: Mapping[str, Any],
