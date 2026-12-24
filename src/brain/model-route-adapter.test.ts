@@ -3,7 +3,7 @@ import test from "node:test";
 import { createInternalRoute, estimatePromptTokensUpperBound } from "./model-route-adapter.js";
 import type { ModelProvider, ModelRoute } from "../models/types.js";
 import { TokenBudget } from "./token-budget.js";
-import { TokenAwareGateway, type InferenceRequest } from "./token-aware-gateway.js";
+import { MeteredProviderError, TokenAwareGateway, type InferenceRequest } from "./token-aware-gateway.js";
 
 test("route context estimate does not count UTF-8 bytes as tokens for Thai", () => {
   const value = { task: "สวัสดี" };
