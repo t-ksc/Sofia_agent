@@ -145,9 +145,10 @@ class SQLiteJobStore:
         for key in graph:
             visit(key)
 
-        principals = {item[1] for item in prepared}
-        if len(principals) > 1:
-            raise ValueError("dependencies cannot cross owner boundaries")
+        owner_by_key = {item[5]: item[1] for item in prepared if item[5] is not None}
+        for _task, principal, _execution, _scope, _payload, _key, dependencies in prepared:
+            if any(owner_by_key.get(dependency) != principal for dependency in dependencies):
+                raise ValueError("dependencies cannot cross owner boundaries")
 
         now = time.time()
         identifiers = [str(uuid.uuid4()) for _ in prepared]
@@ -238,7 +239,9 @@ class SQLiteJobStore:
                        ) ORDER BY j.created_at,j.id LIMIT 1"""
                 ).fetchone()
                 if row is None:
-                    db.rollback()
+                    # Persist expired-lease transitions and dependency failure propagation
+                    # even when no runnable job is available in this poll.
+                    db.commit()
                     return None
                 cursor = db.execute(
                     """UPDATE sofia_jobs SET status='running',lease_owner=?,lease_expires_at=?,
