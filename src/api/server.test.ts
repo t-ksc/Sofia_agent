@@ -266,3 +266,55 @@ test("platform self-development endpoint requires its dedicated scope for the ow
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }
 });
+
+test("platform self-development aborts its runtime when the client disconnects", async () => {
+  const ownerToken = "disconnect-owner-token";
+  const ownerKeyId = createHash("sha256").update(ownerToken).digest("hex").slice(0, 32);
+  let runtimeStarted!: () => void;
+  const started = new Promise<void>((resolve) => { runtimeStarted = resolve; });
+  let runtimeSignal: AbortSignal | undefined;
+  const server = createSofiaApi({
+    provider: { generate: async () => ({ text: "unused" }) },
+    router: new ModelRouter([route]),
+    reviewer: { review: async () => ({ approved: true, reason: "unused" }) },
+  }, {
+    apiKeys: { [ownerToken]: ["platform:self-develop"] },
+    selfDevelopment: {
+      ownerKeyId,
+      runtime: {
+        run: async ({ issueId }, signal) => {
+          runtimeSignal = signal;
+          runtimeStarted();
+          return await new Promise((resolve) => {
+            if (signal.aborted) {
+              resolve({ stage: "failed", issueId, evidence: [], detail: "aborted" });
+              return;
+            }
+            signal.addEventListener("abort", () => {
+              resolve({ stage: "failed", issueId, evidence: [], detail: "aborted" });
+            }, { once: true });
+          });
+        },
+      },
+    },
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const requestController = new AbortController();
+  try {
+    const request = fetch("http://127.0.0.1:" + address.port + "/v1/platform/self-development", {
+      method: "POST",
+      signal: requestController.signal,
+      headers: { authorization: "Bearer " + ownerToken, "content-type": "application/json" },
+      body: JSON.stringify({ issueId: "42" }),
+    }).catch(() => undefined);
+    await started;
+    requestController.abort();
+    await request;
+    assert.equal(runtimeSignal?.aborted, true);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});
