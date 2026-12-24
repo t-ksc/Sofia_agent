@@ -518,6 +518,25 @@ class SQLiteJobStore:
             return [self.get_sync(row["id"]) for row in rows]
         return await asyncio.to_thread(read)
 
+    async def active_loads(self, *, principal_id: str) -> dict[str, int]:
+        """Return exact queued/running job counts by trusted execution principal."""
+        owner = principal_id.strip()
+        if not owner:
+            raise ValueError("principal_id is required")
+
+        def read() -> dict[str, int]:
+            with self._connect() as db:
+                rows = db.execute(
+                    """SELECT execution_principal_id,COUNT(*) AS active_count
+                       FROM sofia_jobs
+                       WHERE principal_id=? AND status IN ('queued','running')
+                         AND execution_principal_id IS NOT NULL
+                       GROUP BY execution_principal_id""",
+                    (owner,),
+                ).fetchall()
+            return {str(row["execution_principal_id"]): int(row["active_count"]) for row in rows}
+        return await asyncio.to_thread(read)
+
     async def list(self, *, principal_id: str, limit: int = 100) -> list[dict[str, Any]]:
         bounded = max(1, min(limit, 500))
         def read() -> list[dict[str, Any]]:
