@@ -137,3 +137,28 @@ Important boundaries:
 Focused tests are in `python/tests/test_development_worker.py`; they cover the disabled
 default, approval gating, success/failure transitions, timeout, result-size limits, and
 lease configuration validation.
+
+
+## Isolated validation adapter
+
+`python/sofia_runtime/development_executor.py` adds an opt-in
+`SandboxedValidationExecutor` that implements the worker's executor protocol using the
+existing `BubblewrapProcessRunner`.
+
+- It copies a bounded source snapshot into a temporary workspace; it never mounts or
+  modifies the original repository or its Git metadata.
+- It skips symlinks, VCS/virtual-environment/build caches, environment files, common
+  credential files, key material, and credential directories.
+- It runs only operator-configured argv commands from a small executable allowlist.
+  Task titles and descriptions are never interpolated into commands or paths.
+- Commands run with Bubblewrap's isolated namespaces and network disabled. Output,
+  memory, process, file-size, CPU, wall-clock, file-count, and snapshot-size limits are
+  enforced by the sandbox and adapter configuration.
+- Validation stops after the first failing command and returns bounded execution
+  evidence. The temporary workspace is removed when execution ends.
+
+This adapter is validation-only. It does not generate or apply code patches, create
+branches, push commits, or open pull requests. It is not wired into the production
+worker automatically: an operator must explicitly construct and inject it after
+reviewing the source root, configured validation commands, and sandbox host setup.
+A dedicated isolated patch-application and Git-PR adapter remains a separate phase.
