@@ -254,3 +254,10 @@ the owner approves the task. The digest binding is immutable. During execution,
 `apply_from_ledger()` recomputes the digest and the ledger verifies that the exact
 approved artifact is being applied; a modified artifact or a task without a bound patch
 proposal is rejected before a workspace is created.
+
+
+The authenticated API exposes this binding step at
+`POST /v1/development/tasks/{task_id}/patch-proposal`. The owner receives the normalized
+artifact and its digest for review; the endpoint does not apply it. The task must still
+be in `proposed` state, and only the authenticated owner can bind the immutable digest.
+The owner then uses the existing approve endpoint as a separate action.
