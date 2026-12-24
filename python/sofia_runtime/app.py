@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
 from dataclasses import asdict
 from pathlib import Path
@@ -511,6 +512,57 @@ def create_app(
             raise HTTPException(
                 status_code=422, detail="Repository scan could not be completed",
             ) from exc
+
+    @application.post("/v1/development/scan/proposals", tags=["development"])
+    async def propose_scan_findings(
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal_id = authenticated_principal(authorization)
+        if not runtime_settings.tool_root.strip():
+            raise HTTPException(status_code=503, detail="Repository scan root is not configured")
+        try:
+            report = await asyncio.to_thread(
+                RepositoryScanner().scan, runtime_settings.tool_root,
+            )
+        except (OSError, ValueError) as exc:
+            raise HTTPException(
+                status_code=422, detail="Repository scan could not be completed",
+            ) from exc
+
+        proposals = []
+        for finding in report["findings"]:
+            identity = (
+                f"{finding['kind']}:{finding['path']}:{finding['line']}:"
+                f"{finding['summary']}"
+            )
+            idempotency_key = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+            title = (
+                f"Review {finding['kind']} marker in "
+                f"{finding['path']}:{finding['line']}"
+            )
+            description = (
+                "Repository scanner found a review marker. Inspect the surrounding "
+                f"code and determine whether a change is warranted. Marker: "
+                f"{finding['summary'] or finding['kind']}"
+            )
+            proposals.append(await get_development_store().propose(
+                owner_id=principal_id,
+                source="repository-scan",
+                title=title,
+                description=description,
+                risk="low" if finding["kind"] == "TODO" else "medium",
+                requires_approval=True,
+                idempotency_key=idempotency_key,
+            ))
+        return {
+            "scan": {
+                "root_name": report["root_name"],
+                "scanned_files": report["scanned_files"],
+                "truncated": report["truncated"],
+            },
+            "proposals": proposals,
+            "approval_required": True,
+        }
 
     @application.post("/v1/development/proposals", status_code=201, tags=["development"])
     async def propose_development_task(
