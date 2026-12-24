@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -6,7 +6,7 @@ import type { WorkspaceRuntime } from "../platform/runtime.js";
 import type { Checkpoint, CheckpointManager } from "./checkpoint.js";
 import { RuntimeCheckpointManager } from "./checkpoint.js";
 
-interface CheckpointStore {
+export interface CheckpointKeyRing { activeKeyId: string; keys: Readonly<Record<string, Buffer>>; }\n\ninterface CheckpointStore {
   save(checkpoint: Checkpoint): Promise<void>;
   load(id: string): Promise<Checkpoint | undefined>;
 }
@@ -14,7 +14,7 @@ interface CheckpointStore {
 class FileCheckpointStore implements CheckpointStore {
   private readonly directory: string;
 
-  constructor(namespace: string, root = path.join(os.tmpdir(), "sofia-agents-checkpoints")) {
+  constructor(namespace: string, root = path.join(os.tmpdir(), "sofia-agents-checkpoints"), private readonly keyring?: CheckpointKeyRing) {
     const key = createHash("sha256").update(namespace).digest("hex");
     this.directory = path.join(root, key);
   }
