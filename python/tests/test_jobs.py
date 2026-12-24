@@ -442,3 +442,50 @@ def test_checkpoint_execution_plan_is_lease_fenced_and_immutable(tmp_path):
             )
     asyncio.run(scenario())
 
+def test_army_scheduler_caps_each_owner_army_and_skips_blocked_queue_entries(tmp_path):
+    import asyncio
+
+    store = SQLiteJobStore(str(tmp_path / "scheduler.sqlite3"))
+
+    async def scenario():
+        first = await store.submit(
+            "army a first", principal_id="owner-a",
+            payload={"kind": "army_execution", "army_id": "army-a"},
+        )
+        blocked = await store.submit(
+            "army a second", principal_id="owner-a",
+            payload={"kind": "army_execution", "army_id": "army-a"},
+        )
+        other_army = await store.submit(
+            "army b", principal_id="owner-a",
+            payload={"kind": "army_execution", "army_id": "army-b"},
+        )
+        other_owner = await store.submit(
+            "other owner same army", principal_id="owner-b",
+            payload={"kind": "army_execution", "army_id": "army-a"},
+        )
+
+        claimed_first = await store.claim_next(
+            worker_id="worker-1", max_running_per_army=1,
+        )
+        assert claimed_first["id"] == first["id"]
+
+        # A blocked Army-A job must not starve a different Army or tenant.
+        claimed_next = await store.claim_next(
+            worker_id="worker-2", max_running_per_army=1,
+        )
+        assert claimed_next["id"] == other_army["id"]
+
+        claimed_other_owner = await store.claim_next(
+            worker_id="worker-3", max_running_per_army=1,
+        )
+        assert claimed_other_owner["id"] == other_owner["id"]
+
+        # The second job for owner-a/army-a remains queued until capacity frees.
+        assert await store.claim_next(
+            worker_id="worker-4", max_running_per_army=1,
+        ) is None
+        assert (await store.get(blocked["id"]))["status"] == "queued"
+
+    asyncio.run(scenario())
+
