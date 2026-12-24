@@ -260,7 +260,7 @@ def test_worker_routes_agents_to_allowlisted_profiles_and_preserves_gateway(tmp_
             self.name, self.gateway, self.calls = name, gateway, []
 
         async def run(self, task, *, principal_id=None, run_id=None, cancelled=None, agent_id=None):
-            self.calls.append((task, principal_id, run_id))
+            self.calls.append((task, principal_id, run_id, agent_id))
             return {"completed": True, "summary": '{"status":"complete","findings":"ok","rework_agent_ids":[]}'}
 
     async def scenario():
@@ -289,6 +289,8 @@ def test_worker_routes_agents_to_allowlisted_profiles_and_preserves_gateway(tmp_
         assert len(research.calls) == 1
         assert len(default.calls) == 2
         assert research.calls[0][2] == f"{job['id']}:army:1"
+        assert research.calls[0][3] == "researcher"
+        assert all(call[3] == "lead" for call in default.calls)
 
     asyncio.run(scenario())
 
