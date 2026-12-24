@@ -36,7 +36,8 @@ class ModelConfig:
 
 class OpenAICompatibleProvider:
     """Works with OpenAI-compatible endpoints; never logs API keys or prompt bodies."""
-    def __init__(self, config: ModelConfig, *, client: httpx.AsyncClient | None = None,\n                 on_usage: Callable[[dict[str, Any]], Awaitable[None]] | None = None) -> None:
+    def __init__(self, config: ModelConfig, *, client: httpx.AsyncClient | None = None,
+                 on_usage: Callable[[dict[str, Any]], Awaitable[None]] | None = None) -> None:
         if not config.base_url.startswith(("https://", "http://")):
             raise ValueError("Provider base_url must be HTTP(S)")
         if not config.api_key or not config.model:
