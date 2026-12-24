@@ -34,3 +34,10 @@ Python enforces owner, hash, pending state, and expiry in one atomic SQLite upda
 ## Storage and deployment boundary
 
 The Python approval inbox is durable on a single host. Keep its SQLite database under `SOFIA_STATE_DIR` on persistent storage. Run one API/worker host for this SQLite-backed inbox; do not place it on ephemeral storage or scale it across multiple hosts. The TypeScript broker is not part of the Python approval data path, and requests are not shared between runtimes.
+
+
+## Durable run checkpoints
+
+The Python runtime persists the latest Brain state event in an owner-scoped SQLite checkpoint table. Read the checkpoint with `GET /v1/runs/{run_id}/checkpoint`; run event history remains available at `GET /v1/runs/{run_id}/events`.
+
+A checkpoint is diagnostic state, not a serialized Python execution frame. When the event store is initialized after a process restart, checkpoints left in `running` become `interrupted`. The API always returns `resumable: false`. Sofia must not replay an interrupted plan automatically because a tool may have completed an external side effect before the process stopped. Safe resume requires a future explicit reconciliation protocol with idempotency keys or proof that no side effect occurred.
