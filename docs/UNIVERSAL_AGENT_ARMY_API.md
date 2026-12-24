@@ -147,3 +147,15 @@ with replay blocked on uncertainty, not exactly-once external execution.
   The endpoint does not authorize execution or requeue; use the separate
   owner-confirmed `POST /v1/jobs/{job_id}/reconcile` only after checking
   external systems for side effects.
+
+
+## Agent-level recovery roster
+
+Before executing any Army member, the DurableWorker persists the deterministic
+agent roster into the existing job checkpoint under its active lease. The
+roster is immutable for that job: a changed Army plan is rejected rather than
+silently reinterpreting prior receipts. Recovery inspection can therefore show
+each planned agent as `not_started`, `uncertain`, `completed`, or
+`agent_failed`. This is metadata only; it does not grant permission to run,
+retry, or bypass the Brain and ToolGateway. The roster is bounded to 4,096
+steps and shares the existing 256 KiB checkpoint limit.
