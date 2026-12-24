@@ -769,3 +769,34 @@ def test_claim_next_skips_unfit_high_priority_job_for_later_fitting_job(tmp_path
         assert claimed and claimed["id"] == fitting["id"]
         assert (await store.get(oversized["id"]))["status"] == "queued"
     asyncio.run(scenario())
+
+
+
+def test_workers_in_same_resource_pool_share_one_capacity_budget(tmp_path):
+    from sofia_runtime.resource_pool import ResourceVector
+
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        capacity = ResourceVector(cpu_millicores=2000, memory_mib=2048)
+        request = {"cpu_millicores": 1500, "memory_mib": 1024}
+        first, second = await store.submit_many([
+            {"task": "first process", "principal_id": "owner", "resource_requirements": request},
+            {"task": "second process", "principal_id": "owner", "resource_requirements": request},
+        ])
+        a = await store.claim_next(
+            worker_id="process-a", resource_pool_id="host-1",
+            worker_capacity=capacity, lease_seconds=60,
+        )
+        assert a and a["id"] == first["id"]
+        b = await store.claim_next(
+            worker_id="process-b", resource_pool_id="host-1",
+            worker_capacity=capacity, lease_seconds=60,
+        )
+        assert b is None
+        # A different host has its own capacity budget.
+        c = await store.claim_next(
+            worker_id="process-c", resource_pool_id="host-2",
+            worker_capacity=capacity, lease_seconds=60,
+        )
+        assert c and c["id"] == second["id"]
+    asyncio.run(scenario())
