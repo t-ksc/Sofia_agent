@@ -193,7 +193,7 @@ class RegistryToolGateway:
                 capability_decision is Decision.REQUIRE_APPROVAL
                 or bool(permission and permission.require_approval)
                 or ToolEffect.SHELL in effects
-                if self.capability_policy is not None
+                if active_capability_policy is not None
                 else bool(permission and permission.require_approval) or any(
                     e in effects for e in (ToolEffect.WRITE, ToolEffect.SHELL, ToolEffect.DESTRUCTIVE)
                 )
