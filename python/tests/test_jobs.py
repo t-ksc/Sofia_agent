@@ -207,3 +207,19 @@ def test_durable_worker_propagates_owner_cancellation_to_brain(tmp_path) -> None
         assert outcome and outcome["state"] == "finished"
         assert persisted["status"] == "cancelled"
     asyncio.run(scenario())
+
+
+def test_claim_next_marks_expired_running_jobs_failed_without_replay(tmp_path) -> None:
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        expired = await store.submit("interrupted task", principal_id="owner")
+        queued = await store.submit("new task", principal_id="owner")
+        assert await store.claim(expired["id"], worker_id="worker-old", lease_seconds=0.01)
+        await asyncio.sleep(0.03)
+        claimed = await store.claim_next(worker_id="worker-new", lease_seconds=60)
+        assert claimed and claimed["id"] == queued["id"]
+        interrupted = await store.get(expired["id"])
+        assert interrupted["status"] == "failed"
+        assert "outcome is uncertain" in interrupted["error"]
+        assert interrupted["lease_owner"] is None
+    asyncio.run(scenario())
