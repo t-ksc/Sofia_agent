@@ -5,6 +5,7 @@ from pydantic import SecretStr
 
 from sofia_runtime.app import create_app
 from sofia_runtime.config import Settings
+from sofia_runtime.jobs import SQLiteJobStore
 
 
 @dataclass
@@ -41,8 +42,12 @@ def settings(**overrides):
     return Settings(**values)
 
 
-def test_health_and_readiness_are_distinct():
-    app = create_app(Settings())
+def auth():
+    return {"Authorization": "Bearer test-token"}
+
+
+def test_health_and_readiness_are_distinct(tmp_path):
+    app = create_app(Settings(state_dir=str(tmp_path)))
     client = TestClient(app)
     assert client.get("/health").status_code == 200
     response = client.get("/ready")
@@ -51,8 +56,8 @@ def test_health_and_readiness_are_distinct():
     assert "SOFIA_API_BEARER_TOKEN" in response.json()["missing"]
 
 
-def test_run_requires_configured_bearer_token():
-    app = create_app(settings(), brain=FakeBrain())
+def test_run_requires_configured_bearer_token(tmp_path):
+    app = create_app(settings(state_dir=str(tmp_path)), brain=FakeBrain())
     client = TestClient(app)
     assert client.post("/v1/runs", json={"task": "hello"}).status_code == 401
     assert client.post(
@@ -61,31 +66,30 @@ def test_run_requires_configured_bearer_token():
     ).status_code == 401
 
 
-def test_run_uses_injected_brain_and_configured_principal():
+def test_run_uses_injected_brain_and_configured_principal(tmp_path):
     brain = FakeBrain()
-    app = create_app(settings(), gateway=object(), brain=brain)
+    app = create_app(settings(state_dir=str(tmp_path)), gateway=object(), brain=brain)
     client = TestClient(app)
     response = client.post(
-        "/v1/runs", headers={"Authorization": "Bearer test-token"},
-        json={"task": "check runtime"},
+        "/v1/runs", headers=auth(), json={"task": "check runtime"},
     )
     assert response.status_code == 200
     assert response.json()["summary"] == "check runtime"
     assert brain.principal_id == "test-owner"
 
 
-def test_run_rejects_extra_request_fields():
-    app = create_app(settings(), brain=FakeBrain())
+def test_run_rejects_extra_request_fields(tmp_path):
+    app = create_app(settings(state_dir=str(tmp_path)), brain=FakeBrain())
     client = TestClient(app)
     response = client.post(
-        "/v1/runs", headers={"Authorization": "Bearer test-token"},
+        "/v1/runs", headers=auth(),
         json={"task": "hello", "principal_id": "attacker"},
     )
     assert response.status_code == 422
 
 
-def test_run_fails_closed_when_token_is_not_configured():
-    app = create_app(Settings(), brain=FakeBrain())
+def test_run_fails_closed_when_token_is_not_configured(tmp_path):
+    app = create_app(Settings(state_dir=str(tmp_path)), brain=FakeBrain())
     client = TestClient(app)
     response = client.post(
         "/v1/runs", headers={"Authorization": "Bearer anything"},
@@ -93,18 +97,60 @@ def test_run_fails_closed_when_token_is_not_configured():
     )
     assert response.status_code == 503
 
-def test_readiness_requires_explicit_tool_gateway_even_with_injected_brain():
-    app = create_app(settings(), brain=FakeBrain())
+
+def test_readiness_requires_explicit_tool_gateway_even_with_injected_brain(tmp_path):
+    app = create_app(settings(state_dir=str(tmp_path)), brain=FakeBrain())
     response = TestClient(app).get("/ready")
     assert response.status_code == 200
     assert response.json()["ready"] is False
     assert "tool_gateway" in response.json()["missing"]
 
 
-def test_run_fails_closed_without_gateway_even_if_brain_is_injected():
-    app = create_app(settings(), brain=FakeBrain())
+def test_run_fails_closed_without_gateway_even_if_brain_is_injected(tmp_path):
+    app = create_app(settings(state_dir=str(tmp_path)), brain=FakeBrain())
     response = TestClient(app).post(
-        "/v1/runs", headers={"Authorization": "Bearer test-token"},
-        json={"task": "must not execute"},
+        "/v1/runs", headers=auth(), json={"task": "must not execute"},
     )
     assert response.status_code == 503
+
+
+def test_durable_job_api_submit_list_get_and_owner_isolation(tmp_path):
+    store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+    client = TestClient(create_app(settings(state_dir=str(tmp_path)), job_store=store))
+    submitted = client.post("/v1/jobs", headers=auth(), json={"task": "run an audit"})
+    assert submitted.status_code == 202
+    job = submitted.json()
+    assert job["status"] == "queued"
+    assert job["principal_id"] == "test-owner"
+
+    listed = client.get("/v1/jobs", headers=auth())
+    assert listed.status_code == 200
+    assert [item["id"] for item in listed.json()["jobs"]] == [job["id"]]
+    assert client.get(f"/v1/jobs/{job['id']}", headers=auth()).json()["task"] == "run an audit"
+
+    other_client = TestClient(create_app(
+        settings(api_principal_id="other-owner", state_dir=str(tmp_path / "other")),
+        job_store=store,
+    ))
+    assert other_client.get(f"/v1/jobs/{job['id']}", headers=auth()).status_code == 404
+    assert other_client.get("/v1/jobs", headers=auth()).json()["jobs"] == []
+
+
+def test_durable_job_api_requires_auth_and_rejects_extra_fields(tmp_path):
+    client = TestClient(create_app(settings(state_dir=str(tmp_path))))
+    assert client.post("/v1/jobs", json={"task": "secret"}).status_code == 401
+    assert client.post(
+        "/v1/jobs", headers=auth(),
+        json={"task": "secret", "principal_id": "attacker"},
+    ).status_code == 422
+
+
+def test_durable_job_api_owner_can_cancel_and_cannot_cancel_terminal_job(tmp_path):
+    store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+    client = TestClient(create_app(settings(state_dir=str(tmp_path)), job_store=store))
+    submitted = client.post("/v1/jobs", headers=auth(), json={"task": "cancel me"})
+    job_id = submitted.json()["id"]
+    cancelled = client.delete(f"/v1/jobs/{job_id}", headers=auth())
+    assert cancelled.status_code == 200
+    assert cancelled.json()["status"] == "cancelled"
+    assert client.delete(f"/v1/jobs/{job_id}", headers=auth()).status_code == 409
