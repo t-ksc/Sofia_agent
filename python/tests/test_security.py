@@ -43,3 +43,28 @@ def test_environment_limits_are_bounded() -> None:
     policy = load_policy_from_env({"SOFIA_MAX_STEPS": "999", "SOFIA_MAX_TOOL_CALLS_PER_STEP": "99"})
     assert policy.max_steps == 50
     assert policy.max_tool_calls_per_step == 16
+
+
+def test_production_shell_requires_hardened_docker_and_pinned_image() -> None:
+    from sofia_runtime.security import assert_security_configuration
+
+    policy = load_policy_from_env({"SOFIA_ALLOW_SHELL": "true"})
+    base = {
+        "NODE_ENV": "production",
+        "SOFIA_CAPABILITY_SECRET": "test-capability-secret",
+        "SOFIA_AUDIT_SECRET": "test-audit-secret",
+        "SOFIA_ALLOW_SHELL": "true",
+    }
+    try:
+        assert_security_configuration(policy, base)
+    except ValueError as error:
+        assert "SOFIA_SANDBOX_MODE=docker" in str(error)
+    else:
+        raise AssertionError("production shell must require a hardened Docker sandbox")
+
+    valid = {
+        **base,
+        "SOFIA_SANDBOX_MODE": "docker",
+        "SOFIA_SANDBOX_IMAGE": "node:22-alpine@sha256:" + "a" * 64,
+    }
+    assert_security_configuration(policy, valid)
