@@ -9,6 +9,7 @@ import asyncio
 import difflib
 import hashlib
 import inspect
+import json
 import os
 import shutil
 import tempfile
@@ -240,9 +241,17 @@ class IsolatedPatchApplier:
         if timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be positive")
 
+        normalized = self.validator.validate(artifact)
+        artifact_digest = hashlib.sha256(json.dumps(
+            normalized, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+        ).encode("utf-8")).hexdigest()
+
         async def verify(owner: str, task: str, approver: str) -> bool:
             return await task_store.verify_patch_approval(
-                task, owner_id=owner, approved_by=approver,
+                task,
+                owner_id=owner,
+                approved_by=approver,
+                artifact_sha256=artifact_digest,
             )
 
         async def validate(workspace: Path) -> Mapping[str, Any]:
