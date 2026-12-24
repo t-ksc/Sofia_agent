@@ -156,7 +156,7 @@ def create_browser_tools(runtime: BrowserRuntime) -> list[SofiaTool]:
                   schema({"page_id": page_id, "url": {"type": "string", "minLength": 1, "maxLength": 8192}},
                          ["page_id", "url"]), navigate, (ToolEffect.BROWSER, ToolEffect.NETWORK)),
         SofiaTool("browser.observe", "Read the current page URL, title and bounded text content.",
-                  schema({"page_id": page_id}, ["page_id"]), observe, (ToolEffect.BROWSER, ToolEffect.NETWORK)),
+                  schema({"page_id": page_id}, ["page_id"]), observe, (ToolEffect.READ,)),
         SofiaTool("browser.click", "Click a selector on the current browser page.",
                   schema({"page_id": page_id, "selector": selector}, ["page_id", "selector"]),
                   click, (ToolEffect.BROWSER, ToolEffect.NETWORK)),
@@ -165,9 +165,9 @@ def create_browser_tools(runtime: BrowserRuntime) -> list[SofiaTool]:
                           "text": {"type": "string", "maxLength": 20_000}},
                          ["page_id", "selector", "text"]), fill, (ToolEffect.BROWSER, ToolEffect.NETWORK)),
         SofiaTool("browser.close", "Close a browser page.",
-                  schema({"page_id": page_id}, ["page_id"]), close_page, (ToolEffect.BROWSER, ToolEffect.NETWORK)),
+                  schema({"page_id": page_id}, ["page_id"]), close_page, (ToolEffect.BROWSER,)),
         SofiaTool("browser.close_session", "Close the browser session and all pages.",
-                  schema({}), close_session, (ToolEffect.BROWSER, ToolEffect.NETWORK)),
+                  schema({}), close_session, (ToolEffect.BROWSER,)),
     ]
 
 
