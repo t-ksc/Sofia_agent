@@ -215,7 +215,8 @@ class SQLiteJobStore:
                     (now,),
                 ).fetchone()
                 if row is None:
-                    db.rollback()
+                    # Persist expired-lease transitions even when there is no queued work.
+                    db.commit()
                     return None
                 cursor = db.execute(
                     """UPDATE sofia_jobs SET status='running',lease_owner=?,lease_expires_at=?,
@@ -267,7 +268,8 @@ class SQLiteJobStore:
                     return None
                 db.execute(
                     """UPDATE sofia_jobs SET status='running',lease_owner=?,lease_expires_at=?,
-                       updated_at=?,error=NULL,attempt_count=attempt_count+1
+                       updated_at=?,error=NULL,failure_class=NULL,next_attempt_at=NULL,
+                       attempt_count=attempt_count+1
                        WHERE id=? AND status='queued'
                          AND (next_attempt_at IS NULL OR next_attempt_at<=?)""",
                     (worker_id, now + lease_seconds, now, job_id, now),
