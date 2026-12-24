@@ -101,3 +101,24 @@ def test_registry_expired_grants_are_not_loaded(tmp_path, monkeypatch) -> None:
         assert (await registry.policy_for_owner("owner")).grants == ()
 
     asyncio.run(scenario())
+
+
+def test_registry_rejects_non_finite_expiry(tmp_path) -> None:
+    async def scenario() -> None:
+        registry = SQLiteCapabilityRegistry(str(tmp_path / "capabilities.sqlite3"))
+        parent = CapabilityPolicy((CapabilityGrant(
+            "owner", "repo.read", frozenset({"repo-a"}),
+            frozenset({Effect.READ}),
+        ),))
+        with pytest.raises(ValueError):
+            await registry.grant(
+                owner_principal_id="owner", actor_principal_id="owner",
+                parent_policy=parent,
+                grants=(CapabilityGrant(
+                    "agent", "repo.read", frozenset({"repo-a"}),
+                    frozenset({Effect.READ}),
+                ),),
+                expires_at=float("inf"),
+            )
+
+    asyncio.run(scenario())
