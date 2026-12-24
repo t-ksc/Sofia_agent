@@ -248,3 +248,41 @@ def test_get_owned_hides_jobs_from_other_principals(tmp_path) -> None:
             raise AssertionError("Missing jobs must remain indistinguishable from unowned jobs")
     asyncio.run(scenario())
 
+
+
+
+def test_expired_job_recovers_persisted_brain_result_without_replay(tmp_path) -> None:
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        job = await store.submit("persisted completion", principal_id="owner")
+        assert await store.claim(job["id"], worker_id="worker-a", lease_seconds=0.01)
+        result = {"completed": True, "summary": "durably finished"}
+        assert await store.save_checkpoint(
+            job["id"], worker_id="worker-a",
+            checkpoint={"phase": "brain_completed", "result": result, "error": None},
+        )
+        await asyncio.sleep(0.03)
+        assert await store.claim_next(worker_id="worker-b", lease_seconds=30) is None
+        recovered = await store.get(job["id"])
+        assert recovered["status"] == "completed"
+        assert recovered["result"] == result
+        assert recovered["checkpoint"]["phase"] == "brain_completed"
+    asyncio.run(scenario())
+
+
+def test_expired_job_with_running_checkpoint_is_not_replayed(tmp_path) -> None:
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        job = await store.submit("browser interaction", principal_id="owner")
+        assert await store.claim(job["id"], worker_id="worker-a", lease_seconds=0.01)
+        assert await store.save_checkpoint(
+            job["id"], worker_id="worker-a",
+            checkpoint={"phase": "brain_running", "browser_sessions": "ephemeral"},
+        )
+        await asyncio.sleep(0.03)
+        assert await store.claim_next(worker_id="worker-b", lease_seconds=30) is None
+        interrupted = await store.get(job["id"])
+        assert interrupted["status"] == "failed"
+        assert interrupted["checkpoint"]["phase"] == "interrupted_uncertain"
+        assert interrupted["checkpoint"]["automatic_replay"] is False
+    asyncio.run(scenario())
