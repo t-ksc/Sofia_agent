@@ -9,7 +9,7 @@ import time
 from dataclasses import asdict
 from typing import Any
 
-from .jobs import SQLiteJobStore
+from .jobs import SQLiteJobStore, classify_job_failure
 from .army import ArmyDefinition, SQLiteArmyStore, build_agent_allocation, build_execution_plan
 from .army_metrics import SQLiteArmyMetricsStore
 
@@ -516,8 +516,10 @@ class DurableWorker:
         except Exception as exc:
             if lease_lost.is_set():
                 return {"job_id": job["id"], "state": "lease_lost", "error": str(exc)}
+            failure_class = classify_job_failure(exc)
             finished = await self.store.finish(
                 job["id"], worker_id=self.worker_id, error=f"{type(exc).__name__}: {exc}",
+                failure_class=failure_class,
             )
             return {
                 "job_id": job["id"],

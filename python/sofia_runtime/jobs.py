@@ -10,6 +10,24 @@ from pathlib import Path
 from typing import Any
 
 
+class SafeRetryableJobError(Exception):
+    """Raised only when the caller knows no external side effect was committed."""
+
+
+MAX_AUTOMATIC_ATTEMPTS = 3
+RETRY_DELAYS_SECONDS = (2, 10)
+
+
+def classify_job_failure(error: BaseException) -> str:
+    if isinstance(error, SafeRetryableJobError):
+        return "retryable"
+    if isinstance(error, (TimeoutError, asyncio.TimeoutError)):
+        return "timeout"
+    if isinstance(error, (ValueError, TypeError, PermissionError)):
+        return "permanent_failure"
+    return "uncertain_side_effect"
+
+
 class SQLiteJobStore:
     """Single-host durable job store using SQLite transactions and worker leases.
 
@@ -55,6 +73,12 @@ class SQLiteJobStore:
                 db.execute("ALTER TABLE sofia_jobs ADD COLUMN reconciled_by TEXT")
             if "reconciliation_note" not in columns:
                 db.execute("ALTER TABLE sofia_jobs ADD COLUMN reconciliation_note TEXT")
+            if "attempt_count" not in columns:
+                db.execute("ALTER TABLE sofia_jobs ADD COLUMN attempt_count INTEGER NOT NULL DEFAULT 0")
+            if "next_attempt_at" not in columns:
+                db.execute("ALTER TABLE sofia_jobs ADD COLUMN next_attempt_at REAL")
+            if "failure_class" not in columns:
+                db.execute("ALTER TABLE sofia_jobs ADD COLUMN failure_class TEXT")
             db.execute("CREATE INDEX IF NOT EXISTS sofia_jobs_status_created ON sofia_jobs(status, created_at)")
             db.execute("""
                 CREATE TABLE IF NOT EXISTS sofia_job_checkpoints (
@@ -182,15 +206,18 @@ class SQLiteJobStore:
                     (now, now),
                 )
                 row = db.execute(
-                    "SELECT id FROM sofia_jobs WHERE status='queued' ORDER BY created_at,id LIMIT 1"
+                    "SELECT id FROM sofia_jobs WHERE status='queued' AND (next_attempt_at IS NULL OR next_attempt_at<=?) ORDER BY created_at,id LIMIT 1",
+                    (now,),
                 ).fetchone()
                 if row is None:
                     db.rollback()
                     return None
                 cursor = db.execute(
                     """UPDATE sofia_jobs SET status='running',lease_owner=?,lease_expires_at=?,
-                       updated_at=?,error=NULL WHERE id=? AND status='queued'""",
-                    (worker_id, now + lease_seconds, now, row["id"]),
+                       updated_at=?,error=NULL,attempt_count=attempt_count+1
+                       WHERE id=? AND status='queued'
+                         AND (next_attempt_at IS NULL OR next_attempt_at<=?)""",
+                    (worker_id, now + lease_seconds, now, row["id"], now),
                 )
                 if cursor.rowcount != 1:
                     db.rollback()
@@ -208,8 +235,8 @@ class SQLiteJobStore:
         def write() -> dict[str, Any] | None:
             with self._connect() as db:
                 db.execute("BEGIN IMMEDIATE")
-                row = db.execute("SELECT status,lease_expires_at FROM sofia_jobs WHERE id=?", (job_id,)).fetchone()
-                if row is None or row["status"] != "queued":
+                row = db.execute("SELECT status,lease_expires_at,next_attempt_at FROM sofia_jobs WHERE id=?", (job_id,)).fetchone()
+                if row is None or row["status"] != "queued" or (row["next_attempt_at"] is not None and row["next_attempt_at"] > now):
                     if row is not None and row["status"] == "running":
                         expiry = row["lease_expires_at"]
                         if expiry is None or expiry <= now:
@@ -228,8 +255,10 @@ class SQLiteJobStore:
                     return None
                 db.execute(
                     """UPDATE sofia_jobs SET status='running',lease_owner=?,lease_expires_at=?,
-                       updated_at=?,error=NULL WHERE id=? AND status='queued'""",
-                    (worker_id, now + lease_seconds, now, job_id),
+                       updated_at=?,error=NULL,attempt_count=attempt_count+1
+                       WHERE id=? AND status='queued'
+                         AND (next_attempt_at IS NULL OR next_attempt_at<=?)""",
+                    (worker_id, now + lease_seconds, now, job_id, now),
                 )
                 db.commit()
             return self.get_sync(job_id)
@@ -249,24 +278,43 @@ class SQLiteJobStore:
         return await asyncio.to_thread(write)
 
     async def finish(self, job_id: str, *, worker_id: str, result: Any = None,
-                     error: str | None = None) -> bool:
+                     error: str | None = None, failure_class: str | None = None) -> bool:
+        """Finish under the live lease; only explicitly safe failures are retried."""
         now = time.time()
-        status = "failed" if error else "completed"
+        if failure_class not in {None, "retryable", "permanent_failure", "timeout", "uncertain_side_effect"}:
+            raise ValueError("Unsupported failure classification")
+        if error and failure_class is None:
+            failure_class = "permanent_failure"
         def write() -> bool:
             with self._connect() as db:
                 db.execute("BEGIN IMMEDIATE")
-                cursor = db.execute(
-                    """UPDATE sofia_jobs SET
-                       status=CASE WHEN cancel_requested_at IS NOT NULL THEN 'cancelled' ELSE ? END,
-                       result_json=?,error=CASE WHEN cancel_requested_at IS NOT NULL
-                         THEN 'Cancellation requested; worker stopped' ELSE ? END,updated_at=?,
+                row = db.execute(
+                    """SELECT attempt_count,cancel_requested_at FROM sofia_jobs
+                       WHERE id=? AND status='running' AND lease_owner=? AND lease_expires_at>?""",
+                    (job_id, worker_id, now),
+                ).fetchone()
+                if row is None:
+                    db.rollback()
+                    return False
+                attempts = int(row["attempt_count"])
+                retry = (failure_class == "retryable" and attempts < MAX_AUTOMATIC_ATTEMPTS
+                         and row["cancel_requested_at"] is None)
+                status = ("cancelled" if row["cancel_requested_at"] is not None else
+                          "queued" if retry else "failed" if error else "completed")
+                delay = RETRY_DELAYS_SECONDS[min(max(0, attempts - 1), len(RETRY_DELAYS_SECONDS) - 1)]
+                db.execute(
+                    """UPDATE sofia_jobs SET status=?,result_json=?,
+                       error=CASE WHEN cancel_requested_at IS NOT NULL
+                         THEN 'Cancellation requested; worker stopped' ELSE ? END,
+                       failure_class=?,next_attempt_at=?,updated_at=?,
                        lease_owner=NULL,lease_expires_at=NULL
                        WHERE id=? AND status='running' AND lease_owner=? AND lease_expires_at>?""",
                     (status, json.dumps(result, default=str) if result is not None else None,
-                     error, now, job_id, worker_id, now),
+                     error, failure_class, now + delay if retry else None, now,
+                     job_id, worker_id, now),
                 )
                 db.commit()
-                return cursor.rowcount == 1
+                return True
         return await asyncio.to_thread(write)
 
     async def cancel(self, job_id: str, *, principal_id: str) -> bool:
