@@ -239,12 +239,14 @@ class DurableWorker:
                 if not all(isinstance(value, str) and value for value in key):
                     raise ValueError("Checkpoint contains an invalid completed agent identity")
                 completed_keys.add(key)
+            if len(completed_keys) != len(raw_completed):
+                raise ValueError("Checkpoint contains duplicate completed agent identities")
             known_keys = {(item["army_id"], item["agent_id"]) for item in plan_identity}
             if not completed_keys.issubset(known_keys):
                 raise ValueError("Checkpoint contains agents outside the current plan")
             raw_reports = checkpoint.get("reports", [])
-            if not isinstance(raw_reports, list):
-                raise ValueError("Checkpoint reports must be a list")
+            if not isinstance(raw_reports, list) or len(raw_reports) > 16:
+                raise ValueError("Checkpoint reports must be a list of at most 16 entries")
             report_by_key: dict[tuple[str, str], dict[str, str]] = {}
             for item in raw_reports:
                 if not isinstance(item, dict):
