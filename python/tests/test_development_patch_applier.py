@@ -1,0 +1,108 @@
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+
+import pytest
+
+from sofia_runtime.development_patch_applier import (
+    IsolatedPatchApplier,
+    IsolatedPatchApplyError,
+)
+
+
+def test_applies_create_update_delete_only_in_disposable_copy(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "keep.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (source / "remove.py").write_text("REMOVE = True\n", encoding="utf-8")
+    expected = hashlib.sha256(b"VALUE = 1\n").hexdigest()
+    expected_remove = hashlib.sha256(b"REMOVE = True\n").hexdigest()
+    applier = IsolatedPatchApplier()
+    result = applier.apply(source, {"edits": [
+        {"operation": "update", "path": "keep.py", "expected_sha256": expected,
+         "content": "VALUE = 2\n"},
+        {"operation": "create", "path": "new.py", "content": "NEW = True\n"},
+        {"operation": "delete", "path": "remove.py", "expected_sha256": expected_remove},
+    ]}, workspace_parent=tmp_path)
+
+    workspace = Path(result["workspace"])
+    assert result["applied"] is True
+    assert result["source_modified"] is False
+    assert (workspace / "keep.py").read_text(encoding="utf-8") == "VALUE = 2\n"
+    assert (workspace / "new.py").read_text(encoding="utf-8") == "NEW = True\n"
+    assert not (workspace / "remove.py").exists()
+    assert (source / "keep.py").read_text(encoding="utf-8") == "VALUE = 1\n"
+    assert (source / "remove.py").exists()
+    assert "--- a/keep.py" in result["diff"]
+    applier.cleanup(result)
+    assert not workspace.exists()
+
+
+def test_rejects_stale_hash_and_cleans_failed_workspace(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "app.py").write_text("old\n", encoding="utf-8")
+    applier = IsolatedPatchApplier()
+    with pytest.raises(IsolatedPatchApplyError, match="Stale file hash"):
+        applier.apply(source, {"edits": [
+            {"operation": "update", "path": "app.py", "expected_sha256": "0" * 64,
+             "content": "new\n"},
+        ]}, workspace_parent=tmp_path)
+    assert (source / "app.py").read_text(encoding="utf-8") == "old\n"
+    assert not list(tmp_path.glob("sofia-patch-*"))
+
+
+def test_rejects_create_overwrite_and_symlink_target(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "exists.py").write_text("x", encoding="utf-8")
+    (source / "real.py").write_text("safe", encoding="utf-8")
+    (source / "link.py").symlink_to(source / "real.py")
+    applier = IsolatedPatchApplier()
+
+    with pytest.raises(IsolatedPatchApplyError, match="already exists"):
+        applier.apply(source, {"edits": [
+            {"operation": "create", "path": "exists.py", "content": "y"},
+        ]}, workspace_parent=tmp_path)
+
+    # Symlinks are omitted from the snapshot, so an update cannot resolve to one.
+    with pytest.raises(IsolatedPatchApplyError, match="existing regular file"):
+        applier.apply(source, {"edits": [
+            {"operation": "update", "path": "link.py",
+             "expected_sha256": hashlib.sha256(b"safe").hexdigest(), "content": "changed"},
+        ]}, workspace_parent=tmp_path)
+
+
+def test_rejects_workspace_parent_inside_source(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    nested = source / "tmp"
+    nested.mkdir()
+    with pytest.raises(IsolatedPatchApplyError, match="inside source"):
+        IsolatedPatchApplier().apply(
+            source,
+            {"edits": [{"operation": "create", "path": "new.py", "content": "x"}]},
+            workspace_parent=nested,
+        )
+
+
+def test_enforces_source_snapshot_and_diff_limits(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "large.py").write_text("x" * 20, encoding="utf-8")
+    with pytest.raises(IsolatedPatchApplyError, match="snapshot"):
+        IsolatedPatchApplier(max_source_bytes=5).apply(
+            source, {"edits": [{"operation": "create", "path": "new.py", "content": "x"}]},
+            workspace_parent=tmp_path,
+        )
+
+    small_source = tmp_path / "small"
+    small_source.mkdir()
+    with pytest.raises(IsolatedPatchApplyError, match="diff"):
+        IsolatedPatchApplier(max_diff_bytes=1).apply(
+            small_source,
+            {"edits": [{"operation": "create", "path": "new.py", "content": "long content"}]},
+            workspace_parent=tmp_path,
+        )
+    assert not list(tmp_path.glob("sofia-patch-*"))
