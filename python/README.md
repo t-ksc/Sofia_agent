@@ -11,7 +11,7 @@ Python is the primary application/runtime target. Rust is a separate native core
 - Optional principal-scoped Capability Policy integrated into the Python Tool Gateway; Brain runs propagate principal and capability scope. Legacy ExecutionPolicy mode remains unchanged unless the host opts in.
 - Bounded Brain execution with dependency-ordered plans, cancellation, timeouts, state events, and execution limits.
 - Rust core crate with mirrored effect classification, SHA-256 helper, and unit tests; Python fallback remains available.
-- FastAPI liveness and readiness endpoints plus authenticated `POST /v1/runs`; execution requires an explicit Brain/tool gateway composition and `SOFIA_API_BEARER_TOKEN`.
+- FastAPI liveness/readiness, authenticated run endpoints, owner-scoped agent identity lifecycle (`POST/GET /v1/agents`, `PATCH /v1/agents/{id}/status`), and capability grant/revoke/audit APIs; agent records persist in SQLite.
 - Opt-in desktop host tools for screen capture, allowlisted app launch, and approved input control; authority is bound to a local host principal.
 - Versioned skill package registry and verified-only skill dispatcher with trusted approval checks, bounded execution, cancellation, and trace events.
 - Browser tool adapter with URL policy, bounded page operations, session cleanup, and a Playwright runtime that only launches through an explicitly verified SSRF-resistant egress proxy.
@@ -28,6 +28,10 @@ curl -X POST http://localhost:8000/v1/runs \
   -H "Content-Type: application/json" \
   -d '{"task":"Summarize the current project status"}'
 ```
+
+## Agent identity lifecycle
+
+Agent identities are registered under the authenticated `SOFIA_API_PRINCIPAL_ID`; request bodies cannot choose an owner. Statuses are `active`, `paused`, and terminal `revoked`. AgentArmy can register identities when constructed with the same `SQLiteAgentDirectory` used by the Worker. To enforce lifecycle at execution time, construct every DurableWorker with that directory pointed at the same persistent `agents.sqlite3` file; missing, paused, and revoked agent identities are denied before Brain execution. Keep this SQLite file on the persistent Railway volume and do not use separate ephemeral copies for API and workers.
 
 ## Still to port / verify
 
