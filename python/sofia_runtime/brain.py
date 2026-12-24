@@ -202,7 +202,7 @@ class SofiaBrain:
                             observation = {
                                 "step_id": step.id, "tool": step.call.tool, "ok": result.ok,
                                 "evidence_id": result.evidence_id, "data": result.data, "error": result.error,
-                                "replan_count": replans,
+                                "outcome": result.outcome, "replan_count": replans,
                             }
                         except TimeoutError:
                             # The tool may have committed an external side effect before timing out.
@@ -243,6 +243,10 @@ class SofiaBrain:
                                     # failed and its fingerprint stays reserved.
                                     pass
                         observations.append(observation)
+                        if not observation["ok"] and observation.get("outcome") == "not_started":
+                            # The gateway proved this was rejected before tool execution;
+                            # it is safe to release the attempt reservation for replanning.
+                            attempted_effects.discard(effect_key)
                         if not observation["ok"]:
                             failure = observation
                             break
