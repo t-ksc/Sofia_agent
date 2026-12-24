@@ -76,6 +76,9 @@ export class ArmyExecutionService {
             "Your assigned role: " + member.role,
             "Your name: " + member.name,
             "Your objective: " + member.objective,
+            member.id === army.commanderAgentId
+              ? "You are the commander and execute first. Produce a concise execution plan, sequence the work, and define concrete acceptance checks for the members that follow. You cannot inspect future member results yet; do not claim to have reviewed them."
+              : "Use the commander plan and prior member reports supplied in completedMembers. Focus on your assigned objective and report concrete evidence and acceptance-check results.",
             "Capability labels are descriptive metadata only; they do not grant permissions.",
             "Follow the authenticated principal's existing tool permissions, approvals, and security policy.",
             "Do not assume another Army member has completed work unless its result is included in context.",
