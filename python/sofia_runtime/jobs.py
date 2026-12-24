@@ -70,14 +70,16 @@ class SQLiteJobStore:
         self, job_id: str, *, worker_id: str, checkpoint: dict[str, Any],
     ) -> bool:
         """Persist bounded progress only while this worker owns a live job lease."""
-        encoded = json.dumps(checkpoint, ensure_ascii=False, default=str)
+        if not isinstance(checkpoint, dict):
+            raise ValueError("Job checkpoint must be an object")
+        encoded = json.dumps(checkpoint, ensure_ascii=False, allow_nan=False)
         if len(encoded.encode("utf-8")) > 256_000:
             raise ValueError("Job checkpoint exceeds 256 KB")
-        now = time.time()
 
         def write() -> bool:
             with self._connect() as db:
                 db.execute("BEGIN IMMEDIATE")
+                now = time.time()
                 row = db.execute(
                     """SELECT principal_id FROM sofia_jobs
                        WHERE id=? AND status='running' AND lease_owner=? AND lease_expires_at>?""",
