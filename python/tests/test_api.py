@@ -288,3 +288,67 @@ def test_agent_team_api_supports_automatic_role_and_label_based_assignment(tmp_p
     jobs = asyncio.run(store.list(principal_id="test-owner", limit=10))
     assert len(jobs) == 1
     assert jobs[0]["execution_principal_id"] == "python-worker"
+
+
+
+def test_recovery_advice_api_is_owner_scoped_read_only_and_conservative(tmp_path):
+    import asyncio
+    from sofia_runtime.army import AgentArmy
+    from sofia_runtime.jobs import SQLiteJobStore
+
+    store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+    army = AgentArmy(store)
+    app = create_app(settings(state_dir=str(tmp_path)), brain=FakeBrain(), agent_army=army)
+    client = TestClient(app)
+    headers = {"Authorization": "Bearer test-token"}
+
+    job = asyncio.run(store.submit(
+        "retry this safely", principal_id="test-owner", retry_safe=True,
+    ))
+    claimed = asyncio.run(store.claim_next(worker_id="worker-1"))
+    assert claimed["id"] == job["id"]
+    assert asyncio.run(store.finish(
+        job["id"], worker_id="worker-1", error="service temporarily unavailable",
+    ))
+
+    response = client.post(
+        f"/v1/jobs/{job['id']}/recovery-advice",
+        headers=headers,
+        json={"effect_state": "none_confirmed"},
+    )
+    assert response.status_code == 200
+    proposal = response.json()
+    assert proposal["action"] == "retry_same_agent"
+    assert proposal["requires_owner_approval"] is True
+    assert proposal["safe_to_execute_automatically"] is False
+    assert asyncio.run(store.get(job["id"]))["status"] == "failed"
+
+    assert client.post(
+        f"/v1/jobs/{job['id']}/recovery-advice",
+        headers=headers,
+        json={"effect_state": "none_confirmed", "principal_id": "other-owner"},
+    ).status_code == 422
+    assert client.post(
+        f"/v1/jobs/{job['id']}/recovery-advice",
+        headers=headers,
+        json={"effect_state": "made_up"},
+    ).status_code == 422
+
+    other = asyncio.run(store.submit(
+        "private job", principal_id="different-owner", retry_safe=True,
+    ))
+    assert client.post(
+        f"/v1/jobs/{other['id']}/recovery-advice",
+        headers=headers,
+        json={"effect_state": "none_confirmed"},
+    ).status_code == 404
+
+
+def test_recovery_advice_api_requires_durable_job_store(tmp_path):
+    app = create_app(settings(state_dir=str(tmp_path)), brain=FakeBrain())
+    response = TestClient(app).post(
+        "/v1/jobs/job-id/recovery-advice",
+        headers={"Authorization": "Bearer test-token"},
+        json={},
+    )
+    assert response.status_code == 503
