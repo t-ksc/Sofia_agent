@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     api_bearer_token: SecretStr = SecretStr("")
     audit_secret: SecretStr = SecretStr("")
     api_principal_id: str = "api-client"
+    development_owner_token: SecretStr = SecretStr("")
 
     model_provider: str = "openai-compatible"
     model_base_url: str = ""
