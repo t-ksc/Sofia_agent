@@ -732,12 +732,13 @@ export class SofiaBrain {
       // after Chromium committed the document). Reconcile through a separate,
       // read-only observation before classifying the side effect as uncertain.
       // Never replay navigation automatically: only accept an exact URL match.
+      const navigationPageId = step.call.input.pageId ?? step.call.input.page_id;
       if ((step.call.tool === "browser.goto" || step.call.tool === "browser.navigate") &&
-          typeof step.call.input.pageId === "string" &&
+          typeof navigationPageId === "string" &&
           typeof step.call.input.url === "string") {
         try {
           const observed = await this.dependencies.tools.execute(
-            { tool: "browser.observe", input: { pageId: step.call.input.pageId } },
+            { tool: "browser.observe", input: { pageId: navigationPageId } },
             {
               runId: this.runId,
               ...(principalId ? { principalId } : {}),
@@ -780,11 +781,11 @@ export class SofiaBrain {
     // when the browser has already committed the requested navigation.
     if (!result.ok && result.outcome !== "not_started" && result.outcome !== "safe_to_retry" &&
         (step.call.tool === "browser.goto" || step.call.tool === "browser.navigate") &&
-        typeof step.call.input.pageId === "string" &&
+        typeof (step.call.input.pageId ?? step.call.input.page_id) === "string" &&
         typeof step.call.input.url === "string") {
       try {
         const observed = await this.dependencies.tools.execute(
-          { tool: "browser.observe", input: { pageId: step.call.input.pageId } },
+          { tool: "browser.observe", input: { pageId: String(step.call.input.pageId ?? step.call.input.page_id) } },
           {
             runId: this.runId,
             ...(principalId ? { principalId } : {}),
