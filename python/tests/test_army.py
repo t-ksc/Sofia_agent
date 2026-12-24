@@ -392,3 +392,32 @@ def test_scheduler_excludes_stale_inactive_and_overloaded_candidates():
         max_agent_load=4,
     )
     assert selected.agent_id == "ready"
+
+
+
+@pytest.mark.asyncio
+async def test_team_status_exposes_ready_and_dependency_waiting_tasks(tmp_path):
+    from sofia_runtime.jobs import SQLiteJobStore
+
+    store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+    army = AgentArmy(store)
+    result = await army.create_team(
+        owner_principal_id="owner",
+        parent_policy=CapabilityPolicy(),
+        agents=(
+            AgentSpec("lead", "Coordinator"),
+            AgentSpec("worker", "Builder", parent_agent_id="lead"),
+        ),
+        tasks=(
+            AgentTask("lead", "Plan", task_key="plan"),
+            AgentTask("worker", "Implement", task_key="implement", depends_on=("plan",)),
+            AgentTask("worker", "Review", task_key="review", depends_on=("implement",)),
+        ),
+    )
+    status = await army.get_team_status(
+        owner_principal_id="owner", team_id=result.team_id,
+    )
+    assert status["orchestration"]["ready_queued"] == 1
+    assert status["orchestration"]["waiting_dependencies"] == 2
+    assert status["orchestration"]["failed_dependencies"] == 0
+    assert len(status["orchestration"]["dependency_details"]) == 2
