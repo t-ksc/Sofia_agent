@@ -251,3 +251,25 @@ principal and only for failed jobs. It is read-only: it does not requeue,
 reassign, compensate, or execute work. Every proposal requires owner approval.
 The existing durable queue remains responsible for bounded retry rules and
 explicit reconciliation before uncertain jobs can be replayed.
+
+
+### Recovery advice API
+
+When the durable AgentArmy is configured, the authenticated owner can request
+read-only recovery advice for a failed job:
+
+```http
+POST /v1/jobs/{job_id}/recovery-advice
+Authorization: Bearer <owner-token>
+Content-Type: application/json
+
+{"effect_state": "unknown", "failed_agent_unavailable": false}
+```
+
+The owner identity is taken from trusted API configuration; request bodies cannot
+override it. Unknown side-effect state is the default. The API deliberately does
+not accept a client assertion that a checkpoint exists: checkpoint availability
+must be verified by a trusted server-side checkpoint store before resume advice
+can be offered. Cross-owner and nonexistent jobs both return 404. This endpoint
+only returns a proposal; every proposal requires owner approval and no job state
+is changed, retried, reassigned, or executed.
