@@ -101,6 +101,8 @@ class DevelopmentProposalEngine:
                 "evidence": evidence_payload,
             }, ensure_ascii=False)},
         ], temperature=0.0, max_tokens=5000)
+        if not isinstance(raw, str) or len(raw) > 128_000:
+            raise ProposalError("Proposal provider output is missing or exceeds the response limit")
         try:
             parsed = json.loads(raw.strip())
         except (TypeError, ValueError) as exc:
@@ -126,7 +128,7 @@ class DevelopmentProposalEngine:
                 raise ProposalError(f"Proposal {field} must be a bounded non-empty list")
             return [_bounded_text(item, field, maximum_length) for item in values]
         risk = parsed.get("risk_level")
-        if risk not in {"low", "medium", "high", "critical"}:
+        if not isinstance(risk, str) or risk not in {"low", "medium", "high", "critical"}:
             raise ProposalError("Proposal risk_level is invalid")
         return {
             "proposal_id": str(uuid.uuid4()),
