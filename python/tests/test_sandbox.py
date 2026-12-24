@@ -15,6 +15,8 @@ def _runner(tmp_path: Path) -> BubblewrapProcessRunner:
     prlimit = tmp_path / "prlimit"
     bwrap.write_text("placeholder", encoding="utf-8")
     prlimit.write_text("placeholder", encoding="utf-8")
+    bwrap.chmod(0o755)
+    prlimit.chmod(0o755)
     return BubblewrapProcessRunner(
         bwrap_path=str(bwrap),
         prlimit_path=str(prlimit),
@@ -45,6 +47,7 @@ def test_sandbox_never_grants_network_to_shell(tmp_path):
 def test_sandbox_rejects_missing_bwrap(tmp_path):
     prlimit = tmp_path / "prlimit"
     prlimit.write_text("placeholder", encoding="utf-8")
+    prlimit.chmod(0o755)
     with pytest.raises(SandboxUnavailableError, match="Bubblewrap"):
         BubblewrapProcessRunner(
             bwrap_path=str(tmp_path / "missing-bwrap"),
