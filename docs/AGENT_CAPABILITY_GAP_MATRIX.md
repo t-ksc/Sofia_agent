@@ -46,6 +46,15 @@ Evidence:
 
 The documented Brain lifecycle is `understand -> plan -> execute -> observe -> verify -> diagnose -> repair`. The README describes a central tool registry/policy gateway, persisted learned skills, a Playwright browser runtime, durable jobs/checkpoints, profiles/templates, an evaluation runner, and a model-agnostic API.
 
+## Bounded specialist-team implementation
+
+The current Brain previously delegated one specialist at a time. The capability-freedom branch adds a bounded parallel specialist team for recovery analysis:
+- Lead specialist selected from the task/failure category, plus security and verification perspectives.
+- Maximum three concurrent specialists by default, further capped by the remaining Brain model-call budget.
+- All specialists receive the same run-scoped cancellation signal; a failed specialist cancels sibling work.
+- Specialist outputs are advisory. Only the lead may submit a proposed action, and the primary Brain validates it against the live tool catalog before ToolGateway execution.
+- This is a bounded specialist council, not yet an unrestricted user-configurable Agent Army. Persistent team definitions, independent per-agent budgets, durable shared traces, conflict resolution, and multi-worker scheduling remain future work.
+
 ## Capability matrix
 
 | Capability | Current evidence in Sofia | Maturity assessment | Gap / risk to close | Priority |
@@ -58,7 +67,7 @@ The documented Brain lifecycle is `understand -> plan -> execute -> observe -> v
 | Codebase understanding and editing | README documents repository intelligence and edit engine | Foundation documented | Validate multi-file edits with baseline tests, minimal diffs, rollback, and no success report until tests/verification pass | P0 |
 | Skills and learning | README documents built-in and persisted learned skills; platform includes skills and evaluation runner | Platform foundation documented; learning quality unproven | Add confidence calibration, outcome history, failure memory, ranking, versioning and rollback; promote skills only after evaluation | P1 |
 | Persistent memory | PR #90 makes project-memory storage location configurable; existing tests cover persistence across store instances and prompt-injection filtering | Local persistence is available when configured, but multi-process consistency, retention/deletion policy, and learning quality remain unproven | Add scoped memory for user/project/task, provenance, freshness, retrieval tests, deletion controls, concurrency guarantees, and protection against prompt injection in stored content | P1 |
-| Multi-agent delegation | PR list and README establish profiles/templates, but not proof of reliable general delegation | Not yet proven as production-grade capability | Implement bounded delegation with explicit task contracts, per-agent budgets, shared trace, conflict handling, cancellation and final independent review | P1 |
+| Multi-agent delegation | Brain now runs a bounded parallel specialist team (lead + security + tester/explorer) under the remaining model-call budget; sibling cancellation and live-catalog proposal validation are implemented | Specialist council foundation; not yet a general-purpose production Agent Army | Add user-defined team templates, per-agent token/tool/time budgets, durable shared traces, conflict resolution, queue scheduling, independent final review and cross-process recovery | P1 |
 | Computer / desktop operation | README links a permission-gated local runtime foundation; PR #11 describes native driver and pairing primitives | Foundation only; not a complete installed desktop agent | Complete authenticated loopback transport, installer/service lifecycle, revocation, platform permission tests and hands-on Windows/macOS/Linux validation. Do not expose a local driver directly on a public API | P1 |
 | Security and permissions | PRs #71, #82–#83, #85–#87 and #90 strengthen environment allowlisting, reserved tool effects, Brain input validation, job ownership, and private persisted state; PR #74/#77 test Docker and browser egress boundaries | Important guards are covered by targeted tests; Docker is opt-in, direct process mode is not OS isolation, and Windows file ACLs/host egress still need target-environment validation | Keep host/container egress policy; validate Docker daemon/image provenance; add full negative tests for every privileged tool, approval denial, revocation, cross-user access, and Windows ACL behavior | P0 |
 | Mobile/browser clients and streaming | README documents async runs, polling, cancellation, SSE and CORS | API surface documented; integration E2E not proven here | Test disconnect/reconnect, sleep/background, cancellation, CORS/auth, and ensure privileged API keys remain server-side | P1 |
