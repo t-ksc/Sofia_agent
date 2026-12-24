@@ -135,8 +135,24 @@ def create_browser_tools(runtime: BrowserRuntime) -> list[SofiaTool]:
             raise ValueError("Browser session is not open for this run")
         return state
 
-    async def open_page(_input: dict[str, Any], context: ToolContext) -> Any:
-        return await state_for(context, create=True).open()
+    async def open_page(input: dict[str, Any], context: ToolContext) -> Any:
+        state = state_for(context, create=True)
+        result = await state.open()
+        target = input.get("url")
+        if target:
+            page = state.page(result["page_id"])
+            await page.goto(validate_public_http_url(target))
+            result.update({"url": await page.url(), "title": await page.title()})
+        return result
+
+    async def list_pages(_input: dict[str, Any], context: ToolContext) -> Any:
+        state = state_for(context)
+        assert state.pages is not None
+        pages = []
+        for page_id, page in list(state.pages.items()):
+            pages.append({"page_id": page_id, "url": await page.url(),
+                          "title": await page.title()})
+        return {"pages": pages, "count": len(pages)}
 
     async def navigate(input: dict[str, Any], context: ToolContext) -> Any:
         target = validate_public_http_url(input["url"])
@@ -280,8 +296,11 @@ def create_browser_tools(runtime: BrowserRuntime) -> list[SofiaTool]:
     page_id = {"type": "string", "minLength": 1, "maxLength": 128}
     selector = {"type": "string", "minLength": 1, "maxLength": 2048}
     return [
-        SofiaTool("browser.open", "Open an isolated browser page through protected egress.",
-                  schema({}), open_page, (ToolEffect.BROWSER, ToolEffect.NETWORK)),
+        SofiaTool("browser.open", "Open an isolated browser page, optionally navigating to a public URL.",
+                  schema({"url": {"type": "string", "minLength": 1, "maxLength": 8192}}),
+                  open_page, (ToolEffect.BROWSER, ToolEffect.NETWORK)),
+        SofiaTool("browser.pages", "List all open pages in the current isolated browser session.",
+                  schema({}), list_pages, (ToolEffect.BROWSER, ToolEffect.NETWORK)),
         SofiaTool("browser.goto", "Navigate a browser page to a public HTTP(S) URL.",
                   schema({"page_id": page_id, "url": {"type": "string", "minLength": 1, "maxLength": 8192}},
                          ["page_id", "url"]), navigate, (ToolEffect.BROWSER, ToolEffect.NETWORK)),
