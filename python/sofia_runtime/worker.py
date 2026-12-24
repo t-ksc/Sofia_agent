@@ -37,6 +37,7 @@ class DurableWorker:
         agent_directory: SQLiteAgentDirectory | None = None,
         worker_labels: tuple[str, ...] = (),
         worker_capacity: ResourceVector | None = None,
+        resource_pool_id: str | None = None,
     ) -> None:
         if lease_seconds <= 0:
             raise ValueError("lease_seconds must be positive")
@@ -58,6 +59,9 @@ class DurableWorker:
         if worker_capacity is not None and not isinstance(worker_capacity, ResourceVector):
             raise ValueError("worker_capacity must be a ResourceVector")
         self.worker_capacity = worker_capacity or ResourceVector()
+        self.resource_pool_id = resource_pool_id or self.worker_id
+        if not isinstance(self.resource_pool_id, str) or not self.resource_pool_id.strip():
+            raise ValueError("resource_pool_id must be a non-empty string")
         capability_configured = any((
             capability_registry is not None,
             owner_principal_id is not None,
@@ -83,6 +87,7 @@ class DurableWorker:
             worker_id=self.worker_id, lease_seconds=self.lease_seconds,
             worker_labels=self.worker_labels,
             worker_capacity=self.worker_capacity,
+            resource_pool_id=self.resource_pool_id,
         )
         if job is None:
             return None
