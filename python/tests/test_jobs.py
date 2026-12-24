@@ -566,6 +566,9 @@ def test_job_checkpoint_is_durable_owner_scoped_and_requires_live_lease(tmp_path
             checkpoint={"completed_agents": [{"army_id": "root", "agent_id": "lead"}]},
         )
         assert await store.claim(job["id"], worker_id="worker-a", lease_seconds=60)
+        assert not await store.save_checkpoint(
+            job["id"], worker_id="worker-b", checkpoint={"wrong_worker": True},
+        )
         checkpoint = {
             "version": 1,
             "completed_agents": [{"army_id": "root", "agent_id": "lead"}],
