@@ -9,7 +9,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Mapping, Protocol, Sequence
 
-from .security import ExecutionPolicy, ToolEffect, assert_tool_allowed, effective_tool_effects
+from .security import (ExecutionPolicy, ToolEffect, assert_network_url_allowed,
+                       assert_tool_allowed, effective_tool_effects)
 
 
 @dataclass(slots=True)
@@ -144,6 +145,8 @@ class RegistryToolGateway:
             permission = assert_tool_allowed(self.policy, name, effects)
             frozen_input = copy.deepcopy(dict(raw_input))
             validate_tool_input(tool.input_schema, frozen_input)
+            if ToolEffect.NETWORK in effects and isinstance(frozen_input.get("url"), str):
+                assert_network_url_allowed(frozen_input["url"], self.policy.allowed_hosts)
             input_hash = hashlib.sha256(json.dumps(
                 frozen_input, sort_keys=True, separators=(",", ":"), default=str
             ).encode()).hexdigest()
