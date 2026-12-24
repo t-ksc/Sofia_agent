@@ -259,3 +259,18 @@ def test_durable_worker_uses_trusted_agent_identity_and_scope(tmp_path) -> None:
         persisted = await store.get(records[0]["id"])
         assert persisted["principal_id"] == "owner"
     asyncio.run(scenario())
+
+
+def test_list_team_returns_all_and_only_owner_scoped_team_jobs(tmp_path):
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        await store.submit_many([
+            {"task": "first", "principal_id": "owner", "payload": {"team_id": "team-a", "agent_id": "a"}},
+            {"task": "second", "principal_id": "owner", "payload": {"team_id": "team-a", "agent_id": "b"}},
+            {"task": "other", "principal_id": "owner", "payload": {"team_id": "team-b", "agent_id": "c"}},
+            {"task": "private", "principal_id": "other", "payload": {"team_id": "team-a", "agent_id": "x"}},
+        ])
+        jobs = await store.list_team(principal_id="owner", team_id="team-a")
+        assert len(jobs) == 2
+        assert {item["task"] for item in jobs} == {"first", "second"}
+    asyncio.run(scenario())
