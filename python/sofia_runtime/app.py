@@ -179,7 +179,9 @@ def create_app(
         principal_id = event["principal_id"]
         reservation_id = event["reservation_id"]
         try:
-            await get_budget_ledger().reserve(
+            ledger = get_budget_ledger()
+            await ledger.ensure_default_policy(principal_id)
+            await ledger.reserve(
                 owner_id=principal_id,
                 reservation_id=reservation_id,
                 request_units=1,
