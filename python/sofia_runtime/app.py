@@ -86,17 +86,11 @@ def create_app(
     application.state.capability_registry = grants_registry
 
     if gateway is not None and owner_capability_policy is not None:
-        async def load_current_capability_policy() -> CapabilityPolicy:
-            # Re-read durable grants for every tool call. Revocations and expiry
-            # therefore affect the next authorization decision without a restart.
-            dynamic_policy = await grants_registry.policy_for_owner(
-                runtime_settings.api_principal_id
-            )
-            return CapabilityPolicy(
-                tuple(owner_capability_policy.grants) + tuple(dynamic_policy.grants)
-            )
-
-        gateway.capability_policy_provider = load_current_capability_policy
+        grants_registry.attach_policy_provider(
+            gateway,
+            owner_principal_id=runtime_settings.api_principal_id,
+            base_policy=owner_capability_policy,
+        )
 
     def authenticate(authorization: str | None) -> None:
         expected = runtime_settings.api_bearer_token.get_secret_value()
