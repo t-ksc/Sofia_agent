@@ -4,10 +4,15 @@ import {describe,it} from "node:test";
 import assert from "node:assert/strict";
 import {issueCapability,verifyCapability} from "../src/security/capability.js";
 import {ReplayProtector,signAgentMessage,verifyAgentMessage} from "../src/security/agent-message.js";
-import {assertSecurityConfiguration,loadExecutionPolicyFromEnv} from "../src/security/policy.js";
+import {assertSecurityConfiguration,defaultPolicy,loadExecutionPolicyFromEnv} from "../src/security/policy.js";
 import {SecurityController} from "../src/security/controller.js";
 
 describe("advanced security",()=>{
+ it("enables isolated browser capability by default without enabling unrestricted network or shell",()=>{
+  assert.equal(defaultPolicy.allowBrowser,true);
+  assert.equal(defaultPolicy.allowNetwork,false);
+  assert.equal(defaultPolicy.allowShell,false);
+ });
  it("aborts active operations when the kill switch activates",()=>{
   const security=new SecurityController();
   const parent=new AbortController();
