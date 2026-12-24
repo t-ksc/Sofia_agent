@@ -34,6 +34,7 @@ class DurableWorker:
         owner_principal_id: str | None = None,
         owner_capability_policy: CapabilityPolicy | None = None,
         agent_directory: SQLiteAgentDirectory | None = None,
+        worker_labels: tuple[str, ...] = (),
     ) -> None:
         if lease_seconds <= 0:
             raise ValueError("lease_seconds must be positive")
@@ -46,6 +47,12 @@ class DurableWorker:
         self.lease_seconds = lease_seconds
         self.heartbeat_interval = interval
         self.agent_directory = agent_directory
+        if not isinstance(worker_labels, tuple) or len(worker_labels) > 32 or any(
+            not isinstance(label, str) or not label.strip() or len(label) > 64
+            for label in worker_labels
+        ):
+            raise ValueError("worker_labels must be a tuple of up to 32 non-empty labels")
+        self.worker_labels = tuple(sorted(set(worker_labels)))
         capability_configured = any((
             capability_registry is not None,
             owner_principal_id is not None,
@@ -69,6 +76,7 @@ class DurableWorker:
     async def run_once(self) -> dict[str, Any] | None:
         job = await self.store.claim_next(
             worker_id=self.worker_id, lease_seconds=self.lease_seconds,
+            worker_labels=self.worker_labels,
         )
         if job is None:
             return None
