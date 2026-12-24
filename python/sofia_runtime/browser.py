@@ -230,11 +230,21 @@ def create_browser_tools(runtime: BrowserRuntime) -> list[SofiaTool]:
         filename = input["filename"].replace("\\\\", "/").split("/")[-1]
         if not filename or filename in {".", ".."} or not re.fullmatch(r"[\\w. -]{1,180}", filename):
             raise ValueError("Upload filename contains unsupported characters")
-        raw = base64.b64decode(input["content_base64"], validate=True)
+        workspace_path = input.get("workspace_path")
+        if workspace_path:
+            workspace = context.runtime
+            if workspace is None or not hasattr(workspace, "read_bytes"):
+                raise RuntimeError("Workspace file transfer is unavailable in this runtime")
+            raw = await workspace.read_bytes(workspace_path, max_bytes=10 * 1024 * 1024)
+            content_base64 = base64.b64encode(raw).decode("ascii")
+        else:
+            content_base64 = input.get("content_base64", "")
+            raw = base64.b64decode(content_base64, validate=True)
         if len(raw) > 10 * 1024 * 1024:
             raise ValueError("Browser upload exceeds the 10 MiB tool limit")
-        await state_for(context).page(input["page_id"]).upload(input["selector"], filename, input["content_base64"])
-        return {"ok": True, "filename": filename, "size_bytes": len(raw)}
+        await state_for(context).page(input["page_id"]).upload(input["selector"], filename, content_base64)
+        return {"ok": True, "filename": filename, "size_bytes": len(raw),
+                "source": "workspace" if workspace_path else "inline"}
 
     async def screenshot(input: dict[str, Any], context: ToolContext) -> Any:
         return {"image_base64": await state_for(context).page(input["page_id"]).screenshot(), "media_type": "image/png"}
@@ -321,8 +331,9 @@ def create_browser_tools(runtime: BrowserRuntime) -> list[SofiaTool]:
         SofiaTool("browser.upload", "Upload a bounded base64 file to a page file input.",
                   schema({"page_id": page_id, "selector": selector,
                           "filename": {"type": "string", "minLength": 1, "maxLength": 180},
-                          "content_base64": {"type": "string", "maxLength": 14_000_000}},
-                         ["page_id", "selector", "filename", "content_base64"]),
+                          "content_base64": {"type": "string", "maxLength": 14_000_000},
+                          "workspace_path": {"type": "string", "minLength": 1, "maxLength": 1024}},
+                         ["page_id", "selector", "filename"]),
                   upload, (ToolEffect.BROWSER, ToolEffect.NETWORK, ToolEffect.WRITE)),
         SofiaTool("browser.screenshot", "Capture the current browser page as a PNG image.",
                   schema({"page_id": page_id}, ["page_id"]), screenshot, (ToolEffect.BROWSER, ToolEffect.NETWORK)),
