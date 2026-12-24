@@ -111,16 +111,11 @@ export SOFIA_STATE_DIR=/var/lib/sofia
 
 Sofia creates separate store directories under that root and restricts local state files/directories on POSIX systems. Keep the directory on a persistent volume with appropriate OS permissions and backups. The file-backed runtime is still intended for a single active process; use a transactional shared store/queue before horizontally scaling workers.
 
-### Enable browser automation
+### Browser automation (ready by default)
 
-Browser access is disabled by default. To opt in:
+Browser capability is enabled by the server policy by default; users do not need to add `SOFIA_ALLOW_BROWSER` or enable unrestricted network access. The official Playwright container image includes Chromium. Set `SOFIA_ALLOW_BROWSER=false` only when an operator intentionally wants to disable browser capability.
 
-```bash
-export SOFIA_ALLOW_BROWSER=true
-npx playwright install chromium
-```
-
-Only enable browser capability in environments where its permissions and policy are configured appropriately. Playwright traffic is routed through a local egress proxy that validates DNS answers and connects to the selected numeric IP, blocks private/internal destinations, and limits web traffic to HTTP port 80 and HTTPS port 443. Chromium QUIC and non-proxied WebRTC UDP are disabled to reduce direct-network bypasses. Sites that require non-standard ports may not work. Keep host/container egress controls enabled for defense in depth.
+Browser traffic is routed through a local egress proxy that validates DNS answers and connects to the selected numeric IP, blocks private/internal destinations, and limits web traffic to HTTP port 80 and HTTPS port 443. Chromium QUIC and non-proxied WebRTC UDP are disabled to reduce direct-network bypasses. Sites that require non-standard ports may not work. Keep host/container egress controls enabled for defense in depth.
 
 ## `> API — reconnectable runs`
 
