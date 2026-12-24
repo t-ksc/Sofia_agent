@@ -318,7 +318,16 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
           return json(res, 400, { error: "invalid_self_development_request" }, origin, config);
         }
         const controller = new AbortController();
-        req.on("aborted", () => controller.abort(new Error("Owner request aborted.")));
+        const abortOnDisconnect = () => {
+          if (!res.writableEnded && !controller.signal.aborted) {
+            controller.abort(new Error("Owner request disconnected."));
+          }
+        };
+        const abortOnRequest = () => {
+          if (!controller.signal.aborted) controller.abort(new Error("Owner request aborted."));
+        };
+        req.once("aborted", abortOnRequest);
+        res.once("close", abortOnDisconnect);
         try {
           const service = createOwnerOnlyDevelopmentService({
             ownerSubject: selfDevelopment.ownerKeyId,
@@ -329,11 +338,16 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
             issueId: input.issueId,
             ...(typeof input.runId === "string" ? { runId: input.runId } : {}),
           }, controller.signal);
+          if (res.destroyed) return;
           return json(res, 200, { result }, origin, config);
         } catch (error) {
+          if (res.destroyed) return;
           const message = error instanceof Error ? error.message : "Self-development request failed.";
           if (message.startsWith("Forbidden:")) return json(res, 403, { error: "forbidden" }, origin, config);
           return json(res, 400, { error: "self_development_rejected" }, origin, config);
+        } finally {
+          req.off("aborted", abortOnRequest);
+          res.off("close", abortOnDisconnect);
         }
       }
       const isMemoryRequest = requestUrl.pathname === "/v1/memory" || requestUrl.pathname.startsWith("/v1/memory/");
