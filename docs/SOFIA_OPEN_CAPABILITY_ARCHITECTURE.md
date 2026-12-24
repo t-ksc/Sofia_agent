@@ -48,6 +48,29 @@ approval handling, cancellation, timeouts, audit events, and tool-specific
 sandbox/network controls remain in force. This does not silently enable any
 integration: a tool must still be registered and its host adapter configured.
 
+## Agent Army and worker identity propagation
+
+`python/sofia_runtime/army.py` adds a bounded coordinator over the existing
+`SQLiteJobStore` and `DurableWorker` execution path. Team submission validates
+all agents, scopes, and requested grants before inserting the team's jobs in one
+SQLite transaction. A failed batch therefore does not leave a partially-created
+team.
+
+Durable job ownership remains the authenticated owner principal for owner-scoped
+job listing and cancellation. The selected agent's execution principal and
+capability scope are stored in dedicated job columns, not trusted from arbitrary
+task payload fields. `DurableWorker` passes those trusted fields to
+`SofiaBrain.run`, and the existing Tool Gateway evaluates the agent principal
+against the aggregate delegated policy returned by `AgentArmy.create_team`.
+The host must inject that policy into the worker's gateway.
+
+This is a runtime foundation, not yet the production API composition: an
+authenticated owner-facing endpoint and durable grant lifecycle (create,
+revoke, expiry, audit history) still need to be wired before exposing team
+creation to external users. Worker process count remains the deployment-level
+concurrency control; the Army's async helper only bounds operations explicitly
+submitted to it.
+
 ## Integration sequence
 
 - Add an owner-facing grant management API with authenticated principal
