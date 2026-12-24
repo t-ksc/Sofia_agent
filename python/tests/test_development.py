@@ -104,6 +104,10 @@ async def test_patch_approval_verification_is_owner_scoped_and_state_bound(tmp_p
     await store.bind_patch_proposal(
         task["id"], owner_id="owner-a", artifact_sha256=digest,
     )
+    with pytest.raises(DevelopmentTaskError, match="different patch artifact"):
+        await store.bind_patch_proposal(
+            task["id"], owner_id="owner-a", artifact_sha256="b" * 64,
+        )
     assert not await store.verify_patch_approval(
         task["id"], owner_id="owner-a", approved_by="owner-a",
         artifact_sha256=digest,
