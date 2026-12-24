@@ -116,8 +116,8 @@ class SQLiteJobStore:
                               checkpoint: dict[str, Any]) -> bool:
         """Persist a bounded worker checkpoint while its lease is still valid."""
         encoded = json.dumps(checkpoint, ensure_ascii=False, default=str)
-        if len(encoded.encode("utf-8")) > 256 * 1024:
-            raise ValueError("Job checkpoint exceeds the 256 KiB limit")
+        if len(encoded.encode("utf-8")) > 2 * 1024 * 1024:
+            raise ValueError("Job checkpoint exceeds the 2 MiB limit")
         now = time.time()
         def write() -> bool:
             with self._connect() as db:
@@ -151,11 +151,14 @@ class SQLiteJobStore:
                     except (TypeError, json.JSONDecodeError):
                         checkpoint = {}
                     if checkpoint.get("phase") == "brain_completed" and "result" in checkpoint:
+                        recovery_error = checkpoint.get("error")
+                        recovery_status = "failed" if recovery_error else "completed"
                         db.execute(
-                            """UPDATE sofia_jobs SET status='completed',result_json=?,updated_at=?,
-                               lease_owner=NULL,lease_expires_at=NULL,error=NULL
+                            """UPDATE sofia_jobs SET status=?,result_json=?,updated_at=?,
+                               lease_owner=NULL,lease_expires_at=NULL,error=?
                                WHERE id=? AND status='running'""",
-                            (json.dumps(checkpoint["result"], default=str), now, item["id"]),
+                            (recovery_status, json.dumps(checkpoint["result"], default=str),
+                             now, recovery_error, item["id"]),
                         )
                     else:
                         checkpoint.update({
