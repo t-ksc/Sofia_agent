@@ -78,7 +78,7 @@ def test_brain_requires_verifier_to_claim_verified_success() -> None:
 
 
 def test_brain_fails_when_verifier_rejects_result() -> None:
-    from sofia_runtime.brain import VerificationResult
+    from sofia_runtime.brain import BrainLimits, VerificationResult
 
     class RejectingVerifier:
         async def verify(self, task, plan, observations):
@@ -94,11 +94,12 @@ def test_brain_fails_when_verifier_rejects_result() -> None:
     gateway = RegistryToolGateway(registry=ToolRegistry([tool]), policy=ExecutionPolicy())
     result = asyncio.run(SofiaBrain(
         planner=Planner(), gateway=gateway, verifier=RejectingVerifier(),
+        limits=BrainLimits(max_replans=0),
     ).run("inspect README"))
     assert not result.completed
     assert not result.verified
     assert result.state.value == "failed"
-    assert result.summary == "Verification failed: Expected output was not found"
+    assert "Expected output was not found" in result.summary
 
 
 def test_brain_replans_after_tool_failure_with_bounded_recovery() -> None:
@@ -483,3 +484,83 @@ def test_brain_cancellation_interrupts_recovery_planner() -> None:
         assert planner.recovery_stopped.is_set()
 
     asyncio.run(scenario())
+
+
+
+def test_brain_does_not_mark_empty_recovery_plan_as_completed_after_tool_failure() -> None:
+    from sofia_runtime.brain import BrainLimits
+
+    class EmptyRecoveryPlanner:
+        def __init__(self):
+            self.calls = 0
+
+        async def plan(self, task, *, available_tools):
+            self.calls += 1
+            if self.calls == 1:
+                return ExecutionPlan("initial", "attempt read", (
+                    PlanStep("read-1", "read file", ToolCall("workspace.read_file", {"path": "README.md"})),
+                ))
+            return ExecutionPlan("empty", "no safe recovery", ())
+
+    async def fail(_input, _context):
+        raise RuntimeError("read failed")
+
+    tool = SofiaTool("workspace.read_file", "Read file", {
+        "type": "object", "properties": {"path": {"type": "string"}},
+        "required": ["path"], "additionalProperties": False,
+    }, fail)
+    planner = EmptyRecoveryPlanner()
+    result = asyncio.run(SofiaBrain(
+        planner=planner,
+        gateway=RegistryToolGateway(registry=ToolRegistry([tool]), policy=ExecutionPolicy()),
+        limits=BrainLimits(max_replans=1),
+    ).run("inspect README"))
+    assert not result.completed
+    assert result.state.value == "failed"
+    assert "empty plan after a tool failure" in result.summary
+    assert planner.calls == 2
+
+
+def test_brain_rejects_invalid_execution_budgets() -> None:
+    import pytest
+    from sofia_runtime.brain import BrainLimits
+
+    with pytest.raises(ValueError, match="timeouts must be positive"):
+        BrainLimits(timeout_seconds=0)
+    with pytest.raises(ValueError, match="max_replans"):
+        BrainLimits(max_replans=6)
+    with pytest.raises(ValueError, match="limits must be positive"):
+        BrainLimits(max_tool_calls=0)
+
+
+def test_brain_emits_redacted_tool_call_lifecycle_events() -> None:
+    async def read(_input, _context):
+        return {"content": "ok"}
+
+    tool = SofiaTool("workspace.read_file", "Read file", {
+        "type": "object", "properties": {"path": {"type": "string"}},
+        "required": ["path"], "additionalProperties": False,
+    }, read)
+    events = []
+
+    async def on_event(event):
+        events.append(event)
+
+    brain = SofiaBrain(
+        planner=Planner(),
+        gateway=RegistryToolGateway(registry=ToolRegistry([tool]), policy=ExecutionPolicy()),
+        on_event=on_event,
+    )
+    result = asyncio.run(brain.run("inspect README", run_id="lifecycle-run"))
+    assert result.completed
+    calls = [event for event in events if event.get("type") == "tool.call"]
+    assert [event["status"] for event in calls] == [
+        "prepared", "started", "succeeded",
+        "prepared", "started", "succeeded",
+    ]
+    for event in calls:
+        assert event["run_id"] == "lifecycle-run"
+        assert len(event["action_hash"]) == 64
+        assert event["idempotency_key"] == event["call_id"]
+        assert "input" not in event
+        assert "content" not in event

@@ -67,6 +67,21 @@ class SQLiteRunEventStore:
                 "CREATE INDEX IF NOT EXISTS sofia_run_events_owner_cursor "
                 "ON sofia_run_events(principal_id, run_id, sequence)"
             )
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS sofia_run_checkpoints (
+                    run_id TEXT NOT NULL,
+                    principal_id TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN ('running','completed','failed','cancelled','interrupted')),
+                    sequence INTEGER NOT NULL,
+                    updated_at REAL NOT NULL,
+                    event_json TEXT NOT NULL,
+                    PRIMARY KEY(run_id, principal_id)
+                )
+            """)
+            # Store construction is not proof of process death: API handlers and
+            # multiple workers may open the same database while a run is active.
+            # Job leases own crash detection; never mutate live checkpoints here.
 
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.database, timeout=15, isolation_level=None)
@@ -94,6 +109,19 @@ class SQLiteRunEventStore:
                     (run_id, principal_id, now, payload),
                 )
                 sequence = int(cursor.lastrowid)
+                if safe_event.get("type") == "brain.state":
+                    state = str(safe_event.get("state", "unknown"))
+                    status = state if state in {"completed", "failed", "cancelled"} else "running"
+                    db.execute(
+                        """INSERT INTO sofia_run_checkpoints
+                           (run_id,principal_id,state,status,sequence,updated_at,event_json)
+                           VALUES(?,?,?,?,?,?,?)
+                           ON CONFLICT(run_id,principal_id) DO UPDATE SET
+                             state=excluded.state,status=excluded.status,
+                             sequence=excluded.sequence,updated_at=excluded.updated_at,
+                             event_json=excluded.event_json""",
+                        (run_id, principal_id, state, status, sequence, now, payload),
+                    )
                 db.execute(
                     """DELETE FROM sofia_run_events WHERE run_id=? AND principal_id=?
                        AND sequence NOT IN (
@@ -146,5 +174,33 @@ class SQLiteRunEventStore:
                 }
                 for row in rows
             ]
+
+        return await asyncio.to_thread(read)
+
+    async def get_checkpoint(
+        self, run_id: str, *, principal_id: str,
+    ) -> dict[str, Any] | None:
+        """Return the latest owner-scoped checkpoint; this is diagnostic, not resumable state."""
+        if not run_id.strip() or not principal_id.strip():
+            raise ValueError("run_id and principal_id are required")
+
+        def read() -> dict[str, Any] | None:
+            with self._connect() as db:
+                row = db.execute(
+                    """SELECT state,status,sequence,updated_at,event_json
+                       FROM sofia_run_checkpoints WHERE run_id=? AND principal_id=?""",
+                    (run_id, principal_id),
+                ).fetchone()
+            if row is None:
+                return None
+            return {
+                "run_id": run_id,
+                "state": row["state"],
+                "status": row["status"],
+                "sequence": row["sequence"],
+                "updated_at": row["updated_at"],
+                "event": json.loads(row["event_json"]),
+                "resumable": False,
+            }
 
         return await asyncio.to_thread(read)

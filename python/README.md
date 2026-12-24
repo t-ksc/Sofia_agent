@@ -1,51 +1,48 @@
 # Python + Rust migration target
 
-Python is the primary application/runtime target. Rust is a separate native core crate for deterministic, performance-sensitive primitives. The migration remains additive until parity gates pass.
+Python is Sofia's primary application and runtime language. Rust is used for deterministic, performance-sensitive native core components. Migration remains additive until behavior parity and deployment gates pass; TypeScript is retained only as a temporary compatibility reference.
 
-## Implemented on this branch
+## Implemented foundation
 
-- Typed environment policy matching Sofia's existing effect categories and conservative defaults.
-- Tool registry with the `browser.navigate` compatibility alias.
+- Typed environment policy and conservative tool-effect classification.
+- Tool registry, including the historical `browser.navigate` compatibility alias.
 - JSON-schema-subset input validation and one centralized asynchronous Tool Gateway.
-- Tool permission enforcement, approval gate for writes/shell/destructive effects, immutable input snapshot, evidence IDs, and audit sink interface.
+- Approval gates for writes, shell, and destructive effects; immutable input snapshots, evidence IDs, and audit sink interface.
 - Bounded Brain execution with dependency-ordered plans, cancellation, timeouts, state events, and execution limits.
-- Rust core crate with mirrored effect classification, SHA-256 helper, and unit tests; Python fallback remains available.
-- FastAPI liveness/readiness plus authenticated synchronous runs and a durable owner-scoped job API (`POST/GET /v1/jobs`, `GET/DELETE /v1/jobs/{id}`); SQLite queue persistence is initialized lazily under `SOFIA_STATE_DIR`.
-- Optional in-process DurableWorker lifecycle: set `SOFIA_WORKER_ENABLED=true` and explicitly compose a Brain plus policy-controlled Tool Gateway; the API creates the shared SQLite queue and starts/stops the worker with application lifespan. Alternatively inject a worker built with the same `SQLiteJobStore`. The default remains disabled and never creates a partially configured worker.
-- Opt-in desktop host tools for screen capture, allowlisted app launch, and approved input control; authority is bound to a local host principal.
-- Versioned skill package registry and verified-only skill dispatcher with trusted approval checks, bounded execution, cancellation, and trace events.
-- Browser tool adapter with URL policy, bounded page operations, session cleanup, and a Playwright runtime that only launches through an explicitly verified SSRF-resistant egress proxy.
+- Rust core crate with mirrored effect classification and SHA-256 helper; Python fallback remains available.
+- FastAPI liveness/readiness, authenticated synchronous runs, and durable owner-scoped job API backed by SQLite.
+- Owner-scoped run checkpoints persisted with Brain state events; checkpoints are diagnostic and never resume side effects automatically.
+- Optional in-process DurableWorker, enabled explicitly with `SOFIA_WORKER_ENABLED=true`.
+- Opt-in desktop host tools with local-principal authority.
+- Versioned skill registry and verified-only skill dispatcher.
+- Browser adapter with URL policy, bounded page operations, cleanup, and Playwright launch gated on an explicitly verified SSRF-resistant egress proxy.
 
 ## API configuration
 
-Set `SOFIA_API_BEARER_TOKEN` to a long random secret and optionally set `SOFIA_API_PRINCIPAL_ID` to the authenticated principal identity. Configure the model with `SOFIA_MODEL_BASE_URL`, `SOFIA_MODEL_API_KEY`, and `SOFIA_MODEL_NAME`. The API does not create desktop or browser capabilities by default. Set `SOFIA_TOOL_ROOT` to an existing project directory to compose the local file/process adapter behind the centralized policy gateway. The default policy blocks shell and network operations; file writes are gated by a persistent owner-scoped approval inbox (`GET /v1/tool-approvals`, then `POST /v1/tool-approvals/{id}/decision` with `{"approve":true}` or `false`); approvals expire, are bound to the exact tool input hash, and can be consumed once. The inbox returns a redacted preview of the exact arguments so the owner can inspect the intended change. Custom approval handlers may still be injected. Linux terminal execution can be enabled only with `SOFIA_SANDBOX_ENABLED=true`, an existing `SOFIA_TOOL_ROOT`, Bubblewrap (`bwrap`) and util-linux `prlimit` installed in the host image, and the Sofia service must run as a non-root user; optionally set `SOFIA_SANDBOX_BWRAP_PATH` and `SOFIA_SANDBOX_PRLIMIT_PATH` to their absolute paths. Then set `SOFIA_ALLOW_SHELL=true`. The runner creates a fresh mount/user/PID/network namespace, exposes the configured project root as the only writable project mount, masks configured secret/metadata paths such as `.env`, `.git`, and `.sofia/secrets`; preinstalled `node_modules` remains read-only for build/test commands, and common host credential/state directories are hidden. It clears inherited environment variables and applies CPU, address-space, process-count, file-size, open-file, timeout, and output limits. Network is always disabled for `terminal.run`; do not enable shell execution for untrusted workloads on a shared host. Missing Bubblewrap or `prlimit` fails startup rather than falling back to host execution. This is a single-host Linux isolation layer and is not a VM or a multi-tenant hostile-code boundary. Injected custom process runners remain the host's responsibility. Set `SOFIA_AUDIT_SECRET` to at least 32 random bytes to enable the built-in single-host SQLite HMAC audit sink at `SOFIA_STATE_DIR/security-audit.sqlite3`; the HMAC chain detects tampering but does not encrypt event data. Keep the database access-restricted and back it up with the secret stored separately. Production project-tool composition fails closed without an audit sink. Alternatively, inject a fully composed `RegistryToolGateway` directly. Check `GET /ready` before sending tasks. `GET /health` is liveness only.
+Set `SOFIA_API_BEARER_TOKEN` to a long random secret and optionally set `SOFIA_API_PRINCIPAL_ID`. Configure the model with `SOFIA_MODEL_BASE_URL`, `SOFIA_MODEL_API_KEY`, and `SOFIA_MODEL_NAME`. Set `SOFIA_TOOL_ROOT` to an existing project directory to compose local file/process tools behind the centralized policy gateway.
 
-Durable queue example:
+The default policy blocks shell and network operations. File writes are gated by the persistent, owner-scoped Python approval inbox: list with `GET /v1/approvals`, then decide with `POST /v1/approvals/{id}` and body `{"decision":"approve","actionHash":"<hash from the pending item>"}` (or `deny`). The action hash is mandatory; approvals expire, are bound to the exact tool input, and can be consumed once. The inbox exposes a redacted argument preview. The old `/v1/tool-approvals` paths remain hidden compatibility aliases.
 
-```bash
-curl -X POST http://localhost:8000/v1/jobs \\
-  -H "Authorization: Bearer $SOFIA_API_BEARER_TOKEN" \\
-  -H "Content-Type: application/json" \\
-  -d '{"task":"Run a repository audit"}'
+Linux terminal execution requires `SOFIA_SANDBOX_ENABLED=true`, an existing `SOFIA_TOOL_ROOT`, Bubblewrap (`bwrap`), util-linux `prlimit`, and a non-root service account. Set `SOFIA_ALLOW_SHELL=true` only when the isolated runner is available. The runner creates fresh mount/user/PID/network namespaces, exposes only the project root as writable, masks secret and metadata paths, clears inherited environment variables, and applies resource limits. Network is disabled for `terminal.run`. Missing isolation dependencies fail startup rather than falling back to host execution. This is single-host Linux isolation, not a VM or hostile multi-tenant boundary.
 
-curl http://localhost:8000/v1/jobs \\
-  -H "Authorization: Bearer $SOFIA_API_BEARER_TOKEN"
-```
+Set `SOFIA_AUDIT_SECRET` to at least 32 random bytes to enable the SQLite HMAC audit chain at `SOFIA_STATE_DIR/security-audit.sqlite3`. HMAC detects tampering but does not encrypt event data. Keep the database access-restricted and store the key separately. Production project-tool composition fails closed without an audit sink.
 
-The job API persists and manages jobs. To execute queued jobs in the API process, explicitly set `SOFIA_WORKER_ENABLED=true`, configure a model, and compose a policy-controlled Tool Gateway in the host application. Tune `SOFIA_WORKER_POLL_INTERVAL` (default `1.0`) and `SOFIA_WORKER_LEASE_SECONDS` (default `30`). The worker remains disabled by default; readiness reports a missing durable worker if enabled without a Brain and Tool Gateway. Expired worker leases are marked failed with an uncertain outcome and are never replayed automatically; an owner must reconcile external side effects before requeue. Use one API/worker process with the SQLite database on a persistent Railway volume; do not scale this SQLite queue across multiple hosts.
+Check `GET /ready` before sending tasks; `GET /health` is liveness only. Inspect run history at `GET /v1/runs/{run_id}/events` and the latest durable checkpoint at `GET /v1/runs/{run_id}/checkpoint`. A checkpoint reports `resumable: false`. Store initialization does not infer process death or mutate active checkpoints; durable job leases detect expired workers, and uncertain side effects require explicit reconciliation. Sofia never replays potentially side-effecting tools automatically.
 
-Example synchronous run:
+## Durable queue
 
-```bash
-curl -X POST http://localhost:8000/v1/runs \
-  -H "Authorization: Bearer $SOFIA_API_BEARER_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"task":"Summarize the current project status"}'
-```
+The job API persists and manages jobs. To execute queued jobs in-process, enable the worker explicitly, configure a model, and compose a policy-controlled Tool Gateway. Tune `SOFIA_WORKER_POLL_INTERVAL` and `SOFIA_WORKER_LEASE_SECONDS`. Expired worker leases are marked failed with uncertain outcome and are never replayed automatically. Use one API/worker process with SQLite on persistent storage; do not scale this SQLite queue across hosts.
 
-## Still to port / verify
+## Remaining migration and production work
 
-Complete API/SDK route parity, production model-provider adapters, the full Brain graph/replanning/verifier/recovery pipeline, checkpoint resume, production-grade egress proxy and Playwright integration, OS-specific desktop drivers, Telegram/Discord transports and private delivery, rate limiting/deduplication, encrypted audit payload storage (the current HMAC chain provides integrity only), persistent owner-approved approval workflow (implemented for local project tools), Bubblewrap deployment smoke test on the target Railway image (including user-namespace availability), complete skills compatibility, Docker/Railway deployment and operational smoke tests.
+- Complete API/SDK route and streaming parity.
+- Complete Brain graph orchestration, replanning, verifier, recovery, and safe resumability; current checkpoints are diagnostic only and require explicit reconciliation before any replay.
+- Production-managed browser egress proxy and Playwright deployment verification.
+- OS-specific desktop drivers and local pairing.
+- Telegram/Discord transports, owner-private delivery, deduplication, and rate limiting.
+- Encrypted audit payload storage (current HMAC chain provides integrity only).
+- Full skills catalog/handler compatibility.
+- Railway image smoke tests, staging deployment, and operational verification.
 
 ## Run locally
 
@@ -63,4 +60,6 @@ Rust core:
 cargo test --manifest-path rust/sofia_core/Cargo.toml
 ```
 
-Do not switch Railway or remove TypeScript until all current capabilities have equivalent tests and the staging deployment passes.
+Do not remove TypeScript compatibility code or switch Railway production until Python/Rust behavior parity is demonstrated by tests and staging smoke tests.
+
+Tool execution history also records redacted `tool.call` lifecycle events (`prepared`, `started`, `succeeded`, `failed`, or `unknown`) with a SHA-256 action fingerprint and deterministic per-run idempotency key. Raw tool inputs are not copied into these lifecycle records. These events improve crash diagnosis; they do not make a run resumable or prove an external side effect did or did not happen.

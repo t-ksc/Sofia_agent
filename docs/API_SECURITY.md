@@ -52,3 +52,8 @@ Configure `maxBodyBytes`, `maxRunsPerKeyPerDay`, `maxToolCallsPerKeyPerDay`, `ma
 ## Current limitations
 
 API keys are configured through a static key-to-scope map; automated key management and distributed quota storage remain deployment responsibilities until a dedicated implementation is merged. Approval behavior depends on the configured approval handler and tool gateway. Audit the exact composition used by your deployment rather than assuming every adapter has identical controls.
+
+
+## Shared approval API
+
+The TypeScript and Python runtimes expose the owner-scoped `/v1/approvals` contract. See [APPROVAL_CONTRACT.md](./APPROVAL_CONTRACT.md) for the request/response schema, action-hash binding, compatibility aliases, and current storage limitations. Python uses a persistent single-host SQLite store; the TypeScript broker remains process-local until its storage adapter is migrated.
