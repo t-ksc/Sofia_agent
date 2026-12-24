@@ -1200,7 +1200,6 @@ export class SofiaBrain {
             ...(fenced.suspicious ? { suspicious: true } : {}),
           });
           this.evidenceIndex.push(reconciled.evidenceId);
-          this.emit({ type: "brain.tool.reconciled", stepId: reconciled.stepId, passed: true });
         }
 
         try {
@@ -1211,6 +1210,9 @@ export class SofiaBrain {
           this.observations.length = previousObservationsLength;
           this.evidenceIndex.length = previousEvidenceLength;
           throw new Stop("Reconciliation could not be durably checkpointed; the previous in-flight guard is retained.");
+        }
+        for (const reconciled of reconciledBrowserSteps) {
+          this.emit({ type: "brain.tool.reconciled", stepId: reconciled.stepId, passed: true });
         }
       }
       await checkpointState(currentPlan);
