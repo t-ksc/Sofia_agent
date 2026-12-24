@@ -686,3 +686,29 @@ def test_army_performance_endpoint_exposes_advisory_ranking_only(tmp_path):
         army_store=army_store,
     ))
     assert other.get("/v1/armies/army-one/performance", headers=auth()).status_code == 404
+
+
+
+def test_injected_gateway_receives_browser_tools_inside_same_policy_boundary(tmp_path):
+    from sofia_runtime.security import ExecutionPolicy
+    from sofia_runtime.tools import RegistryToolGateway, ToolRegistry
+
+    class BrowserRuntime:
+        egress_protected = False
+
+        async def launch(self):
+            raise AssertionError("unverified browser runtime must fail closed")
+
+    gateway = RegistryToolGateway(
+        registry=ToolRegistry([]), policy=ExecutionPolicy(),
+    )
+    app = create_app(
+        settings(state_dir=str(tmp_path)),
+        gateway=gateway,
+        brain=FakeBrain(),
+        browser_runtime=BrowserRuntime(),
+    )
+    names = {item["name"] for item in app.state.gateway.list_tools()}
+    assert "browser.open" in names
+    assert "browser.close_session" in names
+    assert app.state.gateway is gateway
