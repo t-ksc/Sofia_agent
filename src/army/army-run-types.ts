@@ -1,4 +1,4 @@
-import type { ArmyId } from "./types.js";
+import type { ArmyDefinition, ArmyId } from "./types.js";
 
 export type ArmyRunStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
 
@@ -14,6 +14,8 @@ export interface ArmyRunRecord {
   id: string;
   ownerId: string;
   armyId: ArmyId;
+  /** Immutable definition snapshot so edits/archives cannot reorder an active run. */
+  armySnapshot: ArmyDefinition;
   task: string;
   status: ArmyRunStatus;
   currentAgentIndex: number;
