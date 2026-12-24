@@ -70,8 +70,8 @@ ruff check python/sofia_runtime/development.py python/sofia_runtime/app.py pytho
 The authenticated `POST /v1/development/scan` endpoint performs a bounded, read-only
 inventory of the configured `SOFIA_TOOL_ROOT`. It reports language/file counts and
 TODO/FIXME/HACK markers with file and line references. It skips dependency/build
-directories, symlinks, environment files, and filenames indicating credentials or
-secrets. File count, per-file size, total bytes, and finding count are capped.
+directories, symlinks, environment files, sensitive directories (such as `credentials`
+and `secrets`), and filenames indicating credentials or secrets. File count, per-file size, total bytes, and finding count are capped.
 
 The scanner does not execute repository code, modify files, create commits, or open
 pull requests. Its output is an input for a future planner; proposed changes still
