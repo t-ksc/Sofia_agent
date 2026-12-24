@@ -71,3 +71,25 @@ def test_composed_gateway_never_runs_process_without_runner_even_with_shell_poli
     ))
     assert not result.ok
     assert result.error and result.error["category"] == "permission_error"
+
+
+def test_composed_gateway_registers_only_explicitly_injected_browser_runtime(tmp_path):
+    class BrowserRuntime:
+        egress_protected = False
+        async def launch(self):
+            raise AssertionError("must fail closed before browser launch")
+
+    _, gateway = compose_project_gateway(
+        tmp_path, policy=ExecutionPolicy(), browser_runtime=BrowserRuntime(),
+    )
+    names = {tool["name"] for tool in gateway.list_tools()}
+    assert {"browser.open", "browser.goto", "browser.navigate", "browser.click",
+            "browser.screenshot", "browser.close_session"} <= names
+
+    result = asyncio.run(gateway.execute(
+        "browser.open", {}, ToolContext(
+            runtime=None, principal_id="owner", run_id="run-1",
+        ),
+    ))
+    assert not result.ok
+    assert result.error and result.error["category"] == "permission_error"

@@ -11,6 +11,7 @@ from typing import Any
 from .security import ExecutionPolicy
 from .tools import ApprovalHandler, AuditSink, RegistryToolGateway, ToolRegistry
 from .workspace import WorkspaceRuntime, create_workspace_tools
+from .browser import BrowserRuntime, create_browser_tools
 
 
 def compose_project_gateway(
@@ -20,6 +21,7 @@ def compose_project_gateway(
     approval: ApprovalHandler | None = None,
     audit: AuditSink | None = None,
     process_runner: Any = None,
+    browser_runtime: BrowserRuntime | None = None,
 ) -> tuple[WorkspaceRuntime, RegistryToolGateway]:
     """Compose file and process adapters behind Sofia's single policy gateway.
 
@@ -28,7 +30,10 @@ def compose_project_gateway(
     unavailable unless the host injects an approval handler.
     """
     runtime = WorkspaceRuntime(root, policy, process_runner=process_runner)
-    registry = ToolRegistry(create_workspace_tools(runtime))
+    tools = create_workspace_tools(runtime)
+    if browser_runtime is not None:
+        tools.extend(create_browser_tools(browser_runtime))
+    registry = ToolRegistry(tools)
     gateway = RegistryToolGateway(
         registry=registry,
         policy=policy,

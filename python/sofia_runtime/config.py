@@ -16,6 +16,11 @@ class Settings(BaseSettings):
     api_port: int = 8000
     log_level: str = "INFO"
 
+    # Browser automation is enabled by host configuration, not per-task setup.
+    browser_proxy_url: str = ""
+    browser_egress_proxy_verified: bool = False
+    browser_headless: bool = True
+
     # Background execution is opt-in; the host must explicitly compose a safe gateway.
     worker_enabled: bool = False
     worker_lease_seconds: float = 30.0

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import importlib.util
+import os
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -22,6 +24,7 @@ from .events import SQLiteRunEventStore
 from .jobs import SQLiteJobStore
 from .model import create_brain
 from .runtime import compose_project_gateway
+from .browser import PlaywrightBrowserRuntime, create_browser_tools
 from .sandbox import BubblewrapProcessRunner
 from .security import ExecutionPolicy, load_policy_from_env
 from .tools import ApprovalHandler, AuditSink, RegistryToolGateway
@@ -75,6 +78,7 @@ def create_app(
     tool_policy: ExecutionPolicy | None = None,
     tool_approval: ApprovalHandler | None = None,
     tool_audit: AuditSink | None = None,
+    browser_runtime: Any | None = None,
 ) -> FastAPI:
     """Build the authenticated API and durable owner-scoped job queue."""
     runtime_settings = settings or Settings()
@@ -85,6 +89,12 @@ def create_app(
     persistent_approvals = None
     process_runner = None
     effective_tool_policy = tool_policy or load_policy_from_env()
+    if browser_runtime is None and runtime_settings.browser_proxy_url.strip():
+        browser_runtime = PlaywrightBrowserRuntime(
+            proxy_url=runtime_settings.browser_proxy_url,
+            egress_proxy_verified=runtime_settings.browser_egress_proxy_verified,
+            headless=runtime_settings.browser_headless,
+        )
     if runtime_settings.sandbox_enabled:
         if gateway is not None:
             raise ValueError("SOFIA_SANDBOX_ENABLED requires Sofia to compose the project gateway from SOFIA_TOOL_ROOT")
@@ -116,7 +126,15 @@ def create_app(
             approval=tool_approval,
             audit=tool_audit,
             process_runner=process_runner,
+            browser_runtime=browser_runtime,
         )
+
+    # Hosts may inject a pre-composed gateway. Add browser tools to that same
+    # policy/approval/audit boundary rather than silently leaving the runtime unused.
+    if gateway is not None and browser_runtime is not None:
+        for browser_tool in create_browser_tools(browser_runtime):
+            if gateway.registry.get(browser_tool.name) is None:
+                gateway.registry.register(browser_tool)
 
     def get_army_store() -> SQLiteArmyStore:
         nonlocal armies
@@ -267,6 +285,10 @@ def create_app(
     @application.get("/ready", tags=["system"])
     async def readiness() -> dict[str, Any]:
         missing = []
+        state_path = Path(runtime_settings.state_dir)
+        storage_ready = state_path.is_dir() and os.access(state_path, os.W_OK)
+        if not storage_ready:
+            missing.append("writable_persistent_state_dir")
         if not runtime_settings.api_bearer_token.get_secret_value():
             missing.append("SOFIA_API_BEARER_TOKEN")
         if not runtime_settings.model_is_configured and composed_brain is None:
@@ -283,7 +305,27 @@ def create_app(
             missing.append("durable_worker_requires_brain_and_tool_gateway")
         if composed_brain is None:
             missing.append("brain")
-        return {"ready": not missing, "runtime": "python", "missing": missing}
+        browser_configured = browser_runtime is not None
+        browser_ready = None
+        if browser_configured:
+            browser_ready = bool(getattr(browser_runtime, "egress_protected", False))
+            if not browser_ready:
+                missing.append("verified_browser_egress_proxy")
+            if isinstance(browser_runtime, PlaywrightBrowserRuntime) and importlib.util.find_spec("playwright") is None:
+                missing.append("playwright_python_package")
+        return {
+            "ready": not missing,
+            "runtime": "python",
+            "missing": missing,
+            "components": {
+                "state_storage_writable": storage_ready,
+                "brain_configured": composed_brain is not None,
+                "tool_gateway_configured": gateway is not None,
+                "worker_configured": active_worker is not None,
+                "browser_configured": browser_configured,
+                "browser_egress_verified": browser_ready,
+            },
+        }
 
     @application.post("/v1/runs", tags=["agent"])
     async def run_task(

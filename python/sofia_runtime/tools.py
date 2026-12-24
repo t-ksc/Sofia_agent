@@ -38,6 +38,12 @@ class ToolRegistry:
                 raise ValueError(f"Duplicate or empty tool name: {tool.name!r}")
             self._tools[tool.name] = tool
 
+    def register(self, tool: SofiaTool) -> None:
+        """Register one additional host-provided tool without replacing existing tools."""
+        if not tool.name or tool.name in self._tools:
+            raise ValueError(f"Duplicate or empty tool name: {tool.name!r}")
+        self._tools[tool.name] = tool
+
     def get(self, name: str) -> SofiaTool | None:
         return self._tools.get(name) or (
             self._tools.get("browser.goto") if name == "browser.navigate" else None
@@ -126,6 +132,26 @@ class RegistryToolGateway:
         self.registry, self.policy, self.runtime = registry, policy, runtime
         self.approval, self.audit = approval, audit
         self.approval_timeout_seconds = approval_timeout_seconds
+
+    async def close_run(self, context: ToolContext) -> None:
+        """Close run-scoped browser resources without reopening network access."""
+        cleanup = self.registry.get("browser.close_session")
+        if cleanup is None:
+            return
+        try:
+            await cleanup.execute({}, ToolContext(
+                runtime=self.runtime, principal_id=context.principal_id,
+                run_id=context.run_id, cancelled=context.cancelled,
+            ))
+            await self._audit({"event": "tool.run_cleanup_completed",
+                               "tool": "browser.close_session",
+                               "principal_id": context.principal_id, "run_id": context.run_id})
+        except Exception as exc:
+            await self._audit({"event": "tool.run_cleanup_failed",
+                               "tool": "browser.close_session",
+                               "principal_id": context.principal_id, "run_id": context.run_id,
+                               "error": type(exc).__name__})
+            raise
 
     def list_tools(self) -> list[dict[str, Any]]:
         return [{"name": t.name, "description": t.description,
