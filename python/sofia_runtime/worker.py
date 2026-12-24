@@ -336,6 +336,18 @@ class DurableWorker:
         cancelled = asyncio.Event()
         lease_lost = asyncio.Event()
         stop_monitor = asyncio.Event()
+        checkpoint_saved = await self.store.save_checkpoint(
+            job["id"], worker_id=self.worker_id,
+            checkpoint={
+                "phase": "brain_running",
+                "run_id": job["id"],
+                "started_at": time.time(),
+                "browser_sessions": "ephemeral; will not be replayed after worker restart",
+                "automatic_replay": False,
+            },
+        )
+        if not checkpoint_saved:
+            return {"job_id": job["id"], "state": "lease_lost"}
 
         async def monitor() -> None:
             while not stop_monitor.is_set():
@@ -377,6 +389,21 @@ class DurableWorker:
                     result.get("summary", "Army execution did not complete")
                     if isinstance(result, dict) else "Brain execution did not complete"
                 )
+            checkpoint_saved = await self.store.save_checkpoint(
+                job["id"], worker_id=self.worker_id,
+                checkpoint={
+                    "phase": "brain_completed",
+                    "run_id": job["id"],
+                    "completed_at": time.time(),
+                    "result": serialized,
+                    "error": error,
+                    "recovery": "finalize_persisted_result_only",
+                    "automatic_replay": False,
+                },
+            )
+            if not checkpoint_saved:
+                logger.warning("Worker lost lease before checkpoint for job %s", job["id"])
+                return {"job_id": job["id"], "state": "lease_lost", "result": serialized}
             finished = await self.store.finish(
                 job["id"], worker_id=self.worker_id, result=serialized, error=error,
             )
