@@ -8,6 +8,7 @@ from typing import Any, Iterable
 
 from .capabilities import CapabilityGrant, CapabilityPolicy
 from .jobs import SQLiteJobStore
+from .agent_directory import SQLiteAgentDirectory
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,10 +49,12 @@ class AgentArmy:
         max_agents: int = 32,
         max_tasks_per_team: int = 256,
         max_concurrent_workers: int = 8,
+        agent_directory: SQLiteAgentDirectory | None = None,
     ) -> None:
         if min(max_agents, max_tasks_per_team, max_concurrent_workers) < 1:
             raise ValueError("army limits must be positive")
         self.store = store
+        self.agent_directory = agent_directory
         self.max_agents = max_agents
         self.max_tasks_per_team = max_tasks_per_team
         self.max_concurrent_workers = max_concurrent_workers
@@ -100,6 +103,16 @@ class AgentArmy:
                 "agent_role", "owner_principal_id", "capability_scope",
             )):
                 raise ValueError("task payload cannot override reserved orchestration fields")
+
+        # Persist trusted identities before enqueueing; a configured Worker will
+        # refuse execution for identities that are absent, paused, or revoked.
+        if self.agent_directory is not None:
+            for agent in agent_list:
+                await self.agent_directory.register(
+                    owner_principal_id=owner,
+                    agent_id=agent.agent_id,
+                    role=agent.role,
+                )
 
         team_id = str(uuid.uuid4())
         records = await self.store.submit_many([
