@@ -129,7 +129,12 @@ async def test_browser_tool_lifecycle_uses_runtime_and_closes_session() -> None:
     coordinate_click = await tools["browser.click"].execute(
         {"page_id": page_id, "x": 420, "y": 280}, context
     )
-    assert coordinate_click == {"ok": True, "mode": "coordinate", "x": 420, "y": 280}
+    assert coordinate_click["ok"] is True
+    assert coordinate_click["mode"] == "coordinate"
+    assert coordinate_click["x"] == 420 and coordinate_click["y"] == 280
+    assert coordinate_click["pages"][0]["page_id"] == page_id
+    assert coordinate_click["pages"][0]["url"] == "https://example.com/"
+    assert coordinate_click["pages"][0]["title"] == "Example"
     result = await tools["browser.goto"].execute(
         {"page_id": page_id, "url": "https://example.com/"}, context
     )
