@@ -33,14 +33,12 @@ so callers do not mistake declarative fields for active runtime controls.
   provider credentials automatically; the host must inject an explicit
   allowlisted resolver. Profile-specific rate/usage budgets and health checks
   remain future work.
-- `budget_units` is summed for plan admission and now also caps the number of
-  Brain invocations during one Army execution. The worker reserves one unit
-  before each agent, supervision, rework, or final-supervision call, and
-  preflights enough units for all agents plus required root supervision.
-  Results report the limit, used units, and remaining units.
-- This is invocation-unit metering only. It is not token, currency,
-  provider-spend, or per-tool metering; provider usage reconciliation is still
-  required before presenting it as a financial cost control.
+- `budget_units` is summed into the expanded plan as an admission ceiling. The
+  current worker does not yet reserve or settle invocation units at each Brain
+  call; runtime enforcement remains future work.
+- No token, currency, provider-spend, or per-tool metering is active. Provider
+  usage reconciliation is required before presenting any limit as a financial
+  cost control.
 
 Clients must not present concurrency or financial spend as active runtime
 guarantees. Keep sequential execution until concurrency has a dedicated
@@ -60,7 +58,10 @@ guarantees. Keep sequential execution until concurrency has a dedicated
    provider usage reconciliation, per-owner caps, and explicit handling of
    unknown spend after timeouts. Invocation-unit limits are an interim execution
    bound, not a financial spending guarantee.
-4. Tests: exercise each gate through DurableWorker and the authenticated API,
+4. Invocation and financial budgets: reserve before each Brain call, settle
+   idempotently, reconcile provider usage, enforce per-owner caps, and handle
+   unknown spend after timeouts.
+5. Tests: exercise each gate through DurableWorker and the authenticated API,
    not only through pure plan construction.
 
 No field in an Army definition grants tool permissions. Tool access remains
