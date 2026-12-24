@@ -521,3 +521,18 @@ def test_app_refuses_sandbox_without_project_root(tmp_path):
             state_dir=str(tmp_path / "state"),
             sandbox_enabled=True,
         ))
+
+
+
+def test_readiness_reports_missing_sandbox_when_shell_is_enabled(tmp_path):
+    from sofia_runtime.security import ExecutionPolicy
+
+    root = tmp_path / "project"
+    root.mkdir()
+    app = create_app(
+        settings(state_dir=str(tmp_path / "state"), tool_root=str(root)),
+        tool_policy=ExecutionPolicy(allow_shell=True),
+    )
+    response = TestClient(app).get("/ready")
+    assert response.status_code == 200
+    assert "isolated_process_sandbox" in response.json()["missing"]
