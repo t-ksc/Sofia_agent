@@ -60,6 +60,15 @@ class SQLiteJobStore:
             if "reconciliation_note" not in columns:
                 db.execute("ALTER TABLE sofia_jobs ADD COLUMN reconciliation_note TEXT")
             db.execute("CREATE INDEX IF NOT EXISTS sofia_jobs_status_created ON sofia_jobs(status, created_at)")
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS sofia_job_dependencies (
+                    job_id TEXT NOT NULL REFERENCES sofia_jobs(id) ON DELETE CASCADE,
+                    depends_on_job_id TEXT NOT NULL REFERENCES sofia_jobs(id) ON DELETE CASCADE,
+                    PRIMARY KEY(job_id, depends_on_job_id),
+                    CHECK(job_id <> depends_on_job_id)
+                )
+            """)
+            db.execute("CREATE INDEX IF NOT EXISTS sofia_job_dependencies_parent ON sofia_job_dependencies(depends_on_job_id)")
 
     async def submit(self, task: str, *, principal_id: str | None = None,
                      payload: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -81,7 +90,8 @@ class SQLiteJobStore:
         """Insert a batch atomically so a team is never half-enqueued."""
         if not jobs:
             return []
-        prepared: list[tuple[str, str | None, str | None, str, str]] = []
+        prepared: list[tuple[str, str | None, str | None, str, str, str | None, tuple[str, ...]]] = []
+        task_keys: dict[str, int] = {}
         for item in jobs:
             task = item.get("task")
             if not isinstance(task, str) or not task.strip():
@@ -97,10 +107,31 @@ class SQLiteJobStore:
                 raise ValueError("execution_principal_id must be a non-empty string")
             if not isinstance(capability_scope, str) or not capability_scope.strip():
                 raise ValueError("capability_scope must be a non-empty string")
+            task_key = item.get("task_key")
+            dependencies = item.get("depends_on") or ()
+            if task_key is not None:
+                if not isinstance(task_key, str) or not task_key.strip() or task_key in task_keys:
+                    raise ValueError("task_key values must be unique non-empty strings")
+                task_keys[task_key] = len(prepared)
+            if not isinstance(dependencies, (list, tuple)) or any(
+                not isinstance(value, str) or not value.strip() for value in dependencies
+            ):
+                raise ValueError("depends_on must contain non-empty task keys")
             prepared.append((
                 task, item.get("principal_id"), execution_principal_id, capability_scope,
-                json.dumps(payload, separators=(",", ":"), default=str),
+                json.dumps(payload, separators=(",", ":"), default=str), task_key, tuple(dependencies),
             ))
+
+        for _task, _principal, _execution, _scope, _payload, task_key, dependencies in prepared:
+            if dependencies and task_key is None:
+                raise ValueError("tasks with dependencies must define task_key")
+            if len(dependencies) != len(set(dependencies)) or (task_key and task_key in dependencies):
+                raise ValueError("task dependencies must be unique and cannot include self")
+            if set(dependencies) - set(task_keys):
+                raise ValueError("task dependency references an unknown task_key")
+        principals = {item[1] for item in prepared}
+        if len(principals) > 1:
+            raise ValueError("dependencies cannot cross owner boundaries")
 
         now = time.time()
         identifiers = [str(uuid.uuid4()) for _ in prepared]
@@ -117,10 +148,19 @@ class SQLiteJobStore:
                         (job_id, task, principal_id, execution_principal_id,
                          capability_scope, now, now, payload_json)
                         for job_id, (task, principal_id, execution_principal_id,
-                                     capability_scope, payload_json)
+                                     capability_scope, payload_json, _task_key, _dependencies)
                         in zip(identifiers, prepared, strict=True)
                     ],
                 )
+                dependency_rows = []
+                for job_id, item in zip(identifiers, prepared, strict=True):
+                    for dependency_key in item[6]:
+                        dependency_rows.append((job_id, identifiers[task_keys[dependency_key]]))
+                if dependency_rows:
+                    db.executemany(
+                        "INSERT INTO sofia_job_dependencies(job_id,depends_on_job_id) VALUES(?,?)",
+                        dependency_rows,
+                    )
                 db.commit()
             return [self.get_sync(job_id) for job_id in identifiers]
 
@@ -159,8 +199,27 @@ class SQLiteJobStore:
                        WHERE status='running' AND (lease_expires_at IS NULL OR lease_expires_at<=?)""",
                     (now, now),
                 )
+                # Mark descendants of failed/cancelled prerequisites as failed instead
+                # of leaving them queued forever.
+                while True:
+                    blocked = db.execute(
+                        """UPDATE sofia_jobs SET status='failed',updated_at=?,
+                           error='Dependency failed or was cancelled; execution blocked.'
+                           WHERE status='queued' AND id IN (
+                             SELECT d.job_id FROM sofia_job_dependencies d
+                             JOIN sofia_jobs p ON p.id=d.depends_on_job_id
+                             WHERE p.status IN ('failed','cancelled')
+                           )""", (now,)
+                    )
+                    if blocked.rowcount == 0:
+                        break
                 row = db.execute(
-                    "SELECT id FROM sofia_jobs WHERE status='queued' ORDER BY created_at,id LIMIT 1"
+                    """SELECT j.id FROM sofia_jobs j
+                       WHERE j.status='queued' AND NOT EXISTS (
+                         SELECT 1 FROM sofia_job_dependencies d
+                         JOIN sofia_jobs p ON p.id=d.depends_on_job_id
+                         WHERE d.job_id=j.id AND p.status<>'completed'
+                       ) ORDER BY j.created_at,j.id LIMIT 1"""
                 ).fetchone()
                 if row is None:
                     db.rollback()
