@@ -474,3 +474,32 @@ def test_army_execution_endpoint_requires_worker(tmp_path):
         json={"task": "run"},
     )
     assert response.status_code == 503
+
+
+
+def test_app_composes_bubblewrap_only_when_explicitly_enabled(tmp_path):
+    root = tmp_path / "project"
+    root.mkdir()
+    bwrap = tmp_path / "bwrap"
+    prlimit = tmp_path / "prlimit"
+    bwrap.write_text("placeholder", encoding="utf-8")
+    prlimit.write_text("placeholder", encoding="utf-8")
+    app = create_app(settings(
+        state_dir=str(tmp_path / "state"),
+        tool_root=str(root),
+        sandbox_enabled=True,
+        sandbox_bwrap_path=str(bwrap),
+        sandbox_prlimit_path=str(prlimit),
+    ))
+    assert app.state.process_runner is not None
+    assert app.state.gateway is not None
+
+
+def test_app_refuses_sandbox_without_project_root(tmp_path):
+    import pytest
+
+    with pytest.raises(ValueError, match="SOFIA_TOOL_ROOT"):
+        create_app(settings(
+            state_dir=str(tmp_path / "state"),
+            sandbox_enabled=True,
+        ))
