@@ -483,3 +483,71 @@ def test_brain_cancellation_interrupts_recovery_planner() -> None:
         assert planner.recovery_stopped.is_set()
 
     asyncio.run(scenario())
+
+
+
+def test_brain_closes_browser_session_after_successful_run() -> None:
+    cleanup_calls = []
+
+    class EmptyPlanner:
+        async def plan(self, _task, *, available_tools):
+            return ExecutionPlan("empty", "nothing to do", ())
+
+    async def cleanup(_input, context):
+        cleanup_calls.append((context.principal_id, context.run_id))
+        return {"ok": True}
+
+    cleanup_tool = SofiaTool(
+        "browser.close_session", "Close browser resources",
+        {"type": "object", "properties": {}, "additionalProperties": False},
+        cleanup,
+    )
+    gateway = RegistryToolGateway(
+        registry=ToolRegistry([cleanup_tool]), policy=ExecutionPolicy(),
+    )
+    result = asyncio.run(SofiaBrain(
+        planner=EmptyPlanner(), gateway=gateway,
+    ).run("finish", principal_id="owner", run_id="run-123"))
+
+    assert result.completed
+    assert cleanup_calls == [("owner", "run-123")]
+
+
+def test_brain_closes_browser_session_after_cancellation() -> None:
+    cleanup_calls = []
+
+    class WaitingPlanner:
+        async def plan(self, _task, *, available_tools):
+            WaitingPlanner.started.set()
+            await asyncio.sleep(10)
+            return ExecutionPlan("empty", "unused", ())
+
+    WaitingPlanner.started = asyncio.Event()
+
+    async def cleanup(_input, context):
+        cleanup_calls.append((context.principal_id, context.run_id))
+        return {"ok": True}
+
+    cleanup_tool = SofiaTool(
+        "browser.close_session", "Close browser resources",
+        {"type": "object", "properties": {}, "additionalProperties": False},
+        cleanup,
+    )
+    gateway = RegistryToolGateway(
+        registry=ToolRegistry([cleanup_tool]), policy=ExecutionPolicy(),
+    )
+
+    async def scenario():
+        cancelled = asyncio.Event()
+        brain = SofiaBrain(planner=WaitingPlanner(), gateway=gateway)
+        task = asyncio.create_task(brain.run(
+            "cancel me", principal_id="owner", run_id="run-cancel",
+            cancelled=cancelled,
+        ))
+        await WaitingPlanner.started.wait()
+        cancelled.set()
+        result = await task
+        assert result.state.value == "cancelled"
+        assert cleanup_calls == [("owner", "run-cancel")]
+
+    asyncio.run(scenario())
