@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .army import ArmyConflictError, ArmyDefinition, ArmyNotFoundError, SQLiteArmyStore
 from .audit import SQLiteHMACAuditSink
+from .approvals import SQLiteApprovalStore
 from .audit import SQLiteHMACAuditSink
 from .brain import PlanVerifier
 from .config import Settings
@@ -33,6 +34,11 @@ class ArmyUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     expected_version: int = Field(ge=1)
     definition: ArmyDefinition
+
+
+class ApprovalDecisionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    approve: bool
 
 
 class JobSubmitRequest(BaseModel):
@@ -61,6 +67,7 @@ def create_app(
     armies = army_store
     project_runtime = None
     persistent_audit = None
+    persistent_approvals = None
     if gateway is None and runtime_settings.tool_root.strip():
         if tool_audit is None and runtime_settings.audit_secret.get_secret_value():
             persistent_audit = SQLiteHMACAuditSink(
@@ -70,6 +77,12 @@ def create_app(
             tool_audit = persistent_audit
         if runtime_settings.environment.lower() == "production" and tool_audit is None:
             raise ValueError("Production project tools require SOFIA_AUDIT_SECRET or an injected audit sink")
+        if tool_approval is None:
+            persistent_approvals = SQLiteApprovalStore(
+                str(Path(runtime_settings.state_dir) / "tool-approvals.sqlite3"),
+                ttl_seconds=55,
+            )
+            tool_approval = persistent_approvals
         project_runtime, gateway = compose_project_gateway(
             runtime_settings.tool_root,
             policy=tool_policy or load_policy_from_env(),
@@ -151,6 +164,7 @@ def create_app(
     application.state.gateway = gateway
     application.state.project_runtime = project_runtime
     application.state.security_audit = persistent_audit
+    application.state.tool_approvals = persistent_approvals
     application.state.security_audit = persistent_audit
     application.state.brain = composed_brain
     application.state.job_store = store
@@ -357,6 +371,31 @@ def create_app(
         """Persist a task for a separately composed DurableWorker to execute."""
         principal_id = authenticated_principal(authorization)
         return await get_store().submit(request.task, principal_id=principal_id)
+
+    @application.get("/v1/tool-approvals", tags=["security"])
+    async def list_tool_approvals(
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal_id = authenticated_principal(authorization)
+        if persistent_approvals is None:
+            raise HTTPException(status_code=404, detail="Persistent approval inbox is not configured")
+        return {"approvals": await persistent_approvals.list_pending(principal_id)}
+
+    @application.post("/v1/tool-approvals/{approval_id}/decision", tags=["security"])
+    async def decide_tool_approval(
+        approval_id: str,
+        body: ApprovalDecisionRequest,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal_id = authenticated_principal(authorization)
+        if persistent_approvals is None:
+            raise HTTPException(status_code=404, detail="Persistent approval inbox is not configured")
+        changed = await persistent_approvals.decide(
+            approval_id, principal_id, approve=body.approve,
+        )
+        if not changed:
+            raise HTTPException(status_code=404, detail="Pending approval not found or expired")
+        return {"id": approval_id, "status": "approved" if body.approve else "denied"}
 
     @application.get("/v1/jobs", tags=["jobs"])
     async def list_jobs(
