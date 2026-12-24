@@ -255,10 +255,15 @@ class SQLiteJobStore:
     def _normalize_labels(labels: Any) -> tuple[str, ...]:
         if not isinstance(labels, (list, tuple, set, frozenset)):
             raise ValueError("resource labels must be a list or tuple")
-        values = tuple(sorted(set(labels)))
-        if len(values) > 32 or any(not isinstance(value, str) or not value.strip() or len(value) > 64 for value in values):
+        # Validate before de-duplicating: set(labels) would otherwise leak a
+        # TypeError for unhashable values such as nested lists or dictionaries.
+        raw_values = tuple(labels)
+        if len(raw_values) > 32 or any(
+            not isinstance(value, str) or not value.strip() or len(value) > 64
+            for value in raw_values
+        ):
             raise ValueError("resource labels must contain up to 32 non-empty strings of at most 64 characters")
-        return values
+        return tuple(sorted(set(raw_values)))
 
     async def claim_next(self, *, worker_id: str, lease_seconds: float = 30,
                          worker_labels: tuple[str, ...] | list[str] = ()) -> dict[str, Any] | None:
