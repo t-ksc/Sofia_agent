@@ -38,10 +38,10 @@ This is additive. It does not replace the Brain, memory, skills, Agent Army, mod
     Topic Ranking + Digest
           |
           v
-    Brain Research Input (read-only proposal)
+    Authenticated Research Synthesis API (read-only)
           |
           v
-    Human-reviewed development proposal
+    Human-reviewed development proposal (Brain integration pending)
           |
           v
     Existing self-development / GitHub workflow
