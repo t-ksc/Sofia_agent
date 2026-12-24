@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { JobRecord, JobRuntime } from "../brain/job-runtime.js";
+import { redactSecrets } from "../security/guard.js";
 import type { ArmyService } from "./army-service.js";
 import type { ArmyDefinition } from "./types.js";
 import type { ArmyMemberReport, ArmyRunRecord, ArmyRunRepository, PublicArmyRunRecord } from "./army-run-types.js";
@@ -17,7 +18,7 @@ function terminal(status: ArmyRunRecord["status"]): boolean {
 
 function publicRun(record: ArmyRunRecord): PublicArmyRunRecord {
   const { ownerId: _ownerId, ...safe } = record;
-  return safe as PublicArmyRunRecord;
+  return redactSecrets(safe) as PublicArmyRunRecord;
 }
 
 /**
