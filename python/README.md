@@ -122,7 +122,7 @@ AgentTask(
 )
 ```
 
-Resource-aware placement and leader result synthesis are not implemented yet.
+Resource-aware placement now includes per-job CPU millicore, memory MiB, GPU count, and GPU-memory MiB requirements. Configure each DurableWorker with a trusted `worker_capacity=ResourceVector(...)`; claims reserve capacity in the same SQLite transaction that grants the job lease. Explicit claims use the same enforcement. Completion and retry release active reservations; lease expiry changes reservations to uncertain and keeps capacity consumed until owner-confirmed no-side-effect reconciliation. Workers sharing a database still have independent capacity budgets by worker ID. The worker-pool planner remains advisory and does not spawn or terminate processes. Leader result synthesis is not implemented yet.
 
 ## Durable retries and execution deadlines
 
@@ -311,3 +311,32 @@ Both endpoints are read-only. They do not restart agents, requeue jobs, or infer
 that a missing heartbeat proves a process has stopped. Lease-expired jobs remain
 failed pending explicit owner reconciliation; agent heartbeat health is a
 signal for operator review, not an automatic failover trigger.
+
+
+### Per-worker resource reservations
+
+A job may declare resource requirements in an AgentTask or direct job submission:
+
+```python
+from sofia_runtime.resource_pool import ResourceVector
+from sofia_runtime.worker import DurableWorker
+
+worker = DurableWorker(
+    store, brain,
+    worker_id="gpu-worker-1",
+    worker_capacity=ResourceVector(
+        cpu_millicores=4000, memory_mib=8192,
+        gpu_count=1, gpu_memory_mib=16384,
+    ),
+)
+```
+
+The authenticated team API accepts a `resource_requirements` object with only
+`cpu_millicores`, `memory_mib`, `gpu_count`, and `gpu_memory_mib`.
+All quantities are non-negative integers. If no capacity is configured, the
+worker has zero declared capacity and can claim only jobs with zero resource
+requirements. Capacity accounting is transactional in the same SQLite database
+as jobs; all workers must share that database for durable queue coordination.
+Expired leases retain uncertain reservations until owner reconciliation proves
+that the old execution had no side effect. This accounting does not measure
+actual host usage and does not itself autoscale Railway processes.
