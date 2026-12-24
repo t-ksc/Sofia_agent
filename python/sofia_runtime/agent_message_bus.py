@@ -19,6 +19,7 @@ from .agent_identity import (
     SQLiteReplayGuard,
     create_agent_message,
     verify_and_consume_agent_message,
+    verify_stored_agent_message,
 )
 
 
@@ -166,6 +167,49 @@ class SQLiteAgentMessageBus:
                     return existing_id
                 raise
         return str(envelope["message_id"])
+
+    def recover_delivered(
+        self, *, tenant_id: str, army_id: str, run_id: str,
+        sender_id: str, recipient_id: str, message_id: str,
+    ) -> dict[str, Any] | None:
+        """Recover one previously delivered message without consuming its nonce again.
+
+        Recovery is permitted only when the durable delivered receipt and replay
+        record both exist in this database, and the original delivery timestamp
+        was inside the signed validity interval. This does not authorize a new
+        delivery or bypass the first-delivery replay guard.
+        """
+        if not isinstance(message_id, str) or not message_id.strip() or len(message_id) > 160:
+            raise AgentMessageError("A bounded message ID is required")
+        with self._connect() as db:
+            row = db.execute(
+                """SELECT m.envelope_json, m.delivered_at
+                   FROM sofia_agent_messages AS m
+                   JOIN sofia_agent_message_replays AS r
+                     ON r.tenant_id=m.tenant_id
+                    AND r.sender_id=m.sender_id
+                    AND r.message_id=m.message_id
+                   WHERE m.message_id=? AND m.tenant_id=? AND m.army_id=?
+                     AND m.run_id=? AND m.sender_id=? AND m.recipient_id=?
+                     AND m.delivered_at IS NOT NULL AND m.rejected_at IS NULL""",
+                (message_id, tenant_id, army_id, run_id, sender_id, recipient_id),
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            envelope = json.loads(row[0])
+        except (TypeError, json.JSONDecodeError) as exc:
+            raise AgentMessageError("Stored recovery envelope JSON is corrupt") from exc
+        if not isinstance(envelope, dict) or envelope.get("message_id") != message_id:
+            raise AgentMessageError("Stored recovery message identity mismatch")
+        payload = verify_stored_agent_message(
+            envelope, keyring=self.keyring,
+            expected_tenant_id=tenant_id, expected_army_id=army_id,
+            expected_run_id=run_id, sender_id=sender_id,
+            recipient_id=recipient_id, delivered_at=row[1],
+        )
+        return {"message_id": message_id, "payload": payload, "recovered": True}
+
 
     def receive(
         self, *, tenant_id: str, army_id: str, run_id: str,
