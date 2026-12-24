@@ -179,6 +179,7 @@ still apply.
 
 ```python
 from sofia_runtime.army import AgentTask
+from sofia_runtime.capabilities import Effect
 
 task = AgentTask(
     agent_id="",
