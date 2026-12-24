@@ -11,7 +11,7 @@ import sqlite3
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable
 
 
 _RESOURCE_KEYS = ("cpu_millicores", "memory_mib", "gpu_count", "gpu_memory_mib")
@@ -60,8 +60,12 @@ class ResourceVector:
 class SQLiteResourceLedger:
     """Durable reservations; uncertain executions retain capacity until reconciled."""
 
-    def __init__(self, database: str) -> None:
+    def __init__(
+        self, database: str, *,
+        approval_verifier: Callable[[str, str], bool] | None = None,
+    ) -> None:
         self.database = database
+        self.approval_verifier = approval_verifier
         Path(database).parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as db:
             db.execute("""
@@ -145,10 +149,13 @@ class SQLiteResourceLedger:
             return cursor.rowcount == 1
 
     def reconcile_release(
-        self, *, job_id: str, owner_approved: bool, note: str,
+        self, *, job_id: str, approved_by: str, note: str,
     ) -> bool:
-        if not owner_approved:
-            raise ValueError("owner approval is required to release uncertain resources")
+        approver = approved_by.strip()
+        if not approver or self.approval_verifier is None:
+            raise ValueError("a trusted owner approval verifier and approver identity are required")
+        if not self.approval_verifier(job_id, approver):
+            raise ValueError("owner approval was not verified")
         if len(note.strip()) < 12:
             raise ValueError("a reconciliation note of at least 12 characters is required")
         with self._connect() as db:
