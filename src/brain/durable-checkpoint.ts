@@ -6,7 +6,6 @@ import type { WorkspaceRuntime } from "../platform/runtime.js";
 import type { Checkpoint, CheckpointManager } from "./checkpoint.js";
 import { RuntimeCheckpointManager } from "./checkpoint.js";
 
-export interface CheckpointKeyRing { activeKeyId: string; keys: Readonly<Record<string, Buffer>>; }
 
 export interface CheckpointKeyRing {
   activeKeyId: string;
