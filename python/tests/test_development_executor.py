@@ -113,3 +113,46 @@ def test_snapshot_limits_fail_closed(tmp_path):
     destination.mkdir()
     with pytest.raises(DevelopmentWorkspaceError, match="size limit"):
         executor._copy_snapshot(destination)
+
+
+@pytest.mark.asyncio
+async def test_validate_existing_patched_workspace_without_resnapshot(tmp_path):
+    workspace = tmp_path / "patched-copy"
+    workspace.mkdir()
+    (workspace / "module.py").write_text("VALUE = 2", encoding="utf-8")
+    runner = FakeSandboxRunner([0, 0])
+    executor = SandboxedValidationExecutor(
+        source_root=tmp_path,
+        runner=runner,
+        validation_commands=[["python", "--version"], ["pytest", "--version"]],
+    )
+
+    report = await executor.validate_workspace(
+        workspace, task_id="patch-task", timeout_seconds=10,
+    )
+
+    assert report["passed"] is True
+    assert report["workspace_snapshot"] is False
+    assert report["task_id"] == "patch-task"
+    assert len(runner.calls) == 2
+    assert all(call["cwd"] == str(workspace) for call in runner.calls)
+    assert all(call["network_allowed"] is False for call in runner.calls)
+
+
+@pytest.mark.asyncio
+async def test_validate_existing_workspace_stops_on_failure(tmp_path):
+    workspace = tmp_path / "patched-copy"
+    workspace.mkdir()
+    runner = FakeSandboxRunner([2, 0])
+    executor = SandboxedValidationExecutor(
+        source_root=tmp_path,
+        runner=runner,
+        validation_commands=[["pytest", "--version"], ["ruff", "--version"]],
+    )
+
+    report = await executor.validate_workspace(
+        workspace, task_id="patch-task", timeout_seconds=10,
+    )
+
+    assert report["passed"] is False
+    assert len(runner.calls) == 1
