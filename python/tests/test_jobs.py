@@ -248,3 +248,84 @@ def test_get_owned_hides_jobs_from_other_principals(tmp_path) -> None:
             raise AssertionError("Missing jobs must remain indistinguishable from unowned jobs")
     asyncio.run(scenario())
 
+
+
+
+def test_worker_routes_agents_to_allowlisted_profiles_and_preserves_gateway(tmp_path) -> None:
+    from sofia_runtime.army import ArmyAgent, ArmyDefinition, SQLiteArmyStore
+    from sofia_runtime.worker import DurableWorker
+
+    class ProfileBrain:
+        def __init__(self, name, gateway):
+            self.name, self.gateway, self.calls = name, gateway, []
+
+        async def run(self, task, *, principal_id=None, run_id=None, cancelled=None):
+            self.calls.append((task, principal_id, run_id))
+            return {"completed": True, "summary": '{"status":"complete","findings":"ok","rework_agent_ids":[]}'}
+
+    async def scenario():
+        jobs = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        armies = SQLiteArmyStore(str(tmp_path / "armies.sqlite3"))
+        await armies.create("owner", ArmyDefinition(
+            id="profile-army", name="Profile Army", commander_agent_id="lead",
+            agents=[
+                ArmyAgent(id="lead", name="Lead", role="commander", objective="Review"),
+                ArmyAgent(id="researcher", name="Researcher", role="researcher",
+                          objective="Research", model_profile="research"),
+            ],
+        ))
+        gateway = object()
+        default = ProfileBrain("default", gateway)
+        research = ProfileBrain("research", gateway)
+        job = await jobs.submit("Research", principal_id="owner",
+                                payload={"kind": "army_execution", "army_id": "profile-army"})
+        worker = DurableWorker(
+            jobs, default, worker_id="profile-worker", lease_seconds=3,
+            heartbeat_interval=0.5, army_store=armies,
+            brain_resolver={"default": default, "research": research}.get,
+        )
+        result = await worker.run_once()
+        assert result and result["state"] == "finished"
+        assert len(research.calls) == 1
+        assert len(default.calls) == 2
+        assert research.calls[0][2] == f"{job['id']}:army:1"
+
+    asyncio.run(scenario())
+
+
+def test_worker_rejects_profile_brain_with_different_gateway(tmp_path) -> None:
+    from sofia_runtime.army import ArmyAgent, ArmyDefinition, SQLiteArmyStore
+    from sofia_runtime.worker import DurableWorker
+
+    class GatewayBrain(_FakeBrain):
+        def __init__(self, gateway):
+            super().__init__()
+            self.gateway = gateway
+
+    async def scenario():
+        jobs = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        armies = SQLiteArmyStore(str(tmp_path / "armies.sqlite3"))
+        await armies.create("owner", ArmyDefinition(
+            id="isolated-army", name="Isolated", commander_agent_id="lead",
+            agents=[
+                ArmyAgent(id="lead", name="Lead", role="commander", objective="Lead"),
+                ArmyAgent(id="worker", name="Worker", role="builder", objective="Build",
+                          model_profile="isolated"),
+            ],
+        ))
+        default = GatewayBrain(object())
+        other = GatewayBrain(object())
+        job = await jobs.submit("Build", principal_id="owner",
+                                payload={"kind": "army_execution", "army_id": "isolated-army"})
+        worker = DurableWorker(
+            jobs, default, worker_id="isolated-worker", lease_seconds=3,
+            heartbeat_interval=0.5, army_store=armies,
+            brain_resolver={"default": default, "isolated": other}.get,
+        )
+        result = await worker.run_once()
+        persisted = await jobs.get(job["id"])
+        assert result and result["state"] == "failed"
+        assert persisted["status"] == "failed"
+        assert "same authorized tool gateway" in persisted["error"]
+
+    asyncio.run(scenario())
