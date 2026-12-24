@@ -5,7 +5,7 @@ Status: implemented as an opt-in single-host transport; not production-ready for
 ## What is implemented
 
 - Per-agent HMAC-SHA256 signing keys with key IDs and an overlap window for rotation.
-- Signatures bind tenant, root army, run, sender, recipient, message ID, validity interval, and payload; inbox reads are restricted to the expected previous agent.
+- Signatures bind tenant, root army, run, sender, recipient, message ID, validity interval, and payload; inbox reads are restricted to the expected previous agent and checked against the signed sender identity.
 - SQLiteAgentMessageBus persists signed messages in an outbox/inbox table and delivers them to the intended recipient.
 - A deterministic idempotency key prevents duplicate outbox rows when a worker retries the same handoff.
 - Invalid or corrupt inbox records are quarantined so they cannot block later valid messages; a missing expected handoff makes the Worker fail closed.
