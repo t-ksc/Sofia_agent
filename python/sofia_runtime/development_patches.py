@@ -60,8 +60,15 @@ class PatchProposalValidator:
         normalized = "/".join(parts)
         lower = normalized.lower()
         name = parts[-1].lower()
-        if any(part.lower() in {".git", ".ssh", ".aws", ".kube"} for part in parts):
-            raise PatchProposalError("Patch path targets a protected metadata or secret directory")
+        directory_parts = [part.lower() for part in parts[:-1]]
+        if any(
+            part in {".git", ".ssh", ".aws", ".kube", ".docker", ".config"}
+            or part.startswith(cls._SENSITIVE_PREFIXES)
+            for part in directory_parts
+        ):
+            raise PatchProposalError(
+                "Patch path targets a protected metadata or secret directory"
+            )
         if (
             name in cls._SENSITIVE_NAMES
             or name.startswith(cls._SENSITIVE_PREFIXES)
