@@ -976,8 +976,6 @@ def test_worker_reports_retry_scheduled_only_for_explicit_safe_pre_dispatch_fail
 
 
 def test_job_delete_cascades_attempts_and_checkpoints(tmp_path):
-    import sqlite3
-
     async def scenario():
         store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
         job = await store.submit("cleanup", principal_id="owner")
@@ -986,7 +984,7 @@ def test_job_delete_cascades_attempts_and_checkpoints(tmp_path):
             job["id"], worker_id="worker",
             checkpoint={"version": 1, "completed_agents": [], "reports": []},
         )
-        with sqlite3.connect(store.database) as db:
+        with store._connect() as db:
             db.execute("DELETE FROM sofia_jobs WHERE id=?", (job["id"],))
             attempts = db.execute(
                 "SELECT COUNT(*) FROM sofia_job_attempts WHERE job_id=?", (job["id"],)
