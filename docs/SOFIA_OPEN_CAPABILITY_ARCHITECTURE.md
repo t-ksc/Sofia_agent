@@ -97,3 +97,15 @@ secret redaction, or auditability. It does not grant access to third-party
 accounts, private systems, or destructive actions without the relevant owner
 authorization. These controls protect the owner's authority rather than limit
 the AI's reasoning or the kinds of tasks it can plan.
+
+
+## Live policy refresh
+
+`RegistryToolGateway` accepts an asynchronous
+`capability_policy_provider` in addition to a static policy. When configured,
+the provider is resolved immediately before each tool authorization. The API
+composition installs a provider that reloads active persisted grants and merges
+them with the trusted owner policy. This makes revoke/expiry effective on the
+next authorization decision. Already-authorized in-flight tool calls are not
+forcibly terminated; destructive and external actions still pass the approval
+checkpoint.
