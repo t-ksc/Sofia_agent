@@ -100,24 +100,37 @@ async def test_patch_approval_verification_is_owner_scoped_and_state_bound(tmp_p
         description="Apply a reviewed patch in an isolated copy.",
     )
 
+    digest = "a" * 64
+    await store.bind_patch_proposal(
+        task["id"], owner_id="owner-a", artifact_sha256=digest,
+    )
     assert not await store.verify_patch_approval(
         task["id"], owner_id="owner-a", approved_by="owner-a",
+        artifact_sha256=digest,
     )
     await store.approve(task["id"], owner_id="owner-a", approved_by="owner-a")
     assert await store.verify_patch_approval(
         task["id"], owner_id="owner-a", approved_by="owner-a",
+        artifact_sha256=digest,
+    )
+    assert not await store.verify_patch_approval(
+        task["id"], owner_id="owner-a", approved_by="owner-a",
+        artifact_sha256="b" * 64,
     )
     assert not await store.verify_patch_approval(
         task["id"], owner_id="owner-b", approved_by="owner-a",
+        artifact_sha256=digest,
     )
     assert not await store.verify_patch_approval(
         task["id"], owner_id="owner-a", approved_by="owner-b",
+        artifact_sha256=digest,
     )
 
     claimed = await store.claim_next(worker_id="worker-a")
     assert claimed is not None
     assert await store.verify_patch_approval(
         task["id"], owner_id="owner-a", approved_by="owner-a",
+        artifact_sha256=digest,
     )
     await store.finish(task["id"], worker_id="worker-a", result={"ok": True})
     assert not await store.verify_patch_approval(
