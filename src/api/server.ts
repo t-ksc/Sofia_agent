@@ -305,19 +305,16 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig, 
         const runMatch = requestUrl.pathname.match(new RegExp("^/v1/army-runs/([^/]+)$"));
         if (requestUrl.pathname === "/v1/army-runs") {
           if (req.method !== "GET") return json(res, 405, { error: "method_not_allowed" }, origin, config);
-          if (!auth.scopes.some((scope) => scope === "army:read" || scope === "army:execute")) {
-            return json(res, 403, { error: "forbidden", requiredScope: "army:read" }, origin, config);
-          }
-          return json(res, 200, { runs: armyApi.runs ? await armyApi.runs.list(auth.keyId) : [] }, origin, config);
+          if (!auth.scopes.includes("army:read")) return json(res, 403, { error: "forbidden", requiredScope: "army:read" }, origin, config);
+          if (!armyApi.runs) return json(res, 503, { error: "army_execution_unavailable" }, origin, config);
+          return json(res, 200, { runs: await armyApi.runs.list(auth.keyId) }, origin, config);
         }
         if (runMatch) {
           if (!armyApi.runs) return json(res, 503, { error: "army_execution_unavailable" }, origin, config);
           let runId: string;
           try { runId = decodeURIComponent(runMatch[1]!); } catch { return json(res, 400, { error: "invalid_army_run_id" }, origin, config); }
           if (req.method === "GET") {
-            if (!auth.scopes.some((scope) => scope === "army:read" || scope === "army:execute")) {
-              return json(res, 403, { error: "forbidden", requiredScope: "army:read" }, origin, config);
-            }
+            if (!auth.scopes.includes("army:read")) return json(res, 403, { error: "forbidden", requiredScope: "army:read" }, origin, config);
             const run = await armyApi.runs.get(auth.keyId, runId);
             return run ? json(res, 200, { run }, origin, config) : json(res, 404, { error: "army_run_not_found" }, origin, config);
           }
