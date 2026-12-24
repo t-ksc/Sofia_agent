@@ -359,6 +359,10 @@ def test_production_project_gateway_requires_injected_audit_sink(tmp_path):
 
 
 def test_tool_approval_api_is_authenticated_and_owner_scoped(tmp_path):
+    import asyncio
+    import time
+    from sofia_runtime.security import ToolEffect
+
     root = tmp_path / "project"
     root.mkdir()
     app = create_app(
@@ -367,12 +371,8 @@ def test_tool_approval_api_is_authenticated_and_owner_scoped(tmp_path):
     client = TestClient(app)
     store = app.state.tool_approvals
 
-    import asyncio
-    import time
-    from sofia_runtime.security import ToolEffect
-
-    async def create_pending():
-        task = asyncio.create_task(store.request(
+    async def scenario():
+        pending_task = asyncio.create_task(store.request(
             principal_id="test-owner", tool="workspace.write_file",
             input_hash="d" * 64,
             input_preview={"path": "src/app.py", "content": "print('hello')"},
@@ -383,14 +383,14 @@ def test_tool_approval_api_is_authenticated_and_owner_scoped(tmp_path):
         while time.monotonic() < deadline and not pending:
             pending = await store.list_pending("test-owner")
             await asyncio.sleep(0.01)
-        return task, pending[0]
+        assert len(pending) == 1
+        request = pending[0]
 
-    with client:
-        task, request = asyncio.run(create_pending())
         assert client.get("/v1/tool-approvals").status_code == 401
         listed = client.get("/v1/tool-approvals", headers=auth())
         assert listed.status_code == 200
         assert listed.json()["approvals"][0]["input"]["path"] == "src/app.py"
+
         other = TestClient(create_app(
             settings(api_principal_id="other-owner", state_dir=str(tmp_path / "other")),
             gateway=object(),
@@ -399,9 +399,13 @@ def test_tool_approval_api_is_authenticated_and_owner_scoped(tmp_path):
             f"/v1/tool-approvals/{request['id']}/decision",
             headers=auth(), json={"approve": True},
         ).status_code == 404
+
         decided = client.post(
             f"/v1/tool-approvals/{request['id']}/decision",
             headers=auth(), json={"approve": True},
         )
         assert decided.status_code == 200
-        assert asyncio.run(task) is True
+        assert await pending_task is True
+
+    with client:
+        asyncio.run(scenario())
