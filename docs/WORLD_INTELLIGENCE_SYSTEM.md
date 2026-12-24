@@ -50,7 +50,7 @@ This is additive. It does not replace the Brain, memory, skills, Agent Army, mod
 
 Import WorldIntelligence, WorldIntelligenceStore, and IntelligenceSource from sofia_runtime.world_intelligence. Configure each feed with a stable source_id, canonical name, HTTPS feed_url, exact allowed_host, and topic keywords. Call collect() from an async host task, then build_digest() to produce a ranked evidence report.
 
-The hostname in any example must be verified before production use. No unverified source catalogue is bundled or enabled by default.
+Candidate endpoints and their review policy are documented in [WORLD_INTELLIGENCE_SOURCES.md](WORLD_INTELLIGENCE_SOURCES.md). Candidates are disabled by default; no endpoint is represented as live-verified until an operator records a successful probe and review.
 
 ## Trust and safety
 
