@@ -23,7 +23,7 @@ import { PlaywrightBrowserRuntime } from "../browser/runtime.js";
 import { discoverProjectContext } from "../brain/project-context.js";
 import { createSubagentRuntime } from "../brain/subagents.js";
 import { CoordinatedSubagentRuntime } from "../brain/coordinated-subagent-runtime.js";
-import { DurableCheckpointManager } from "../brain/durable-checkpoint.js";
+import { DurableCheckpointManager, type CheckpointKeyRing } from "../brain/durable-checkpoint.js";
 import { FileRunStore } from "../brain/run-store.js";
 import { DurableJobRuntime } from "../brain/job-runtime.js";
 import { buildRepositoryMap } from "../brain/repository-intelligence.js";
@@ -41,13 +41,13 @@ import { DesktopRuntime, createDesktopPrincipal } from "../desktop/runtime.js";
 import { createDesktopTools } from "../desktop/tools.js";
 import type { DesktopCapability } from "../desktop/types.js";
 
-function intEnv(name:string,fallback:number,minimum=0){const value=Number(process.env[name]);return Number.isSafeInteger(value)&&value>=minimum?value:fallback;}
+function loadCheckpointKeyRingFromEnv(): CheckpointKeyRing | undefined {\n  const serialized = process.env.SOFIA_CHECKPOINT_KEYRING;\n  const activeKeyId = process.env.SOFIA_CHECKPOINT_ACTIVE_KEY_ID;\n  if (!serialized && !activeKeyId) return undefined;\n  if (!serialized || !activeKeyId) throw new Error("SOFIA_CHECKPOINT_KEYRING and SOFIA_CHECKPOINT_ACTIVE_KEY_ID must be configured together");\n  const parsed: unknown = JSON.parse(serialized);\n  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("SOFIA_CHECKPOINT_KEYRING must be a JSON object");\n  const keys: Record<string, Buffer> = {};\n  for (const [id, encoded] of Object.entries(parsed)) {\n    if (!id || id.length > 128 || typeof encoded !== "string") throw new Error("Invalid checkpoint keyring entry");\n    const key = Buffer.from(encoded, "base64");\n    if (key.length !== 32 || key.toString("base64") !== encoded) throw new Error("Checkpoint keys must be canonical base64-encoded 32-byte values");\n    keys[id] = key;\n  }\n  if (!keys[activeKeyId]) throw new Error("Active checkpoint key ID is not present in keyring");\n  return { activeKeyId, keys };\n}\n\nfunction intEnv(name:string,fallback:number,minimum=0){const value=Number(process.env[name]);return Number.isSafeInteger(value)&&value>=minimum?value:fallback;}
 const NO_COST_CAP=9_000_000_000_000_000_000n;
 function bigintEnv(name:string,fallback:bigint){const value=process.env[name];if(!value)return fallback;try{const parsed=BigInt(value);return parsed>=0n?parsed:fallback;}catch{return fallback;}}
 
 function createBrainFactory(config:ReturnType<typeof loadModelConfigFromEnv>,provider:SofiaModelGateway,workspace:string,evolution:EvolutionEngine,dependencies:{runtime:ReturnType<typeof createNodeWorkspaceRuntime>;tools:ReturnType<typeof createToolRegistry>;policy:ReturnType<typeof loadExecutionPolicyFromEnv>;approval?:AgentDependencies["approval"];security:SecurityController;audit:import("../security/audit.js").SecurityAuditSink;profileSessions?:BrowserProfileSessionManager}):NonNullable<AgentDependencies["brainFactory"]>{
   const routeAdapters=new Map(config.routes.map(route=>[route.id,createInternalRoute({modelProvider:provider,route})]));
-  const checkpointManager=new DurableCheckpointManager(dependencies.runtime,workspace);
+  const checkpointManager=new DurableCheckpointManager(dependencies.runtime,workspace,loadCheckpointKeyRingFromEnv());
   const runStore=new FileRunStore(workspace);
   const projectMemory=new FileProjectMemoryStore(workspace);
   const skillLedger=new PersistentSkillLedger(projectMemory);
