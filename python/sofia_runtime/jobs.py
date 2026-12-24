@@ -112,6 +112,22 @@ class SQLiteJobStore:
     async def get(self, job_id: str) -> dict[str, Any]:
         return await asyncio.to_thread(self.get_sync, job_id)
 
+    async def save_checkpoint(self, job_id: str, *, worker_id: str,
+                              checkpoint: dict[str, Any]) -> bool:
+        """Persist a bounded worker checkpoint while its lease is still valid."""
+        encoded = json.dumps(checkpoint, ensure_ascii=False, default=str)
+        if len(encoded.encode("utf-8")) > 256 * 1024:
+            raise ValueError("Job checkpoint exceeds the 256 KiB limit")
+        now = time.time()
+        def write() -> bool:
+            with self._connect() as db:
+                cursor = db.execute(
+                    "UPDATE sofia_jobs SET checkpoint_json=?,updated_at=? WHERE id=? AND status='running' AND lease_owner=? AND lease_expires_at>?",
+                    (encoded, now, job_id, worker_id, now),
+                )
+                return cursor.rowcount == 1
+        return await asyncio.to_thread(write)
+
     async def claim_next(self, *, worker_id: str, lease_seconds: float = 30) -> dict[str, Any] | None:
         """Atomically claim the oldest queued job; expired running jobs are never replayed."""
         if not worker_id.strip():
