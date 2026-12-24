@@ -337,6 +337,7 @@ def test_worker_rejects_profile_brain_with_different_gateway(tmp_path) -> None:
 def test_army_rework_uses_nested_identity_and_preserves_agent_attribution(tmp_path) -> None:
     from sofia_runtime.army import ArmyAgent, ArmyDefinition, SQLiteArmyStore
     from sofia_runtime.worker import DurableWorker
+    from sofia_runtime.army_metrics import SQLiteArmyMetricsStore
 
     class ReworkBrain:
         def __init__(self):
@@ -404,7 +405,10 @@ def test_army_rework_uses_nested_identity_and_preserves_agent_attribution(tmp_pa
         metrics = SQLiteArmyMetricsStore(str(tmp_path / "jobs.sqlite3"))
         child_metrics = await metrics.summary(owner_id="owner", army_id="child")
         child_lead = next(row for row in child_metrics if row["agent_id"] == "child-lead")
-        assert child_lead["attempts"] == 2  # execution + supervision
+        assert child_lead["attempts"] == 1
+        root_metrics = await metrics.summary(owner_id="owner", army_id="root")
+        root_lead = next(row for row in root_metrics if row["agent_id"] == "root-lead")
+        assert root_lead["attempts"] == 2  # execution + supervision
         child_worker = next(row for row in child_metrics if row["agent_id"] == "worker")
         assert child_worker["rework_attempts"] == 1
 
