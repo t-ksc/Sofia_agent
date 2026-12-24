@@ -240,6 +240,32 @@ class DevelopmentTaskStore:
             self.claim_next_sync, worker_id=worker_id, lease_seconds=lease_seconds
         )
 
+    def heartbeat_sync(
+        self, task_id: str, *, worker_id: str, lease_seconds: float
+    ) -> bool:
+        if lease_seconds <= 0:
+            raise ValueError("lease_seconds must be positive")
+        now = time.time()
+        with self._connect() as db:
+            cursor = db.execute(
+                """UPDATE sofia_development_tasks
+                SET lease_expires_at=?, updated_at=?
+                WHERE id=? AND status='running' AND lease_owner=?
+                    AND lease_expires_at>=?""",
+                (now + lease_seconds, now, task_id, worker_id, now),
+            )
+        return cursor.rowcount == 1
+
+    async def heartbeat(
+        self, task_id: str, *, worker_id: str, lease_seconds: float
+    ) -> bool:
+        return await asyncio.to_thread(
+            self.heartbeat_sync,
+            task_id,
+            worker_id=worker_id,
+            lease_seconds=lease_seconds,
+        )
+
     def finish_sync(
         self, task_id: str, *, worker_id: str, result: dict[str, Any]
     ) -> dict[str, Any]:
@@ -250,8 +276,8 @@ class DevelopmentTaskStore:
                 """UPDATE sofia_development_tasks
                 SET status='completed', result_json=?, lease_owner=NULL,
                     lease_expires_at=NULL, updated_at=?
-                WHERE id=? AND status='running' AND lease_owner=?""",
-                (encoded, now, task_id, worker_id),
+                WHERE id=? AND status='running' AND lease_owner=? AND lease_expires_at>=?""",
+                (encoded, now, task_id, worker_id, now),
             )
             if cursor.rowcount != 1:
                 raise DevelopmentTaskError("Task is not leased by this worker")
@@ -274,8 +300,8 @@ class DevelopmentTaskStore:
                 """UPDATE sofia_development_tasks
                 SET status='failed', error=?, lease_owner=NULL,
                     lease_expires_at=NULL, updated_at=?
-                WHERE id=? AND status='running' AND lease_owner=?""",
-                (error[:4000], now, task_id, worker_id),
+                WHERE id=? AND status='running' AND lease_owner=? AND lease_expires_at>=?""",
+                (error[:4000], now, task_id, worker_id, now),
             )
             if cursor.rowcount != 1:
                 raise DevelopmentTaskError("Task is not leased by this worker")
