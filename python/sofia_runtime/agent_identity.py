@@ -20,6 +20,9 @@ class AgentMessageError(ValueError):
     """An agent message is invalid, unauthenticated, expired, or replayed."""
 
 
+REPLAY_RECEIPT_RETENTION_SECONDS = 7 * 24 * 60 * 60
+
+
 def _canonical(value: Any) -> bytes:
     try:
         return json.dumps(
@@ -87,7 +90,7 @@ class SQLiteReplayGuard:
             try:
                 connection.execute(
                     "DELETE FROM sofia_agent_message_replays WHERE expires_at < ?",
-                    (now,),
+                    (now - REPLAY_RECEIPT_RETENTION_SECONDS,),
                 )
                 connection.execute(
                     """INSERT INTO sofia_agent_message_replays
