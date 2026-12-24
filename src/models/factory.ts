@@ -18,6 +18,7 @@ import { assertSecurityConfiguration, loadExecutionPolicyFromEnv } from "../secu
 import { createBuiltinTools } from "../tools/builtin.js";
 import { createBrowserTools } from "../browser/tools.js";
 import { BrowserProfileStore } from "../browser/profile-store.js";
+import { ApprovalBroker } from "../agent/approval-broker.js";
 import { BrowserProfileSessionManager } from "../browser/profile-sessions.js";
 import { PlaywrightBrowserRuntime } from "../browser/runtime.js";
 import { discoverProjectContext } from "../brain/project-context.js";
@@ -42,6 +43,7 @@ import { createDesktopTools } from "../desktop/tools.js";
 import type { DesktopCapability } from "../desktop/types.js";
 
 function intEnv(name:string,fallback:number,minimum=0){const value=Number(process.env[name]);return Number.isSafeInteger(value)&&value>=minimum?value:fallback;}
+function approvalTtlEnv(){const raw=process.env.SOFIA_APPROVAL_TTL_MS;if(raw===undefined||raw.trim()==="")return 300_000;const value=Number(raw);if(!Number.isSafeInteger(value)||value<1_000||value>3_600_000)throw new Error("SOFIA_APPROVAL_TTL_MS must be an integer between 1000 and 3600000 milliseconds.");return value;}
 const NO_COST_CAP=9_000_000_000_000_000_000n;
 function bigintEnv(name:string,fallback:bigint){const value=process.env[name];if(!value)return fallback;try{const parsed=BigInt(value);return parsed>=0n?parsed:fallback;}catch{return fallback;}}
 
@@ -129,10 +131,12 @@ export function createSofiaAgentDependencies(workspace=process.cwd(),approval?:A
     process.env.SOFIA_BROWSER_HEADLESS === "false" && process.env.SOFIA_BROWSER_PROFILE_DIR?.trim()
       ? new BrowserProfileSessionManager(new BrowserProfileStore(process.env.SOFIA_BROWSER_PROFILE_DIR), () => new PlaywrightBrowserRuntime())
       : undefined;
-  const brainFactory=createBrainFactory(config,provider,workspace,evolution,{runtime,tools,policy,approval,security,audit,profileSessions});
+  const approvalBroker = new ApprovalBroker(approvalTtlEnv());
+  const approvalHandler = approval ?? approvalBroker.handle;
+  const brainFactory=createBrainFactory(config,provider,workspace,evolution,{runtime,tools,policy,approval:approvalHandler,security,audit,profileSessions});
   const jobRuntime=new DurableJobRuntime(brainFactory,new FileRunStore(workspace),workspace);
   const userMemoryStore = new FileUserMemoryStore();
-  return{router:new ModelRouter(config.routes),provider,reviewer:new Reviewer(),runtime,tools,policy,brainFactory,jobRuntime,securityController:security,securityAudit:memoryAudit,userMemoryStore,learningDiagnostics:()=>evolution.getDiagnostics(),closeBrowserProfiles:()=>profileSessions?.closeAll() ?? Promise.resolve()};
+  return{router:new ModelRouter(config.routes),provider,reviewer:new Reviewer(),runtime,tools,policy,brainFactory,jobRuntime,approvalBroker,securityController:security,securityAudit:memoryAudit,userMemoryStore,learningDiagnostics:()=>evolution.getDiagnostics(),closeBrowserProfiles:()=>profileSessions?.closeAll() ?? Promise.resolve()};
 }
 
 /** Create dependencies with opt-in durable SQLite transcripts; close the store on shutdown. */

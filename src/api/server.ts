@@ -381,6 +381,32 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
 
       const adminScope = config.securityAdminScope ?? "security:admin";
       const isSecurityAdmin = auth.scopes.includes(adminScope);
+      const isApprovalRequest = requestUrl.pathname === "/v1/approvals" || /^\/v1\/approvals\/[^/]+$/.test(requestUrl.pathname);
+      if (isApprovalRequest && !auth.scopes.includes("agent:approve")) {
+        return json(res, 403, { error: "forbidden", requiredScope: "agent:approve" }, origin, config);
+      }
+      if (isApprovalRequest && !deps.approvalBroker) {
+        return json(res, 503, { error: "approval_unavailable" }, origin, config);
+      }
+      if (req.method === "GET" && requestUrl.pathname === "/v1/approvals") {
+        return json(res, 200, { approvals: deps.approvalBroker!.list(auth.keyId) }, origin, config);
+      }
+      const approvalMatch = requestUrl.pathname.match(/^\/v1\/approvals\/([^/]+)$/);
+      if (req.method === "POST" && approvalMatch) {
+        const raw = await body(req, maxBytes);
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+          return json(res, 400, { error: "invalid_approval_decision" }, origin, config);
+        }
+        const decision = (raw as Record<string, unknown>).decision;
+        const actionHash = (raw as Record<string, unknown>).actionHash;
+        if ((decision !== "approve" && decision !== "deny") || typeof actionHash !== "string" || !/^[a-f0-9]{64}$/i.test(actionHash)) {
+          return json(res, 400, { error: "invalid_approval_decision" }, origin, config);
+        }
+        const result = deps.approvalBroker!.decide(approvalMatch[1]!, auth.keyId, actionHash, decision);
+        if (result === "hash_mismatch") return json(res, 409, { error: "approval_action_mismatch" }, origin, config);
+        if (result === "not_found") return json(res, 404, { error: "approval_not_found" }, origin, config);
+        return json(res, 200, { id: approvalMatch[1], status: decision === "approve" ? "approved" : "denied" }, origin, config);
+      }
       if (req.method === "GET" && req.url === "/v1/models") {
         const routes = deps.router.listRoutes?.();
         if (!routes) return json(res, 503, { error: "model_selection_unavailable" }, origin, config);
