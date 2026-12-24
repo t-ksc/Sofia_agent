@@ -217,13 +217,16 @@ class DurableWorker:
             for step in plan["steps"]
         ]
         task_fingerprint = hashlib.sha256(task.encode("utf-8")).hexdigest()
+        plan_fingerprint = hashlib.sha256(
+            json.dumps(plan_identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
         checkpoint = await self.store.get_checkpoint(job["id"], principal_id=principal_id)
         completed_keys: set[tuple[str, str]] = set()
         if checkpoint is not None:
             if (
                 checkpoint.get("version") != 2
                 or checkpoint.get("task_fingerprint") != task_fingerprint
-                or checkpoint.get("plan_identity") != plan_identity
+                or checkpoint.get("plan_fingerprint") != plan_fingerprint
             ):
                 raise ValueError("Army definition or task changed since checkpoint; owner review required")
             raw_completed = checkpoint.get("completed_agents", [])
@@ -366,7 +369,7 @@ class DurableWorker:
                     checkpoint={
                         "version": 2,
                         "task_fingerprint": task_fingerprint,
-                        "plan_identity": plan_identity,
+                        "plan_fingerprint": plan_fingerprint,
                         "completed_agents": [
                             {"army_id": army, "agent_id": agent}
                             for army, agent in sorted(completed_keys)
