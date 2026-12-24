@@ -134,7 +134,7 @@ class SQLiteApprovalStore:
             } for row in rows]
         return await asyncio.to_thread(read)
 
-    async def decide(self, request_id: str, principal_id: str, *, approve: bool) -> bool:
+    async def decide(self, request_id: str, principal_id: str, *, input_hash: str, approve: bool) -> bool:
         now = time.time()
         def write() -> bool:
             with self._connect() as db:
