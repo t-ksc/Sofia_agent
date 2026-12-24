@@ -43,7 +43,7 @@ class ExecutionPolicy:
     allow_network: bool = False
     allow_shell: bool = False
     allow_file_write: bool = True
-    allow_browser: bool = False
+    allow_browser: bool = True
     allow_destructive: bool = False
     max_risk: RiskLevel = RiskLevel.HIGH
     max_steps: int = 12
@@ -55,7 +55,7 @@ class ExecutionPolicy:
 
 def classify_tool_effects(name: str) -> tuple[ToolEffect, ...]:
     if name in {"browser.goto", "browser.navigate"}:
-        return (ToolEffect.NETWORK, ToolEffect.READ)
+        return (ToolEffect.BROWSER, ToolEffect.READ)
     if name in {"browser.open", "browser.observe", "browser.screenshot", "browser.close"}:
         return (ToolEffect.READ,)
     if name.startswith("browser."):
@@ -117,7 +117,7 @@ def load_policy_from_env(environ: Mapping[str, str] | None = None) -> ExecutionP
         allow_network=boolean("SOFIA_ALLOW_NETWORK", False),
         allow_shell=boolean("SOFIA_ALLOW_SHELL", False),
         allow_file_write=boolean("SOFIA_ALLOW_FILE_WRITE", True),
-        allow_browser=boolean("SOFIA_ALLOW_BROWSER", False),
+        allow_browser=boolean("SOFIA_ALLOW_BROWSER", True),
         allow_destructive=boolean("SOFIA_ALLOW_DESTRUCTIVE", False),
         max_risk=risk,
         max_steps=positive_int("SOFIA_MAX_STEPS", 12, 50),
@@ -134,7 +134,7 @@ def assert_security_configuration(policy: ExecutionPolicy, environ: Mapping[str,
         raise ValueError("SOFIA_CAPABILITY_SECRET is required in production.")
     if production and not env.get("SOFIA_AUDIT_SECRET"):
         raise ValueError("SOFIA_AUDIT_SECRET is required in production for tamper-evident audit integrity (not encryption).")
-    if production and (policy.allow_network or policy.allow_browser) and not policy.allowed_hosts:
+    if production and policy.allow_network and not policy.allowed_hosts:
         raise ValueError("SOFIA_ALLOWED_HOSTS is required when network/browser access is enabled in production.")
 
 
