@@ -125,7 +125,7 @@ class _FakeBrain:
     def __init__(self):
         self.calls = []
 
-    async def run(self, task, *, principal_id=None, run_id=None, cancelled=None):
+    async def run(self, task, *, principal_id=None, run_id=None, cancelled=None, agent_id=None):
         self.calls.append((task, principal_id, run_id, cancelled))
         return _FakeBrainResult()
 
@@ -259,7 +259,7 @@ def test_worker_routes_agents_to_allowlisted_profiles_and_preserves_gateway(tmp_
         def __init__(self, name, gateway):
             self.name, self.gateway, self.calls = name, gateway, []
 
-        async def run(self, task, *, principal_id=None, run_id=None, cancelled=None):
+        async def run(self, task, *, principal_id=None, run_id=None, cancelled=None, agent_id=None):
             self.calls.append((task, principal_id, run_id))
             return {"completed": True, "summary": '{"status":"complete","findings":"ok","rework_agent_ids":[]}'}
 
