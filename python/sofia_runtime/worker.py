@@ -314,7 +314,7 @@ class DurableWorker:
         )
         await self._record_army_metric(
             owner_id=principal_id, army_id=commander["army_id"],
-            agent_id=commander["agent_id"], phase="execution",
+            agent_id=commander["agent_id"], phase="supervision",
             status="cancelled" if cancelled.is_set() else ("failed" if review_failed else "completed"),
             started=review_started,
         )
