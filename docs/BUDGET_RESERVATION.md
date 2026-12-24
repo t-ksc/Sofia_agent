@@ -10,6 +10,7 @@ The API now attaches the owner-scoped budget ledger to every composed Brain plan
 
 - `GET /v1/budget` returns the authenticated owner's current fixed-window budget snapshot.
 - `PUT /v1/budget` configures `window_seconds`, `max_requests`, and `max_tokens` for the authenticated owner.
+- `GET /v1/budget/reservations` lists only that authenticated owner's unresolved reservations; `older_than_seconds` and `limit` bound the inspection.
 - Request and token reservations use SQLite `BEGIN IMMEDIATE` transactions to prevent concurrent oversubscription.
 - A default unlimited policy is installed atomically on first provider use for backward compatibility; it never overwrites an owner-configured policy.
 - Definite non-retryable HTTP client rejections release the reservation.
@@ -20,8 +21,8 @@ The API budget routes are authenticated and derive the owner from the bearer-tok
 
 ## Operational limits
 
-This is token/request admission control, not a currency spend cap. No model pricing is inferred. Currency budgets remain disabled until a trusted, versioned provider/model price registry and safe ambiguous-timeout reconciliation exist.
+This is token/request admission control, not a currency spend cap. No model pricing is inferred. Currency budgets remain disabled until a trusted, versioned provider/model price registry exists.
 
-Reservations with ambiguous outcomes intentionally remain active. An operator-facing reconciliation workflow and expiry/recovery policy are still required; automatically expiring an ambiguous paid request could permit overspend. The token reservation is conservative but provider tokenization may differ, so reported usage remains authoritative for settlement. The ledger records observed usage even when it exceeds the reserved estimate; actual usage can therefore reveal that a configured limit was exceeded after the provider has already processed the request.
+Reservations with ambiguous outcomes intentionally remain active. The ledger exposes an owner-scoped inspection API and an internal `reconcile()` operation that requires a non-empty authoritative evidence reference and records the reconciliation source. It does not expose arbitrary client-submitted token settlement through the public API. Automatically expiring an ambiguous paid request could permit overspend. The token reservation is conservative but provider tokenization may differ, so reported usage remains authoritative for settlement. The ledger records observed usage even when it exceeds the reserved estimate; actual usage can therefore reveal that a configured limit was exceeded after the provider has already processed the request.
 
-Tests have been added for provider reservation/settlement/release and authenticated owner budget policy routes. They have not yet been executed in a verified environment.
+Tests have been added for provider reservation/settlement/release, owner-scoped pending-reservation inspection, authoritative reconciliation metadata, additive SQLite schema migration, and authenticated budget routes. They have not yet been executed in a verified environment.
