@@ -98,6 +98,11 @@ class AgentArmy:
         for agent in agent_list:
             if not agent.agent_id.strip() or not agent.role.strip():
                 raise ValueError("each agent needs an ID and role")
+            if not isinstance(agent.labels, tuple) or len(agent.labels) > 32 or any(
+                not isinstance(label, str) or not label.strip() or len(label) > 64
+                for label in agent.labels
+            ):
+                raise ValueError("agent labels must be a tuple of up to 32 non-empty labels")
             if any(not label.strip() for label in agent.labels):
                 raise ValueError("agent labels must not be empty")
             if agent.agent_id == owner or agent.agent_id in by_id:
@@ -183,6 +188,8 @@ class AgentArmy:
                 raise ValueError(f"task references unknown agent: {task.agent_id}")
             if any(not capability.strip() for capability in task.required_capabilities):
                 raise ValueError("required capability names must not be empty")
+            if task.required_effects and not task.required_capabilities:
+                raise ValueError("required_effects must be paired with required_capabilities")
             if task.max_agent_load < 1:
                 raise ValueError("max_agent_load must be positive")
             if task.preferred_role is not None and not task.preferred_role.strip():
@@ -207,13 +214,16 @@ class AgentArmy:
         # Resolve automatic assignments against current durable workload. A task
         # with an explicit agent_id keeps that assignment; an empty ID asks the
         # scheduler to choose only among this team's delegated identities.
-        existing_jobs = await self.store.list(principal_id=owner, limit=500)
-        loads: dict[str, int] = {}
-        for existing in existing_jobs:
-            if existing.get("status") in ("queued", "running"):
-                identity = existing.get("execution_principal_id")
-                if identity:
-                    loads[identity] = loads.get(identity, 0) + 1
+        if hasattr(self.store, "active_loads"):
+            loads = await self.store.active_loads(principal_id=owner)
+        else:
+            existing_jobs = await self.store.list(principal_id=owner, limit=500)
+            loads: dict[str, int] = {}
+            for existing in existing_jobs:
+                if existing.get("status") in ("queued", "running"):
+                    identity = existing.get("execution_principal_id")
+                    if identity:
+                        loads[identity] = loads.get(identity, 0) + 1
         resolved_tasks: list[tuple[AgentTask, str]] = []
         candidates = tuple(AgentCandidate(
             agent_id=item.agent_id, role=item.role, labels=frozenset(item.labels),
