@@ -210,3 +210,30 @@ async def test_failed_enqueue_rolls_back_registered_team_members(tmp_path):
     # The generated team ID is not returned on failure; verify no team records
     # remain for this owner after compensation.
     assert await directory.list(owner_principal_id="owner") == []
+
+
+@pytest.mark.asyncio
+async def test_team_validates_dependency_graph_and_persists_task_keys():
+    store = FakeStore()
+    army = AgentArmy(store)
+    result = await army.create_team(
+        owner_principal_id="owner", parent_policy=CapabilityPolicy(),
+        agents=(AgentSpec("lead", "Coordinator"), AgentSpec("builder", "Builder", parent_agent_id="lead")),
+        tasks=(
+            AgentTask("lead", "Research", task_key="research"),
+            AgentTask("builder", "Build", task_key="build", depends_on=("research",)),
+        ),
+    )
+    assert store.records[1]["task_key"] == "build"
+    assert store.records[1]["depends_on"] == ["research"]
+    assert result.job_ids
+
+    with pytest.raises(ValueError, match="cycle"):
+        await army.create_team(
+            owner_principal_id="owner", parent_policy=CapabilityPolicy(),
+            agents=(AgentSpec("lead", "Coordinator"),),
+            tasks=(
+                AgentTask("lead", "A", task_key="a", depends_on=("b",)),
+                AgentTask("lead", "B", task_key="b", depends_on=("a",)),
+            ),
+        )
