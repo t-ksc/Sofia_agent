@@ -200,6 +200,17 @@ class AgentMessageBusTests(unittest.TestCase):
                 sender_id="agent-a", recipient_id="agent-b",
             )
         self.assertEqual(delivered[0]["message_id"], message_id)
+        # A later inbox delivery must not prune the expired message's recovery receipt.
+        with patch("time.time", return_value=200):
+            self.bus.send(
+                tenant_id="tenant-1", army_id="army-1", run_id="run-1",
+                sender_id="agent-a", recipient_id="agent-b",
+                payload={"summary": "later message"}, idempotency_key="later",
+            )
+            self.bus.receive(
+                tenant_id="tenant-1", army_id="army-1", run_id="run-1",
+                sender_id="agent-a", recipient_id="agent-b",
+            )
         recovered = self.bus.recover_delivered(
             tenant_id="tenant-1", army_id="army-1", run_id="run-1",
             sender_id="agent-a", recipient_id="agent-b", message_id=message_id,
