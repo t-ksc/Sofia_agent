@@ -121,3 +121,71 @@ def test_development_api_validates_payload_and_list_limit(tmp_path):
     assert client.get(
         "/v1/development/tasks?limit=201", headers=auth(),
     ).status_code == 422
+
+
+def test_patch_proposal_api_binds_exact_artifact_before_approval(tmp_path):
+    client = TestClient(create_app(settings(state_dir=str(tmp_path))))
+    proposed = client.post(
+        "/v1/development/proposals",
+        headers=auth(),
+        json={"source": "manual", "title": "Prepare safe patch"},
+    )
+    task_id = proposed.json()["id"]
+    artifact = {
+        "edits": [{"operation": "create", "path": "src/new_module.py",
+                   "content": "VALUE = 1\\n"}],
+    }
+
+    bound = client.post(
+        f"/v1/development/tasks/{task_id}/patch-proposal",
+        headers=auth(),
+        json={"artifact": artifact},
+    )
+    assert bound.status_code == 201
+    assert bound.json()["status"] == "awaiting_owner_approval"
+    assert bound.json()["applied"] is False
+    assert len(bound.json()["artifact_sha256"]) == 64
+
+    approved = client.post(
+        f"/v1/development/tasks/{task_id}/approve", headers=auth(),
+    )
+    assert approved.status_code == 200
+    assert approved.json()["status"] == "queued"
+
+    # Rebinding after approval is forbidden.
+    assert client.post(
+        f"/v1/development/tasks/{task_id}/patch-proposal",
+        headers=auth(),
+        json={"artifact": artifact},
+    ).status_code == 409
+
+
+def test_patch_proposal_api_rejects_invalid_artifact_and_foreign_owner(tmp_path):
+    store = DevelopmentTaskStore(str(tmp_path / "development.sqlite3"))
+    owner = TestClient(create_app(settings(state_dir=str(tmp_path)), development_store=store))
+    task = owner.post(
+        "/v1/development/proposals", headers=auth(),
+        json={"source": "manual", "title": "Owner patch"},
+    ).json()
+
+    invalid = owner.post(
+        f"/v1/development/tasks/{task['id']}/patch-proposal",
+        headers=auth(),
+        json={"artifact": {"edits": [
+            {"operation": "create", "path": "../escape.py", "content": "x"},
+        ]}},
+    )
+    assert invalid.status_code == 422
+
+    other = TestClient(create_app(
+        settings(api_principal_id="other-owner", state_dir=str(tmp_path / "other")),
+        development_store=store,
+    ))
+    foreign = other.post(
+        f"/v1/development/tasks/{task['id']}/patch-proposal",
+        headers=auth(),
+        json={"artifact": {"edits": [
+            {"operation": "create", "path": "safe.py", "content": "x"},
+        ]}},
+    )
+    assert foreign.status_code == 404
