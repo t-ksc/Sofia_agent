@@ -35,7 +35,7 @@ async def test_team_delegates_only_parent_authority_and_queues_jobs():
     assert len(result.job_ids) == 1
     assert store.records[0]["principal_id"] == "researcher"
     assert store.records[0]["payload"]["team_id"] == result.team_id
-    assert result.delegated_policies["researcher"].authorize(
+    assert result.capability_policy.authorize(
         principal_id="researcher", capability="files.read",
         scope="project-a", effect=Effect.READ,
     ).decision.value == "allow"
