@@ -133,7 +133,7 @@ test("GitHub development agent requires approval for workflow changes even when 
     }),
     propose: async () => ({
       summary: "Change workflow permissions",
-      files: [{ path: ".github/workflows/sofia-ci.yml", content: "permissions: {}" }],
+      files: [{ path: ".github\\\\workflows\\\\sofia-ci.yml", content: "permissions: {}" }],
       evidenceIds: ["issue-1"],
     }),
     createBranch: async () => { branchCalled = true; return [evidence("branch-1")]; },
