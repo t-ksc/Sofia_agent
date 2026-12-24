@@ -278,6 +278,64 @@ class SQLiteJobStore:
             return row is not None and row["cancel_requested_at"] is not None
         return await asyncio.to_thread(read)
 
+
+    async def checkpoint_execution_plan(
+        self, job_id: str, *, worker_id: str, army_id: str,
+        planned_steps: list[dict[str, str]],
+    ) -> bool:
+        """Persist the bounded agent roster once, fenced by the active lease."""
+        if not army_id.strip() or len(planned_steps) > 4096:
+            raise ValueError("army_id and at most 4096 planned steps are required")
+        normalized: list[dict[str, str]] = []
+        seen: set[str] = set()
+        for item in planned_steps:
+            step_id = item.get("step_id", "")
+            if not step_id or len(step_id) > 256 or step_id in seen:
+                raise ValueError("planned step IDs must be unique and at most 256 characters")
+            seen.add(step_id)
+            normalized.append({
+                "step_id": step_id,
+                "army_id": str(item.get("army_id", ""))[:256],
+                "agent_id": str(item.get("agent_id", ""))[:256],
+                "name": str(item.get("name", ""))[:200],
+                "role": str(item.get("role", ""))[:100],
+            })
+        now = time.time()
+        def write() -> bool:
+            with self._connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                row = db.execute(
+                    "SELECT checkpoint_json FROM sofia_jobs WHERE id=? AND status='running' "
+                    "AND lease_owner=? AND lease_expires_at>?",
+                    (job_id, worker_id, now),
+                ).fetchone()
+                if row is None:
+                    db.rollback()
+                    return False
+                checkpoint = json.loads(row["checkpoint_json"] or "{}")
+                if checkpoint.get("army_id") not in (None, army_id):
+                    db.rollback()
+                    raise ValueError("Checkpoint Army identity does not match this job")
+                previous = checkpoint.get("planned_steps")
+                if previous is not None and previous != normalized:
+                    db.rollback()
+                    raise ValueError("Execution plan changed since this job was checkpointed")
+                checkpoint.setdefault("version", 1)
+                checkpoint["army_id"] = army_id
+                checkpoint["planned_steps"] = normalized
+                encoded = json.dumps(checkpoint, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                if len(encoded.encode("utf-8")) > 262144:
+                    db.rollback()
+                    raise ValueError("Army checkpoint exceeds 256 KiB")
+                db.execute(
+                    "UPDATE sofia_jobs SET checkpoint_json=?,updated_at=? WHERE id=? "
+                    "AND status='running' AND lease_owner=? AND lease_expires_at>?",
+                    (encoded, now, job_id, worker_id, now),
+                )
+                db.commit()
+                return True
+        return await asyncio.to_thread(write)
+
     async def checkpoint_step_started(
         self, job_id: str, *, worker_id: str, army_id: str, step_id: str,
     ) -> bool:
@@ -389,6 +447,8 @@ class SQLiteJobStore:
         checkpoint = job.get("checkpoint") or {}
         completed = checkpoint.get("completed")
         completed = completed if isinstance(completed, dict) else {}
+        planned = checkpoint.get("planned_steps")
+        planned = planned if isinstance(planned, list) else []
         in_progress = checkpoint.get("in_progress")
         in_progress = in_progress if isinstance(in_progress, list) else []
         steps = []
@@ -433,12 +493,33 @@ class SQLiteJobStore:
                 "confirmed_no_side_effect": item.get("confirmed_no_side_effect") is True,
                 "note": str(item.get("note", ""))[:2000],
             })
+        step_states = []
+        for item in planned[:4096]:
+            if not isinstance(item, dict) or not isinstance(item.get("step_id"), str):
+                continue
+            step_id = item["step_id"]
+            receipt = completed.get(step_id)
+            if isinstance(receipt, dict):
+                state = "completed" if receipt.get("completed") is True else "agent_failed"
+            elif step_id in uncertain:
+                state = "uncertain"
+            else:
+                state = "not_started"
+            step_states.append({
+                "step_id": step_id[:256],
+                "army_id": str(item.get("army_id", ""))[:256],
+                "agent_id": str(item.get("agent_id", ""))[:256],
+                "name": str(item.get("name", ""))[:200],
+                "role": str(item.get("role", ""))[:100],
+                "state": state,
+            })
         return {
             "id": job_id,
             "status": job["status"],
             "classification": classification,
             "army_id": str(checkpoint.get("army_id", ""))[:256] or None,
             "checkpoint_version": checkpoint.get("version", 1),
+            "agent_steps": step_states,
             "completed_steps": steps[:4096],
             "uncertain_steps": uncertain[:4096],
             "reconciliation_history": safe_history,
