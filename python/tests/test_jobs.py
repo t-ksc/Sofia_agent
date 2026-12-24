@@ -643,3 +643,105 @@ def test_resource_label_validation_rejects_unhashable_values_as_value_error(tmp_
             else:
                 raise AssertionError("Invalid resource labels must raise ValueError")
     asyncio.run(scenario())
+
+
+
+def test_worker_resource_capacity_is_reserved_atomically_and_released_on_finish(tmp_path):
+    from sofia_runtime.resource_pool import ResourceVector
+
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        capacity = ResourceVector(cpu_millicores=2000, memory_mib=2048)
+        request = {"cpu_millicores": 1500, "memory_mib": 1024}
+        first, second = await store.submit_many([
+            {"task": "first", "principal_id": "owner", "resource_requirements": request},
+            {"task": "second", "principal_id": "owner", "resource_requirements": request},
+        ])
+        claimed = await store.claim_next(
+            worker_id="worker-a", worker_capacity=capacity, lease_seconds=60,
+        )
+        assert claimed and claimed["id"] == first["id"]
+        assert await store.claim_next(
+            worker_id="worker-a", worker_capacity=capacity, lease_seconds=60,
+        ) is None
+        # Capacity is scoped per worker, not globally across the whole queue.
+        other_worker = await store.claim_next(
+            worker_id="worker-b", worker_capacity=capacity, lease_seconds=60,
+        )
+        assert other_worker and other_worker["id"] == second["id"]
+        assert await store.finish(first["id"], worker_id="worker-a", result={"ok": True})
+        third = await store.submit(
+            "third", principal_id="owner", resource_requirements=request,
+        )
+        next_job = await store.claim_next(
+            worker_id="worker-a", worker_capacity=capacity, lease_seconds=60,
+        )
+        assert next_job and next_job["id"] == third["id"]
+    asyncio.run(scenario())
+
+
+def test_explicit_claim_cannot_bypass_worker_resource_capacity(tmp_path):
+    from sofia_runtime.resource_pool import ResourceVector
+
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        capacity = ResourceVector(cpu_millicores=1000, memory_mib=1024)
+        job = await store.submit(
+            "oversized", principal_id="owner",
+            resource_requirements={"cpu_millicores": 1500, "memory_mib": 512},
+        )
+        assert await store.claim(
+            job["id"], worker_id="worker-a", worker_capacity=capacity,
+        ) is None
+        assert (await store.get(job["id"]))["status"] == "queued"
+    asyncio.run(scenario())
+
+
+def test_expired_lease_keeps_resource_reservation_until_owner_reconciliation(tmp_path):
+    from sofia_runtime.resource_pool import ResourceVector
+
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        capacity = ResourceVector(cpu_millicores=2000, memory_mib=2048)
+        request = {"cpu_millicores": 1500, "memory_mib": 1024}
+        first, second = await store.submit_many([
+            {"task": "uncertain", "principal_id": "owner", "resource_requirements": request},
+            {"task": "waiting", "principal_id": "owner", "resource_requirements": request},
+        ])
+        assert await store.claim(
+            first["id"], worker_id="worker-a", worker_capacity=capacity, lease_seconds=0.01,
+        )
+        await asyncio.sleep(0.03)
+        assert await store.claim_next(
+            worker_id="worker-a", worker_capacity=capacity, lease_seconds=60,
+        ) is None
+        assert (await store.get(first["id"]))["status"] == "failed"
+        # Uncertain capacity remains consumed, so a different job cannot be claimed.
+        assert await store.claim(
+            second["id"], worker_id="worker-a", worker_capacity=capacity,
+        ) is None
+        assert await store.requeue_after_reconciliation(
+            first["id"], principal_id="owner", confirmed_no_side_effect=True,
+            reconciliation_note="Verified process stopped and no side effect occurred.",
+        )
+        assert await store.claim(
+            first["id"], worker_id="worker-a", worker_capacity=capacity,
+        )
+    asyncio.run(scenario())
+
+
+def test_resource_requirements_reject_unknown_or_invalid_units(tmp_path):
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        for resources in (
+            {"cpu_millicores": -1},
+            {"memory_mib": True},
+            {"accelerator_magic": 1},
+        ):
+            try:
+                await store.submit("invalid", principal_id="owner", resource_requirements=resources)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Invalid resource vector must be rejected")
+    asyncio.run(scenario())
