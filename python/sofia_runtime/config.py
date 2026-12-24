@@ -4,7 +4,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="SOFIA_", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_prefix="SOFIA_", extra="ignore", populate_by_name=True,
+    )
 
     environment: str = "development"
     state_dir: str = "/var/lib/sofia"
