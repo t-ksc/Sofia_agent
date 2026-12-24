@@ -188,3 +188,25 @@ async def test_child_agent_receives_only_capabilities_granted_to_parent():
         principal_id="child", capability="repo.read",
         scope="repo-a", effect=Effect.READ,
     ).decision.value == "allow"
+
+@pytest.mark.asyncio
+async def test_failed_enqueue_rolls_back_registered_team_members(tmp_path):
+    class FailingStore(FakeStore):
+        async def submit_many(self, jobs):
+            raise RuntimeError("queue unavailable")
+
+    directory = SQLiteAgentDirectory(str(tmp_path / "agents.sqlite3"))
+    army = AgentArmy(FailingStore(), agent_directory=directory)
+    with pytest.raises(RuntimeError, match="queue unavailable"):
+        await army.create_team(
+            owner_principal_id="owner",
+            parent_policy=CapabilityPolicy(),
+            agents=(
+                AgentSpec("lead", "Coordinator"),
+                AgentSpec("worker", "Builder", parent_agent_id="lead"),
+            ),
+            tasks=(AgentTask("worker", "Build feature"),),
+        )
+    # The generated team ID is not returned on failure; verify no team records
+    # remain for this owner after compensation.
+    assert await directory.list(owner_principal_id="owner") == []
