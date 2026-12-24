@@ -177,6 +177,15 @@ class SQLiteAgentMessageBus:
                         (int(time.time()), "stored envelope JSON is corrupt", message_id),
                     )
                 continue
+            if not isinstance(envelope, dict) or envelope.get("sender_id") != sender_id:
+                with self._connect() as db:
+                    db.execute(
+                        """UPDATE sofia_agent_messages
+                           SET rejected_at=?, rejection_reason=?
+                           WHERE message_id=? AND delivered_at IS NULL AND rejected_at IS NULL""",
+                        (int(time.time()), "stored sender does not match expected sender", message_id),
+                    )
+                continue
             try:
                 payload = verify_and_consume_agent_message(
                     envelope, keyring=self.keyring, replay_guard=self.replay_guard,
