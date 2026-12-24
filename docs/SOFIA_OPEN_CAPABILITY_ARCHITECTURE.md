@@ -210,3 +210,24 @@ Durable jobs accept an integer priority from -100 to 100 (default 0). Eligible j
 Jobs may declare up to 32 required resource labels (for example, `gpu`, `cuda`, or `browser`). A `DurableWorker` advertises its trusted host labels through `worker_labels`; the SQLite claim transaction selects only jobs whose required labels are a subset of that worker's labels. A worker with no labels can still claim ordinary jobs but cannot claim resource-constrained jobs. A mismatched job remains queued for a compatible worker; it is not silently executed on an incapable host.
 
 Priority is strict, so sustained high-priority traffic can delay lower-priority work. Per-owner quotas, resource quantity reservations (CPU/RAM/GPU memory), cluster-wide worker discovery, and starvation aging are not implemented in this increment. Resource labels are scheduling hints supplied by the authenticated owner/host configuration, not security capabilities; tool authorization remains independently enforced by the capability policy.
+
+
+## Fair owner scheduling and concurrency quotas
+
+`SQLiteJobStore` accepts `max_running_per_owner` (default 8). Both automatic
+worker polling and explicit job claims enforce the limit inside the same
+`BEGIN IMMEDIATE` transaction that grants the lease. A claim is refused while
+the owner has reached its running-job quota; queued work remains durable.
+
+When several owners have eligible work, the scheduler first favors the owner
+with the fewest currently running jobs. Within each owner, it preserves
+priority-descending and FIFO tie-breaking. Dependency readiness, retry
+backoff, and worker resource-label compatibility remain required filters.
+This reduces noisy-neighbor starvation without weakening per-job priority.
+
+The quota is per owner identity in the SQLite job store, not a CPU/RAM/GPU
+quantity reservation. A shared SQLite database is required for workers to
+coordinate this limit; separate local databases do not provide cluster-wide
+fairness. A single owner's sustained backlog can still wait behind other
+owners while they have fewer running jobs. Weighted service classes, aging,
+and dynamic per-owner quota APIs remain future work.
