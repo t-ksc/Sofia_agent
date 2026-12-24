@@ -936,3 +936,32 @@ def test_timeout_and_uncertain_failures_never_auto_retry(tmp_path):
             assert await store.claim(job["id"], worker_id="worker-2") is None
 
     asyncio.run(scenario())
+
+
+
+def test_worker_reports_retry_scheduled_only_for_explicit_safe_pre_dispatch_failure(tmp_path):
+    from sofia_runtime.jobs import SafeRetryableJobError
+    from sofia_runtime.worker import DurableWorker
+
+    class SafePreDispatchBrain:
+        async def run(self, task, *, principal_id=None, run_id=None, cancelled=None):
+            raise SafeRetryableJobError("provider request was rejected before dispatch")
+
+    async def scenario():
+        jobs = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        job = await jobs.submit("safe retry", principal_id="owner")
+        worker = DurableWorker(
+            jobs, SafePreDispatchBrain(), worker_id="safe-retry-worker",
+            lease_seconds=60,
+        )
+        result = await worker.run_once()
+        assert result and result["state"] == "retry_scheduled"
+        assert result["failure_class"] == "retryable"
+        saved = await jobs.get(job["id"])
+        assert saved["status"] == "queued"
+        assert saved["attempt_count"] == 1
+        assert saved["failure_class"] == "retryable"
+        assert saved["next_attempt_at"] is not None
+        assert await worker.run_once() is None
+
+    asyncio.run(scenario())
