@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import sqlite3
 import time
-from pathlib import Path
 from typing import Any, Mapping
+
+from .crypto import KeyRing
+from .encrypted_sqlite import decode_json, encode_json, secure_sqlite_path
 
 _REDACTED = "[REDACTED]"
 _SENSITIVE_KEYS = {
@@ -47,12 +48,13 @@ class SQLiteRunEventStore:
     principal from authenticated server context, never from event payloads.
     """
 
-    def __init__(self, database: str, *, max_events_per_run: int = 500) -> None:
+    def __init__(self, database: str, *, max_events_per_run: int = 500, keyring: KeyRing | None = None) -> None:
         if max_events_per_run < 1:
             raise ValueError("max_events_per_run must be positive")
         self.database = database
         self.max_events_per_run = max_events_per_run
-        Path(database).parent.mkdir(parents=True, exist_ok=True)
+        self.keyring = keyring
+        secure_sqlite_path(database)
         with self._connect() as db:
             db.execute("""
                 CREATE TABLE IF NOT EXISTS sofia_run_events (
@@ -68,12 +70,17 @@ class SQLiteRunEventStore:
                 "ON sofia_run_events(principal_id, run_id, sequence)"
             )
 
+    def _purpose(self, run_id: str, principal_id: str, sequence: int) -> str:
+        return "sqlite:events:v1:" + run_id + ":" + principal_id + ":" + str(sequence)
+
     def _connect(self) -> sqlite3.Connection:
+        secure_sqlite_path(self.database)
         db = sqlite3.connect(self.database, timeout=15, isolation_level=None)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("PRAGMA synchronous=FULL")
         db.execute("PRAGMA busy_timeout=15000")
+        secure_sqlite_path(self.database)
         return db
 
     async def append(
@@ -82,7 +89,6 @@ class SQLiteRunEventStore:
         if not run_id.strip() or not principal_id.strip():
             raise ValueError("run_id and principal_id are required")
         safe_event = _safe_value(dict(event))
-        payload = json.dumps(safe_event, ensure_ascii=False, separators=(",", ":"))
         now = time.time()
 
         def write() -> int:
@@ -91,9 +97,17 @@ class SQLiteRunEventStore:
                 cursor = db.execute(
                     "INSERT INTO sofia_run_events"
                     "(run_id,principal_id,created_at,event_json) VALUES(?,?,?,?)",
-                    (run_id, principal_id, now, payload),
+                    (run_id, principal_id, now, "{}"),
                 )
                 sequence = int(cursor.lastrowid)
+                stored_payload = encode_json(
+                    safe_event, keyring=self.keyring,
+                    purpose=self._purpose(run_id, principal_id, sequence),
+                )
+                db.execute(
+                    "UPDATE sofia_run_events SET event_json=? WHERE sequence=?",
+                    (stored_payload, sequence),
+                )
                 db.execute(
                     """DELETE FROM sofia_run_events WHERE run_id=? AND principal_id=?
                        AND sequence NOT IN (
@@ -142,7 +156,10 @@ class SQLiteRunEventStore:
                 {
                     "sequence": row["sequence"],
                     "created_at": row["created_at"],
-                    "event": json.loads(row["event_json"]),
+                    "event": decode_json(
+                        row["event_json"], keyring=self.keyring,
+                        purpose=self._purpose(run_id, principal_id, row["sequence"]),
+                    ),
                 }
                 for row in rows
             ]

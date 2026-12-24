@@ -23,7 +23,7 @@ import { PlaywrightBrowserRuntime } from "../browser/runtime.js";
 import { discoverProjectContext } from "../brain/project-context.js";
 import { createSubagentRuntime } from "../brain/subagents.js";
 import { CoordinatedSubagentRuntime } from "../brain/coordinated-subagent-runtime.js";
-import { DurableCheckpointManager } from "../brain/durable-checkpoint.js";
+import { DurableCheckpointManager, type CheckpointKeyRing } from "../brain/durable-checkpoint.js";
 import { FileRunStore } from "../brain/run-store.js";
 import { DurableJobRuntime } from "../brain/job-runtime.js";
 import { buildRepositoryMap } from "../brain/repository-intelligence.js";
@@ -36,10 +36,47 @@ import path from "node:path";
 import { SecurityController } from "../security/controller.js";
 import { MemorySecurityAudit } from "../security/audit.js";
 import { EncryptedFileAudit } from "../security/persistent-audit.js";
+import { EncryptedFileSecurityAuditSink, type AuditEncryptionKeyring } from "../security/encrypted-audit.js";
 import { CompositeSecurityAudit } from "../security/audit.js";
 import { DesktopRuntime, createDesktopPrincipal } from "../desktop/runtime.js";
 import { createDesktopTools } from "../desktop/tools.js";
 import type { DesktopCapability } from "../desktop/types.js";
+
+function loadAuditKeyRingFromEnv(): AuditEncryptionKeyring | undefined {
+  const serialized = process.env.SOFIA_AUDIT_KEYRING;
+  const activeKeyId = process.env.SOFIA_AUDIT_ACTIVE_KEY_ID;
+  if (!serialized && !activeKeyId) return undefined;
+  if (!serialized || !activeKeyId) throw new Error("SOFIA_AUDIT_KEYRING and SOFIA_AUDIT_ACTIVE_KEY_ID must be configured together");
+  const parsed: unknown = JSON.parse(serialized);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("SOFIA_AUDIT_KEYRING must be a JSON object");
+  const keys: Record<string, Buffer> = {};
+  for (const [id, encoded] of Object.entries(parsed)) {
+    if (!id || id.length > 128 || typeof encoded !== "string") throw new Error("Invalid audit keyring entry");
+    const key = Buffer.from(encoded, "base64");
+    if (key.length !== 32 || key.toString("base64") !== encoded) throw new Error("Audit keys must be canonical base64-encoded 32-byte values");
+    keys[id] = key;
+  }
+  if (!keys[activeKeyId]) throw new Error("Active audit key ID is not present in keyring");
+  return { activeKeyId, keys };
+}
+
+function loadCheckpointKeyRingFromEnv(): CheckpointKeyRing | undefined {
+  const serialized = process.env.SOFIA_CHECKPOINT_KEYRING;
+  const activeKeyId = process.env.SOFIA_CHECKPOINT_ACTIVE_KEY_ID;
+  if (!serialized && !activeKeyId) return undefined;
+  if (!serialized || !activeKeyId) throw new Error("SOFIA_CHECKPOINT_KEYRING and SOFIA_CHECKPOINT_ACTIVE_KEY_ID must be configured together");
+  const parsed: unknown = JSON.parse(serialized);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("SOFIA_CHECKPOINT_KEYRING must be a JSON object");
+  const keys: Record<string, Buffer> = {};
+  for (const [id, encoded] of Object.entries(parsed)) {
+    if (!id || id.length > 128 || typeof encoded !== "string") throw new Error("Invalid checkpoint keyring entry");
+    const key = Buffer.from(encoded, "base64");
+    if (key.length !== 32 || key.toString("base64") !== encoded) throw new Error("Checkpoint keys must be canonical base64-encoded 32-byte values");
+    keys[id] = key;
+  }
+  if (!keys[activeKeyId]) throw new Error("Active checkpoint key ID is not present in keyring");
+  return { activeKeyId, keys };
+}
 
 function intEnv(name:string,fallback:number,minimum=0){const value=Number(process.env[name]);return Number.isSafeInteger(value)&&value>=minimum?value:fallback;}
 const NO_COST_CAP=9_000_000_000_000_000_000n;
@@ -47,7 +84,7 @@ function bigintEnv(name:string,fallback:bigint){const value=process.env[name];if
 
 function createBrainFactory(config:ReturnType<typeof loadModelConfigFromEnv>,provider:SofiaModelGateway,workspace:string,evolution:EvolutionEngine,dependencies:{runtime:ReturnType<typeof createNodeWorkspaceRuntime>;tools:ReturnType<typeof createToolRegistry>;policy:ReturnType<typeof loadExecutionPolicyFromEnv>;approval?:AgentDependencies["approval"];security:SecurityController;audit:import("../security/audit.js").SecurityAuditSink;profileSessions?:BrowserProfileSessionManager}):NonNullable<AgentDependencies["brainFactory"]>{
   const routeAdapters=new Map(config.routes.map(route=>[route.id,createInternalRoute({modelProvider:provider,route})]));
-  const checkpointManager=new DurableCheckpointManager(dependencies.runtime,workspace);
+  const checkpointManager=new DurableCheckpointManager(dependencies.runtime,workspace,loadCheckpointKeyRingFromEnv());
   const runStore=new FileRunStore(workspace);
   const projectMemory=new FileProjectMemoryStore(workspace);
   const skillLedger=new PersistentSkillLedger(projectMemory);
@@ -119,7 +156,7 @@ function createBrainFactory(config:ReturnType<typeof loadModelConfigFromEnv>,pro
 }
 
 export function createSofiaAgentDependencies(workspace=process.cwd(),approval?:AgentDependencies["approval"]):AgentDependencies{
-  const config=loadModelConfigFromEnv(); const runtime=createNodeWorkspaceRuntime(workspace); const policy=loadExecutionPolicyFromEnv(); assertSecurityConfiguration(policy); const security=new SecurityController(); const memoryAudit=new MemorySecurityAudit(); const auditSecret=process.env.SOFIA_AUDIT_SECRET; const audit=auditSecret?new CompositeSecurityAudit([memoryAudit,new EncryptedFileAudit(path.join(workspace,".sofia","security-audit.log"),auditSecret)]):memoryAudit;
+  const config=loadModelConfigFromEnv(); const runtime=createNodeWorkspaceRuntime(workspace); const policy=loadExecutionPolicyFromEnv(); assertSecurityConfiguration(policy); const security=new SecurityController(); const memoryAudit=new MemorySecurityAudit(); const auditKeyring=loadAuditKeyRingFromEnv(); const auditSecret=process.env.SOFIA_AUDIT_SECRET; const persistentAudit=auditKeyring?new EncryptedFileSecurityAuditSink(workspace,auditKeyring,path.join(workspace,".sofia","security-audit")):auditSecret?new EncryptedFileAudit(path.join(workspace,".sofia","security-audit.log"),auditSecret):undefined; const audit=persistentAudit?new CompositeSecurityAudit([memoryAudit,persistentAudit]):memoryAudit;
   // Process-wide tools must be stateless. Browser tools are created per Brain run
   // inside createBrainFactory to isolate pages, cookies, and authenticated contexts.
   const tools=createToolRegistry(createBuiltinTools());

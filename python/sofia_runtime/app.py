@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hmac
+import json
+import os
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -15,6 +18,7 @@ from .audit import SQLiteHMACAuditSink
 from .approvals import SQLiteApprovalStore
 from .brain import PlanVerifier
 from .config import Settings
+from .crypto import KeyRing
 from .events import SQLiteRunEventStore
 from .jobs import SQLiteJobStore
 from .model import create_brain
@@ -23,6 +27,36 @@ from .sandbox import BubblewrapProcessRunner
 from .security import ExecutionPolicy, load_policy_from_env
 from .tools import ApprovalHandler, AuditSink, RegistryToolGateway
 from .worker import DurableWorker
+
+
+def _sqlite_encryption_keyring() -> KeyRing | None:
+    serialized = os.environ.get("SOFIA_SQLITE_KEYRING")
+    active_key_id = os.environ.get("SOFIA_SQLITE_ACTIVE_KEY_ID")
+    if not serialized and not active_key_id:
+        return None
+    if not serialized or not active_key_id:
+        raise RuntimeError("SOFIA_SQLITE_KEYRING and SOFIA_SQLITE_ACTIVE_KEY_ID must be configured together")
+    try:
+        values = json.loads(serialized)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("SOFIA_SQLITE_KEYRING must be valid JSON") from exc
+    if not isinstance(values, dict) or not values:
+        raise RuntimeError("SOFIA_SQLITE_KEYRING must be a non-empty JSON object")
+    keys: dict[str, bytes] = {}
+    for key_id, encoded in values.items():
+        if not isinstance(key_id, str) or not key_id or len(key_id) > 128 or not isinstance(encoded, str):
+            raise RuntimeError("Invalid SQLite keyring entry")
+        try:
+            key = base64.b64decode(encoded, validate=True)
+        except ValueError as exc:
+            raise RuntimeError("SQLite keys must be base64-encoded 32-byte values") from exc
+        if len(key) != 32 or base64.b64encode(key).decode("ascii") != encoded:
+            raise RuntimeError("SQLite keys must be canonical base64-encoded 32-byte values")
+        keys[key_id] = key
+    try:
+        return KeyRing(active_key_id=active_key_id, keys=keys)
+    except ValueError as exc:
+        raise RuntimeError("Active SQLite key ID is missing or keyring is invalid") from exc
 
 
 class RunRequest(BaseModel):
@@ -119,7 +153,8 @@ def create_app(
         nonlocal run_events
         if run_events is None:
             run_events = SQLiteRunEventStore(
-                str(Path(runtime_settings.state_dir) / "run-events.sqlite3")
+                str(Path(runtime_settings.state_dir) / "run-events.sqlite3"),
+                keyring=_sqlite_encryption_keyring(),
             )
             application.state.run_events = run_events
         return run_events
@@ -221,7 +256,10 @@ def create_app(
     def get_store() -> SQLiteJobStore:
         nonlocal store
         if store is None:
-            store = SQLiteJobStore(str(Path(runtime_settings.state_dir) / "jobs.sqlite3"))
+            store = SQLiteJobStore(
+                str(Path(runtime_settings.state_dir) / "jobs.sqlite3"),
+                keyring=_sqlite_encryption_keyring(),
+            )
             application.state.job_store = store
         return store
 

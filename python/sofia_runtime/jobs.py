@@ -6,8 +6,10 @@ import json
 import sqlite3
 import time
 import uuid
-from pathlib import Path
 from typing import Any
+
+from .crypto import KeyRing
+from .encrypted_sqlite import decode_json, encode_json, secure_sqlite_path
 
 
 class SQLiteJobStore:
@@ -16,17 +18,48 @@ class SQLiteJobStore:
     Place the database on a persistent Railway volume. For multi-host workers use
     a shared transactional database service rather than a local SQLite file.
     """
-    def __init__(self, database: str) -> None:
+    def __init__(self, database: str, *, keyring: KeyRing | None = None) -> None:
         self.database = database
-        Path(database).parent.mkdir(parents=True, exist_ok=True)
+        self.keyring = keyring
+        secure_sqlite_path(database)
         self._initialize()
 
+    def _purpose(self, job_id: str, principal_id: str | None, field: str) -> str:
+        return "sqlite:jobs:v1:" + job_id + ":" + (principal_id or "") + ":" + field
+
+    def _encode(self, value: Any, job_id: str, principal_id: str | None, field: str) -> str:
+        if self.keyring is None:
+            return value if field == "task" else json.dumps(value, default=str)
+        return encode_json(value, keyring=self.keyring, purpose=self._purpose(job_id, principal_id, field))
+
+    def _decode(self, raw: str, job_id: str, principal_id: str | None, field: str) -> Any:
+        if self.keyring is None:
+            try:
+                parsed = json.loads(raw)
+            except json.JSONDecodeError:
+                if field == "task":
+                    return raw
+                raise
+            if isinstance(parsed, dict) and parsed.get("algorithm") == "CHACHA20-POLY1305":
+                raise ValueError("Encrypted SQLite record requires its configured keyring")
+            return raw if field == "task" else parsed
+        if field == "task":
+            try:
+                envelope = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise ValueError("Legacy plaintext SQLite job task detected; explicit migration is required") from exc
+            if not isinstance(envelope, dict) or envelope.get("algorithm") != "CHACHA20-POLY1305":
+                raise ValueError("Legacy plaintext SQLite job task detected; explicit migration is required")
+        return decode_json(raw, keyring=self.keyring, purpose=self._purpose(job_id, principal_id, field))
+
     def _connect(self) -> sqlite3.Connection:
+        secure_sqlite_path(self.database)
         connection = sqlite3.connect(self.database, timeout=15, isolation_level=None)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA journal_mode=WAL")
         connection.execute("PRAGMA synchronous=FULL")
         connection.execute("PRAGMA busy_timeout=15000")
+        secure_sqlite_path(self.database)
         return connection
 
     def _initialize(self) -> None:
@@ -55,6 +88,8 @@ class SQLiteJobStore:
                 db.execute("ALTER TABLE sofia_jobs ADD COLUMN reconciled_by TEXT")
             if "reconciliation_note" not in columns:
                 db.execute("ALTER TABLE sofia_jobs ADD COLUMN reconciliation_note TEXT")
+            if "error_json" not in columns:
+                db.execute("ALTER TABLE sofia_jobs ADD COLUMN error_json TEXT")
             db.execute("CREATE INDEX IF NOT EXISTS sofia_jobs_status_created ON sofia_jobs(status, created_at)")
 
     async def submit(self, task: str, *, principal_id: str | None = None,
@@ -62,12 +97,14 @@ class SQLiteJobStore:
         if not task.strip():
             raise ValueError("Task must not be empty")
         now, job_id = time.time(), str(uuid.uuid4())
+        stored_task = self._encode(task, job_id, principal_id, "task")
+        stored_payload = self._encode(payload or {}, job_id, principal_id, "payload")
         def write() -> dict[str, Any]:
             with self._connect() as db:
                 db.execute("BEGIN IMMEDIATE")
                 db.execute(
                     "INSERT INTO sofia_jobs(id,status,task,principal_id,created_at,updated_at,payload_json) VALUES(?,?,?,?,?,?,?)",
-                    (job_id, "queued", task, principal_id, now, now, json.dumps(payload or {})),
+                    (job_id, "queued", stored_task, principal_id, now, now, stored_payload),
                 )
                 db.commit()
             return self.get_sync(job_id)
@@ -79,9 +116,22 @@ class SQLiteJobStore:
         if row is None:
             raise KeyError(job_id)
         value = dict(row)
-        value["payload"] = json.loads(value.pop("payload_json"))
-        value["result"] = json.loads(value.pop("result_json")) if value["result_json"] else None
-        value.pop("result_json")
+        principal_id = value.get("principal_id")
+        value["task"] = self._decode(value["task"], job_id, principal_id, "task")
+        value["payload"] = self._decode(value.pop("payload_json"), job_id, principal_id, "payload")
+        result_raw = value.pop("result_json")
+        value["result"] = self._decode(result_raw, job_id, principal_id, "result") if result_raw else None
+        error_raw = value.pop("error_json", None)
+        if error_raw:
+            value["error"] = self._decode(error_raw, job_id, principal_id, "error")
+        elif self.keyring is not None and value.get("error") not in {
+            None,
+            "Worker lease expired; execution outcome is uncertain. Manual reconciliation required; automatic replay blocked.",
+            "Cancellation requested; worker stopped",
+            "Cancelled by owner",
+            "Cancellation requested by owner",
+        }:
+            raise ValueError("Legacy plaintext SQLite job error detected; explicit migration is required")
         return value
 
     def get_owned_sync(self, job_id: str, *, principal_id: str) -> dict[str, Any]:
@@ -200,15 +250,20 @@ class SQLiteJobStore:
         def write() -> bool:
             with self._connect() as db:
                 db.execute("BEGIN IMMEDIATE")
+                owner = db.execute("SELECT principal_id FROM sofia_jobs WHERE id=?", (job_id,)).fetchone()
+                principal_id = owner["principal_id"] if owner else None
+                stored_result = self._encode(result, job_id, principal_id, "result") if result is not None else None
+                stored_error = self._encode(error, job_id, principal_id, "error") if error else None
                 cursor = db.execute(
                     """UPDATE sofia_jobs SET
                        status=CASE WHEN cancel_requested_at IS NOT NULL THEN 'cancelled' ELSE ? END,
-                       result_json=?,error=CASE WHEN cancel_requested_at IS NOT NULL
-                         THEN 'Cancellation requested; worker stopped' ELSE ? END,updated_at=?,
+                       result_json=?,error_json=?,
+                       error=CASE WHEN cancel_requested_at IS NOT NULL
+                         THEN 'Cancellation requested; worker stopped'
+                         WHEN ? IS NOT NULL THEN 'Job failed' ELSE NULL END,updated_at=?,
                        lease_owner=NULL,lease_expires_at=NULL
                        WHERE id=? AND status='running' AND lease_owner=? AND lease_expires_at>?""",
-                    (status, json.dumps(result, default=str) if result is not None else None,
-                     error, now, job_id, worker_id, now),
+                    (status, stored_result, stored_error, error, now, job_id, worker_id, now),
                 )
                 db.commit()
                 return cursor.rowcount == 1
