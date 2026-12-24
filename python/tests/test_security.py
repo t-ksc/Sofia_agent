@@ -19,8 +19,10 @@ def test_declared_plugin_effect_cannot_downgrade_unknown_tool() -> None:
         raise AssertionError("unknown plugins must remain privileged by default")
 
 
-def test_browser_navigation_requires_network_not_browser_control() -> None:
-    assert classify_tool_effects("browser.navigate") == (ToolEffect.NETWORK, ToolEffect.READ)
+def test_browser_navigation_uses_browser_capability_not_unrestricted_network() -> None:
+    assert classify_tool_effects("browser.navigate") == (ToolEffect.BROWSER, ToolEffect.READ)
+    policy = ExecutionPolicy()
+    assert_tool_allowed(policy, "browser.navigate", classify_tool_effects("browser.navigate"))
 
 
 def test_reserved_namespace_cannot_downgrade_effects() -> None:
@@ -29,14 +31,14 @@ def test_reserved_namespace_cannot_downgrade_effects() -> None:
     assert ToolEffect.DESTRUCTIVE not in effects
 
 
-def test_network_is_denied_by_default() -> None:
+def test_unrestricted_network_is_denied_by_default() -> None:
     policy = ExecutionPolicy()
     try:
-        assert_tool_allowed(policy, "browser.goto", classify_tool_effects("browser.goto"))
+        assert_tool_allowed(policy, "custom.network", (ToolEffect.NETWORK,))
     except PermissionError:
         pass
     else:
-        raise AssertionError("network tools must be denied by default")
+        raise AssertionError("unrestricted network tools must be denied by default")
 
 
 def test_environment_limits_are_bounded() -> None:
