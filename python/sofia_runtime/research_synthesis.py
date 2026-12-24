@@ -151,8 +151,8 @@ class ResearchSynthesizer:
             raw_disagreements = parsed.get("disagreements", [])
             if not isinstance(raw_claims, list) or not isinstance(raw_disagreements, list):
                 raise ResearchSynthesisError("Synthesis claims/disagreements have invalid types")
-            if len(raw_claims) > self.MAX_CLAIMS:
-                raise ResearchSynthesisError("Synthesis returned too many claims")
+            if len(raw_claims) > self.MAX_CLAIMS or len(raw_disagreements) > self.MAX_CLAIMS:
+                raise ResearchSynthesisError("Synthesis returned too many claims or disagreements")
             known_ids = {item.item_id for item in bounded}
             claims: list[ResearchClaim] = []
             for raw_claim in raw_claims:
