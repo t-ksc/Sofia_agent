@@ -107,6 +107,8 @@ def create_app(
 
     if worker_poll_interval <= 0:
         raise ValueError("worker_poll_interval must be positive")
+    if runtime_settings.worker_enabled and runtime_settings.worker_poll_interval <= 0:
+        raise ValueError("SOFIA_WORKER_POLL_INTERVAL must be positive")
     store = job_store or (worker.store if worker is not None else None)
     active_worker = worker
     if active_worker is None and runtime_settings.worker_enabled:
