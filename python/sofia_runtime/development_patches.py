@@ -99,7 +99,9 @@ class PatchProposalValidator:
                 if expected is not None:
                     raise PatchProposalError("Create edits must not include expected_sha256")
             elif not isinstance(expected, str) or not self._SHA256.fullmatch(expected):
-                raise PatchProposalError("Update/delete edits require a lowercase SHA-256 precondition")
+                raise PatchProposalError(
+                    "Update/delete edits require a lowercase SHA-256 precondition"
+                )
 
             content = edit.get("content")
             if operation == "delete":
