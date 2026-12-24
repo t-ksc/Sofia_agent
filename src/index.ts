@@ -1,3 +1,13 @@
+export { runGitHubDevelopmentAgent } from "./autonomy/github-development-agent.js";
+export type {
+  GitHubDevelopmentAdapters,
+  GitHubDevelopmentEvidence,
+  GitHubDevelopmentFinding,
+  GitHubDevelopmentIssue,
+  GitHubDevelopmentPatch,
+  GitHubDevelopmentResult,
+  GitHubWorkflowFailure,
+} from "./autonomy/github-development-agent.js";
 export { VersionedSkillLifecycle } from "./brain/skill-lifecycle.js";
 export { runSkillLifecycleWorkflow } from "./brain/skill-lifecycle-workflow.js";
 export { createManagedSkillLearningHandler } from "./brain/managed-skill-learning.js";
