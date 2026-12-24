@@ -504,3 +504,35 @@ def test_priority_is_bounded_and_persisted_for_atomic_team_submission(tmp_path):
         assert records[0]["priority"] == 75
         assert records[1]["priority"] == 0
     asyncio.run(scenario())
+
+
+def test_worker_resource_labels_gate_claims_without_blocking_other_workers(tmp_path):
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        gpu = await store.submit("gpu task", principal_id="owner", priority=100,
+                                 required_labels=("gpu", "cuda"))
+        cpu = await store.submit("cpu task", principal_id="owner", priority=10)
+        assert (await store.claim_next(worker_id="cpu-worker"))["id"] == cpu["id"]
+        assert await store.claim_next(worker_id="cpu-worker") is None
+        assert (await store.get(gpu["id"]))["status"] == "queued"
+        claimed = await store.claim_next(worker_id="gpu-worker", worker_labels=("gpu", "cuda", "linux"))
+        assert claimed["id"] == gpu["id"]
+    asyncio.run(scenario())
+
+
+def test_resource_labels_are_validated_and_persisted_in_batch(tmp_path):
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        try:
+            await store.submit("bad labels", required_labels=("gpu", "",))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Empty resource labels must be rejected")
+        jobs = await store.submit_many([
+            {"task": "needs accelerator", "principal_id": "owner",
+             "required_labels": ("cuda", "gpu"), "priority": 20},
+        ])
+        assert jobs[0]["required_labels_json"] == '["cuda", "gpu"]'
+        assert jobs[0]["priority"] == 20
+    asyncio.run(scenario())
