@@ -104,3 +104,29 @@ def test_source_status_tracks_last_success_without_erasing_it_on_failure(tmp_pat
     assert status["checked_at"] == "2026-12-24T02:00:00+00:00"
     assert status["last_error"] == "temporary upstream error"
     assert status["last_success_at"] == "2026-12-24T01:00:00+00:00"
+
+
+@pytest.mark.asyncio
+async def test_collector_rejects_oversized_stream_before_parsing(tmp_path) -> None:
+    import httpx
+
+    from sofia_runtime.world_intelligence import MAX_FEED_BYTES, WorldIntelligence
+
+    source = make_source()
+    store = WorldIntelligenceStore(tmp_path / "world.sqlite3")
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"Content-Length": str(MAX_FEED_BYTES + 1)},
+            content=b"x" * (MAX_FEED_BYTES + 1),
+            request=request,
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        results = await WorldIntelligence(store, [source]).collect(client)
+
+    assert results[0].errors == ("Feed exceeds maximum size",)
+    status = store.source_status()[0]
+    assert status["last_success_at"] is None
+    assert status["last_error"] == "Feed exceeds maximum size"
