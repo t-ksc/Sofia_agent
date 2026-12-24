@@ -135,3 +135,40 @@ test("Army coordinator recovers a queued parent run after process restart", asyn
   assert.equal(completed.reports.length, 1);
   assert.equal(completed.reports[0]?.jobId, "recovered-child");
 });
+
+test("cancelling a parent while a child is being submitted cancels the orphan child", async () => {
+  const armies = new ArmyService(new MemoryArmies());
+  await armies.create("owner-1", {
+    id: "race", name: "Race", commanderAgentId: "lead",
+    agents: [{ id: "lead", role: "commander", name: "Lead", objective: "Work", capabilityLabels: [] }],
+  });
+  const repository = new MemoryRuns();
+  let resolveSubmit: ((job: JobRecord) => void) | undefined;
+  let signalSubmitStarted: (() => void) | undefined;
+  const submitStarted = new Promise<void>((resolve) => { signalSubmitStarted = resolve; });
+  let cancelledChild = false;
+  const runtime = {
+    list: async () => [],
+    submit: async (input: { task: string; ownerKeyId?: string; sessionKey?: string }) => {
+      signalSubmitStarted?.();
+      return new Promise<JobRecord>((resolve) => { resolveSubmit = resolve; });
+    },
+    get: async () => undefined,
+    cancel: async () => { cancelledChild = true; return true; },
+    resume: async () => { throw new Error("unused"); },
+  } as unknown as JobRuntime;
+  const service = new ArmyRunService(armies, repository, runtime);
+  const accepted = await service.start("owner-1", "race", "Cancel during submit");
+  await submitStarted;
+  assert.equal(await service.cancel("owner-1", accepted.id), true);
+  resolveSubmit?.({
+    id: "child-orphan", status: "running", task: "work",
+    ownerKeyId: "owner-1", sessionKey: "army:" + accepted.id + ":lead",
+    createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+  });
+  for (let attempt = 0; attempt < 100 && !cancelledChild; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.equal(cancelledChild, true);
+  assert.equal((await service.get("owner-1", accepted.id))?.status, "cancelled");
+});
