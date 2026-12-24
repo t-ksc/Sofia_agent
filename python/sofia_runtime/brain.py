@@ -6,6 +6,7 @@ tool request outside RegistryToolGateway.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -132,6 +133,27 @@ class SofiaBrain:
             state = next_state
             if self.on_event:
                 await self.on_event({"type": "brain.state", "run_id": rid, "state": state.value, **fields})
+
+        async def emit_tool_call(
+            *, call_id: str, step_id: str, tool: str, action_hash: str,
+            status: str, side_effecting: bool, error_category: str | None = None,
+            evidence_id: str | None = None,
+        ) -> None:
+            # Persist only identity, hashes and lifecycle metadata; never persist raw tool input.
+            if self.on_event:
+                await self.on_event({
+                    "type": "tool.call",
+                    "run_id": rid,
+                    "call_id": call_id,
+                    "step_id": step_id,
+                    "tool": tool,
+                    "action_hash": action_hash,
+                    "idempotency_key": call_id,
+                    "status": status,
+                    "side_effecting": side_effecting,
+                    "error_category": error_category,
+                    "evidence_id": evidence_id,
+                })
         try:
             async with asyncio.timeout(self.limits.timeout_seconds):
                 if not task.strip():
@@ -176,10 +198,17 @@ class SofiaBrain:
                                 ToolEffect.WRITE, ToolEffect.SHELL, ToolEffect.DESTRUCTIVE,
                             )
                         )
-                        effect_key = json.dumps(
+                        canonical_action = json.dumps(
                             {"tool": step.call.tool, "input": step.call.input},
-                            sort_keys=True, separators=(",", ":"), default=str,
+                            sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str,
                         )
+                        effect_key = canonical_action
+                        action_hash = hashlib.sha256(canonical_action.encode("utf-8")).hexdigest()
+                        call_identity = json.dumps(
+                            [rid, replans, step.id, step.call.tool, action_hash],
+                            separators=(",", ":"), ensure_ascii=False,
+                        )
+                        call_id = hashlib.sha256(call_identity.encode("utf-8")).hexdigest()
                         if is_side_effecting and effect_key in attempted_effects:
                             raise ValueError(
                                 f"Repeated side-effecting tool attempt blocked within this run: {step.call.tool}"
@@ -191,17 +220,39 @@ class SofiaBrain:
                         # fail while returning/recording the result. Retrying would be unsafe.
                         if is_side_effecting:
                             attempted_effects.add(effect_key)
+                        await emit_tool_call(
+                            call_id=call_id, step_id=step.id, tool=step.call.tool,
+                            action_hash=action_hash, status="prepared",
+                            side_effecting=is_side_effecting,
+                        )
+                        await emit_tool_call(
+                            call_id=call_id, step_id=step.id, tool=step.call.tool,
+                            action_hash=action_hash, status="started",
+                            side_effecting=is_side_effecting,
+                        )
                         try:
                             async with asyncio.timeout(self.limits.tool_timeout_seconds):
                                 result = await self.gateway.execute(step.call.tool, step.call.input, context)
+                            await emit_tool_call(
+                                call_id=call_id, step_id=step.id, tool=step.call.tool,
+                                action_hash=action_hash,
+                                status="succeeded" if result.ok else "failed",
+                                side_effecting=is_side_effecting,
+                                error_category=None if result.ok else "tool_error",
+                                evidence_id=result.evidence_id,
+                            )
                             observation = {
                                 "step_id": step.id, "tool": step.call.tool, "ok": result.ok,
                                 "evidence_id": result.evidence_id, "data": result.data, "error": result.error,
                                 "replan_count": replans,
                             }
                         except TimeoutError:
-                            # The tool may have committed an external side effect before timing out.
-                            # Keep its fingerprint reserved and expose an uncertain outcome to recovery.
+                            # A timeout cannot establish whether an external side effect committed.
+                            await emit_tool_call(
+                                call_id=call_id, step_id=step.id, tool=step.call.tool,
+                                action_hash=action_hash, status="unknown",
+                                side_effecting=is_side_effecting, error_category="timeout",
+                            )
                             observation = {
                                 "step_id": step.id, "tool": step.call.tool, "ok": False,
                                 "evidence_id": None, "data": None,
@@ -211,6 +262,21 @@ class SofiaBrain:
                                 },
                                 "replan_count": replans,
                             }
+                        except asyncio.CancelledError:
+                            await emit_tool_call(
+                                call_id=call_id, step_id=step.id, tool=step.call.tool,
+                                action_hash=action_hash, status="unknown",
+                                side_effecting=is_side_effecting, error_category="cancelled",
+                            )
+                            raise
+                        except Exception as exc:
+                            await emit_tool_call(
+                                call_id=call_id, step_id=step.id, tool=step.call.tool,
+                                action_hash=action_hash, status="unknown",
+                                side_effecting=is_side_effecting,
+                                error_category=type(exc).__name__,
+                            )
+                            raise
                         observations.append(observation)
                         if not observation["ok"]:
                             failure = observation
