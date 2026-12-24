@@ -274,3 +274,71 @@ def test_list_team_returns_all_and_only_owner_scoped_team_jobs(tmp_path):
         assert len(jobs) == 2
         assert {item["task"] for item in jobs} == {"first", "second"}
     asyncio.run(scenario())
+
+
+
+def test_dependency_scheduler_runs_independent_jobs_and_waits_for_prerequisites(tmp_path):
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        jobs = await store.submit_many([
+            {"task": "research", "principal_id": "owner", "task_key": "research"},
+            {"task": "independent", "principal_id": "owner", "task_key": "independent"},
+            {"task": "build", "principal_id": "owner", "task_key": "build",
+             "depends_on": ["research"]},
+            {"task": "release", "principal_id": "owner", "task_key": "release",
+             "depends_on": ["build"]},
+        ])
+        by_task = {job["task"]: job for job in jobs}
+        first = await store.claim_next(worker_id="worker-a", lease_seconds=60)
+        assert first["task"] == "research"
+        second = await store.claim_next(worker_id="worker-b", lease_seconds=60)
+        assert second["task"] == "independent"
+        assert await store.claim_next(worker_id="worker-c", lease_seconds=60) is None
+        assert await store.finish(first["id"], worker_id="worker-a", result={"ok": True})
+        build = await store.claim_next(worker_id="worker-c", lease_seconds=60)
+        assert build["task"] == "build"
+        assert await store.finish(build["id"], worker_id="worker-c", result={"ok": True})
+        release = await store.claim_next(worker_id="worker-d", lease_seconds=60)
+        assert release["task"] == "release"
+        assert by_task["release"]["id"] == release["id"]
+    asyncio.run(scenario())
+
+
+def test_dependency_failure_blocks_descendants_without_running_them(tmp_path):
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        jobs = await store.submit_many([
+            {"task": "compile", "principal_id": "owner", "task_key": "compile"},
+            {"task": "test", "principal_id": "owner", "task_key": "test",
+             "depends_on": ["compile"]},
+            {"task": "deploy", "principal_id": "owner", "task_key": "deploy",
+             "depends_on": ["test"]},
+        ])
+        failed = await store.claim_next(worker_id="worker", lease_seconds=60)
+        assert failed["task"] == "compile"
+        assert await store.finish(failed["id"], worker_id="worker", error="compile failed")
+        assert await store.claim_next(worker_id="worker", lease_seconds=60) is None
+        records = [await store.get(job["id"]) for job in jobs]
+        assert [item["status"] for item in records] == ["failed", "failed", "failed"]
+        assert all("Dependency failed" in item["error"] for item in records[1:])
+    asyncio.run(scenario())
+
+
+def test_dependency_store_rejects_unknown_and_cyclic_task_keys(tmp_path):
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        for jobs in (
+            [{"task": "a", "principal_id": "owner", "task_key": "a", "depends_on": ["missing"]}],
+            [
+                {"task": "a", "principal_id": "owner", "task_key": "a", "depends_on": ["b"]},
+                {"task": "b", "principal_id": "owner", "task_key": "b", "depends_on": ["a"]},
+            ],
+        ):
+            try:
+                await store.submit_many(jobs)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Expected invalid dependency graph to fail")
+        assert await store.list(principal_id="owner") == []
+    asyncio.run(scenario())
