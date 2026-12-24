@@ -161,6 +161,7 @@ export class ArmyRunService {
   private async drive(runId: string, ownerId: string): Promise<void> {
     if (this.active.has(runId)) return;
     this.active.add(runId);
+    let childToCancel: string | undefined;
     try {
       let run = await this.repository.get(ownerId, runId);
       if (!run || terminal(run.status)) return;
@@ -184,7 +185,15 @@ export class ArmyRunService {
           : undefined;
         if (!child) {
           child = await this.findOrSubmitChild(ownerId, run, army, agent, agentIndex);
-          run = await this.save(run, { currentJobId: child.id, status: "running" });
+          childToCancel = child.id;
+          const beforeAttach = await this.repository.get(ownerId, runId);
+          if (!beforeAttach || terminal(beforeAttach.status)) {
+            await this.jobs.cancel(child.id).catch(() => false);
+            return;
+          }
+          run = await this.save(beforeAttach, { currentJobId: child.id, status: "running" });
+        } else {
+          childToCancel = child.id;
         }
 
         while (child.status === "queued" || child.status === "running") {
@@ -232,12 +241,16 @@ export class ArmyRunService {
           currentJobId: undefined,
           status: "running",
         });
+        childToCancel = undefined;
       }
 
       const current = await this.repository.get(ownerId, runId);
       if (current && !terminal(current.status)) await this.save(current, { status: "completed", currentJobId: undefined });
     } catch (error) {
       const current = await this.repository.get(ownerId, runId).catch(() => undefined);
+      if (current?.status === "cancelled" && childToCancel) {
+        await this.jobs.cancel(childToCancel).catch(() => false);
+      }
       if (current && !terminal(current.status)) {
         await this.save(current, {
           status: "failed",
