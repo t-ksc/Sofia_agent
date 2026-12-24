@@ -1,5 +1,3 @@
-import asyncio
-
 import pytest
 
 from sofia_runtime.agent_directory import SQLiteAgentDirectory
