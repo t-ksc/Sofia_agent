@@ -182,5 +182,22 @@ AgentTask("reviewer", "Review the patch", task_key="review",
           depends_on=("build",))
 ```
 
-Retries, deadlines, resource-aware placement, and leader result synthesis are
-not implemented by this scheduler yet.
+Agent tasks may also set `timeout_seconds`, `retry_safe`, and `max_attempts`
+(1–10). A timeout is enforced by the DurableWorker. Automatic retry is opt-in:
+it requires `retry_safe=True`, uses persisted exponential backoff (capped at
+60 seconds), and stops at the configured attempt limit. The default is one
+attempt with no automatic retry. This flag is an explicit assertion by the task
+author that repeating the operation is safe; it is not inferred from the tool
+or task text. Worker lease expiry remains an uncertain outcome and is never
+automatically retried, even for retry-safe jobs; it requires owner reconciliation.
+
+Example:
+
+```python
+AgentTask(
+    "builder", "Regenerate deterministic source files",
+    retry_safe=True, max_attempts=3, timeout_seconds=120,
+)
+```
+
+Resource-aware placement and leader result synthesis are not implemented yet.
