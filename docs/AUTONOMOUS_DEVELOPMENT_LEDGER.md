@@ -194,7 +194,7 @@ Focused tests: `python/tests/test_development_patches.py`.
 `python/sofia_runtime/development_patch_applier.py` adds an opt-in `IsolatedPatchApplier`:
 
 - Revalidates the structured patch artifact before creating a disposable snapshot.
-- Copies a bounded source tree while omitting VCS metadata, caches, secret directories, and symlinks; source file-count and byte limits are enforced.
+- Copies a bounded source tree while omitting VCS metadata, caches, secret directories/files, key material, and symlinks; source file-count and byte limits are enforced.
 - Applies create/update/delete edits only in a temporary workspace. Update/delete operations verify the expected SHA-256 against the copied file immediately before writing.
 - Rejects existing create targets, missing/non-regular update/delete targets, symlink traversal, stale hashes, and workspace parents nested inside the source tree.
 - Produces a bounded unified diff and SHA-256 report. The source checkout remains untouched; the caller must pass the returned temporary workspace to the sandbox validation executor and clean it up with `cleanup()`.
