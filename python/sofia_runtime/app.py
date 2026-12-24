@@ -5,7 +5,7 @@ import asyncio
 import hmac
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
@@ -37,8 +37,9 @@ class ArmyUpdateRequest(BaseModel):
 
 
 class ApprovalDecisionRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    approve: bool
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+    decision: Literal["approve", "deny"]
+    action_hash: str = Field(alias="actionHash", pattern=r"^[a-fA-F0-9]{64}$")
 
 
 class ArmyExecuteRequest(BaseModel):
@@ -408,16 +409,29 @@ def create_app(
         principal_id = authenticated_principal(authorization)
         return await get_store().submit(request.task, principal_id=principal_id)
 
-    @application.get("/v1/tool-approvals", tags=["security"])
+    @application.get("/v1/approvals", tags=["security"])
+    @application.get("/v1/tool-approvals", tags=["security"], include_in_schema=False)
     async def list_tool_approvals(
         authorization: str | None = Header(default=None),
     ) -> dict[str, Any]:
         principal_id = authenticated_principal(authorization)
         if persistent_approvals is None:
             raise HTTPException(status_code=404, detail="Persistent approval inbox is not configured")
-        return {"approvals": await persistent_approvals.list_pending(principal_id)}
+        rows = await persistent_approvals.list_pending(principal_id)
+        # Normalize Python's SQLite rows to the same public contract as the TypeScript broker.
+        return {"approvals": [{
+            "id": row["id"],
+            "toolName": row["tool"],
+            "actionHash": row["input_hash"],
+            "input": row["input"],
+            "effects": row["effects"],
+            "createdAt": row["created_at"],
+            "expiresAt": row["expires_at"],
+            "status": "pending",
+        } for row in rows]}
 
-    @application.post("/v1/tool-approvals/{approval_id}/decision", tags=["security"])
+    @application.post("/v1/approvals/{approval_id}", tags=["security"])
+    @application.post("/v1/tool-approvals/{approval_id}/decision", tags=["security"], include_in_schema=False)
     async def decide_tool_approval(
         approval_id: str,
         body: ApprovalDecisionRequest,
@@ -426,12 +440,13 @@ def create_app(
         principal_id = authenticated_principal(authorization)
         if persistent_approvals is None:
             raise HTTPException(status_code=404, detail="Persistent approval inbox is not configured")
+        approve = body.decision == "approve"
         changed = await persistent_approvals.decide(
-            approval_id, principal_id, approve=body.approve,
+            approval_id, principal_id, input_hash=body.action_hash, approve=approve,
         )
         if not changed:
-            raise HTTPException(status_code=404, detail="Pending approval not found or expired")
-        return {"id": approval_id, "status": "approved" if body.approve else "denied"}
+            raise HTTPException(status_code=404, detail="Pending approval not found, mismatched, or expired")
+        return {"id": approval_id, "status": "approved" if approve else "denied"}
 
     @application.get("/v1/jobs", tags=["jobs"])
     async def list_jobs(
