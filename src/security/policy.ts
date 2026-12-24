@@ -27,7 +27,7 @@ export function assertSecurityConfiguration(policy:ExecutionPolicy):void{
  const production=process.env.NODE_ENV==="production"||process.env.SOFIA_ENV==="production";
  if(production&&policy.allowTools&&!policy.capabilitySecret)throw new Error("SOFIA_CAPABILITY_SECRET is required in production.");
  if(production&&!process.env.SOFIA_AUDIT_SECRET)throw new Error("SOFIA_AUDIT_SECRET is required in production for encrypted security audit persistence.");
- if(production&&(policy.allowNetwork||policy.allowBrowser)&&policy.allowedHosts.length===0)throw new Error("SOFIA_ALLOWED_HOSTS is required when network/browser access is enabled in production.");
+ if(production&&policy.allowNetwork&&policy.allowedHosts.length===0)throw new Error("SOFIA_ALLOWED_HOSTS is required when unrestricted network tools are enabled in production; browser navigation uses the SSRF-resistant browser egress proxy.");
  if(production&&policy.allowShell){
   if(process.env.SOFIA_SANDBOX_MODE!=="docker")throw new Error("Production shell execution requires SOFIA_SANDBOX_MODE=docker; process mode is not an OS sandbox.");
   if(!/^.+@sha256:[a-f0-9]{64}$/i.test(process.env.SOFIA_SANDBOX_IMAGE??""))throw new Error("Production shell execution requires SOFIA_SANDBOX_IMAGE pinned by an immutable sha256 digest.");
@@ -53,10 +53,10 @@ export { riskRank };
 
 /** Shared effect classification for both Brain and legacy execution paths. */
 export function classifyToolEffects(name: string): ToolEffect[] {
-  // Navigation is outbound network access and must pass the URL host allowlist.
-  // Browser session/page actions operate on an already-created, run-scoped page;
-  // they require the browser capability but do not need to repeat a URL check.
-  if (name === "browser.goto" || name === "browser.navigate") return ["network", "read"];
+  // Browser navigation is constrained by the run-scoped SSRF-resistant egress proxy,
+  // which validates every destination and pins public DNS answers at connection time.
+  // Keep browser authority separate from unrestricted network/shell capabilities.
+  if (name === "browser.goto" || name === "browser.navigate") return ["browser", "read"];
   if (name === "browser.observe" || name === "browser.close") return ["read"];
   if (name.startsWith("browser.")) return ["browser"];
   if (name === "desktop.system.discover" || name === "desktop.workspace.list_files" ||
