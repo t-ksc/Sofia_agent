@@ -14,7 +14,8 @@ function validRecord(value: unknown, ownerId?: string, runId?: string): value is
     (!runId || item.id === runId) &&
     typeof item.ownerId === "string" && item.ownerId.length > 0 &&
     (!ownerId || item.ownerId === ownerId) &&
-    typeof item.armyId === "string" && typeof item.task === "string" &&
+    typeof item.armyId === "string" && !!item.armySnapshot && typeof item.armySnapshot === "object" &&
+    item.armySnapshot.id === item.armyId && Array.isArray(item.armySnapshot.agents) && typeof item.task === "string" &&
     ["queued", "running", "completed", "failed", "cancelled"].includes(item.status ?? "") &&
     Number.isSafeInteger(item.currentAgentIndex) && (item.currentAgentIndex ?? -1) >= 0 &&
     Array.isArray(item.reports) && item.reports.every((report) =>
