@@ -32,6 +32,8 @@ class BrowserPage(Protocol):
     async def forward(self) -> None: ...
     async def reload(self) -> None: ...
     async def screenshot(self) -> str: ...
+    async def download(self, selector: str) -> dict[str, str]: ...
+    async def upload(self, selector: str, filename: str, content_base64: str) -> None: ...
     async def close(self) -> None: ...
 
 
@@ -207,6 +209,26 @@ def create_browser_tools(runtime: BrowserRuntime) -> list[SofiaTool]:
             await page.reload()
         return {"ok": True, "url": await page.url()}
 
+    async def download(input: dict[str, Any], context: ToolContext) -> Any:
+        result = await state_for(context).page(input["page_id"]).download(input["selector"])
+        import base64
+        raw = base64.b64decode(result["content_base64"], validate=True)
+        if len(raw) > 10 * 1024 * 1024:
+            raise ValueError("Browser download exceeds the 10 MiB tool limit")
+        return {**result, "content_base64": base64.b64encode(raw).decode("ascii"), "size_bytes": len(raw)}
+
+    async def upload(input: dict[str, Any], context: ToolContext) -> Any:
+        import base64
+        import re
+        filename = input["filename"].replace("\\\\", "/").split("/")[-1]
+        if not filename or filename in {".", ".."} or not re.fullmatch(r"[\\w. -]{1,180}", filename):
+            raise ValueError("Upload filename contains unsupported characters")
+        raw = base64.b64decode(input["content_base64"], validate=True)
+        if len(raw) > 10 * 1024 * 1024:
+            raise ValueError("Browser upload exceeds the 10 MiB tool limit")
+        await state_for(context).page(input["page_id"]).upload(input["selector"], filename, input["content_base64"])
+        return {"ok": True, "filename": filename, "size_bytes": len(raw)}
+
     async def screenshot(input: dict[str, Any], context: ToolContext) -> Any:
         return {"image_base64": await state_for(context).page(input["page_id"]).screenshot(), "media_type": "image/png"}
 
@@ -284,6 +306,15 @@ def create_browser_tools(runtime: BrowserRuntime) -> list[SofiaTool]:
         SofiaTool("browser.history", "Navigate browser history back, forward, or reload.",
                   schema({"page_id": page_id, "action": {"type": "string", "enum": ["back", "forward", "reload"]}},
                          ["page_id", "action"]), history_action, (ToolEffect.BROWSER, ToolEffect.NETWORK)),
+        SofiaTool("browser.download", "Download a file from a page link or button; returns bounded base64 content.",
+                  schema({"page_id": page_id, "selector": selector}, ["page_id", "selector"]),
+                  download, (ToolEffect.BROWSER, ToolEffect.NETWORK, ToolEffect.READ)),
+        SofiaTool("browser.upload", "Upload a bounded base64 file to a page file input.",
+                  schema({"page_id": page_id, "selector": selector,
+                          "filename": {"type": "string", "minLength": 1, "maxLength": 180},
+                          "content_base64": {"type": "string", "maxLength": 14_000_000}},
+                         ["page_id", "selector", "filename", "content_base64"]),
+                  upload, (ToolEffect.BROWSER, ToolEffect.NETWORK, ToolEffect.WRITE)),
         SofiaTool("browser.screenshot", "Capture the current browser page as a PNG image.",
                   schema({"page_id": page_id}, ["page_id"]), screenshot, (ToolEffect.BROWSER, ToolEffect.NETWORK)),
         SofiaTool("browser.close", "Close a browser page.",
@@ -344,6 +375,33 @@ class PlaywrightPage:
 
     async def reload(self) -> None:
         await self._page.reload(wait_until="domcontentloaded", timeout=30_000)
+
+    async def download(self, selector: str) -> dict[str, str]:
+        import base64
+        async with self._page.expect_download(timeout=30_000) as pending:
+            await self._page.locator(selector).click(timeout=15_000)
+        download = await pending.value
+        stream = await download.create_read_stream()
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = await stream.read(64 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > 10 * 1024 * 1024:
+                await download.cancel()
+                raise ValueError("Browser download exceeds the 10 MiB tool limit")
+            chunks.append(chunk)
+        return {"filename": download.suggested_filename,
+                "content_base64": base64.b64encode(b"".join(chunks)).decode("ascii")}
+
+    async def upload(self, selector: str, filename: str, content_base64: str) -> None:
+        import base64
+        await self._page.locator(selector).set_input_files({
+            "name": filename, "mimeType": "application/octet-stream",
+            "buffer": base64.b64decode(content_base64, validate=True),
+        }, timeout=15_000)
 
     async def screenshot(self) -> str:
         import base64
