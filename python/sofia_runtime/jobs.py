@@ -71,6 +71,8 @@ class SQLiteJobStore:
                 db.execute("ALTER TABLE sofia_jobs ADD COLUMN timeout_seconds REAL")
             if "priority" not in columns:
                 db.execute("ALTER TABLE sofia_jobs ADD COLUMN priority INTEGER NOT NULL DEFAULT 0")
+            if "required_labels_json" not in columns:
+                db.execute("ALTER TABLE sofia_jobs ADD COLUMN required_labels_json TEXT NOT NULL DEFAULT '[]'")
             db.execute("CREATE INDEX IF NOT EXISTS sofia_jobs_priority_created ON sofia_jobs(status, priority DESC, created_at, id)")
             db.execute("""
                 CREATE TABLE IF NOT EXISTS sofia_job_dependencies (
@@ -85,7 +87,7 @@ class SQLiteJobStore:
     async def submit(self, task: str, *, principal_id: str | None = None,
                      payload: dict[str, Any] | None = None, retry_safe: bool = False,
                      max_attempts: int = 1, timeout_seconds: float | None = None,
-                     priority: int = 0) -> dict[str, Any]:
+                     priority: int = 0, required_labels: tuple[str, ...] | list[str] = ()) -> dict[str, Any]:
         if not isinstance(retry_safe, bool):
             raise ValueError("retry_safe must be a boolean")
         if not isinstance(max_attempts, int) or isinstance(max_attempts, bool) or not 1 <= max_attempts <= 10:
@@ -101,6 +103,7 @@ class SQLiteJobStore:
             raise ValueError("Task must not be empty")
         if not isinstance(priority, int) or isinstance(priority, bool) or not -100 <= priority <= 100:
             raise ValueError("priority must be an integer between -100 and 100")
+        labels = self._normalize_labels(required_labels)
         now, job_id = time.time(), str(uuid.uuid4())
         def write() -> dict[str, Any]:
             with self._connect() as db:
@@ -108,10 +111,10 @@ class SQLiteJobStore:
                 db.execute(
                     """INSERT INTO sofia_jobs
                        (id,status,task,principal_id,created_at,updated_at,payload_json,
-                        retry_safe,max_attempts,timeout_seconds,priority)
-                       VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                        retry_safe,max_attempts,timeout_seconds,priority,required_labels_json)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (job_id, "queued", task, principal_id, now, now, json.dumps(payload or {}),
-                     int(retry_safe), max_attempts, timeout_seconds, priority),
+                     int(retry_safe), max_attempts, timeout_seconds, priority, json.dumps(labels)),
                 )
                 db.commit()
             return self.get_sync(job_id)
@@ -153,12 +156,12 @@ class SQLiteJobStore:
                 json.dumps(payload, separators=(",", ":"), default=str), task_key, tuple(dependencies),
                 item.get("retry_safe", False), item.get("max_attempts", 1),
                 item.get("timeout_seconds"),
-                item.get("priority", 0),
+                item.get("priority", 0), self._normalize_labels(item.get("required_labels", ())),
             ))
 
         for item in prepared:
             (_task, _principal, _execution, _scope, _payload, task_key, dependencies,
-             retry_safe, max_attempts, timeout_seconds, priority) = item
+             retry_safe, max_attempts, timeout_seconds, priority, _required_labels) = item
             if not isinstance(priority, int) or isinstance(priority, bool) or not -100 <= priority <= 100:
                 raise ValueError("priority must be an integer between -100 and 100")
             if not isinstance(retry_safe, bool):
@@ -209,11 +212,11 @@ class SQLiteJobStore:
                 db.executemany(
                     """INSERT INTO sofia_jobs
                        (id,status,task,principal_id,execution_principal_id,capability_scope,
-                        created_at,updated_at,payload_json,retry_safe,max_attempts,timeout_seconds,priority)
-                       VALUES(?,'queued',?,?,?,?,?,?,?,?,?,?,?)""",
+                        created_at,updated_at,payload_json,retry_safe,max_attempts,timeout_seconds,priority,required_labels_json)
+                       VALUES(?,'queued',?,?,?,?,?,?,?,?,?,?,?,?)""",
                     [
                         (job_id, item[0], item[1], item[2], item[3], now, now, item[4],
-                         int(item[7]), item[8], item[9], item[10])
+                         int(item[7]), item[8], item[9], item[10], json.dumps(item[11]))
                         for job_id, item in zip(identifiers, prepared, strict=True)
                     ],
                 )
@@ -245,12 +248,23 @@ class SQLiteJobStore:
     async def get(self, job_id: str) -> dict[str, Any]:
         return await asyncio.to_thread(self.get_sync, job_id)
 
-    async def claim_next(self, *, worker_id: str, lease_seconds: float = 30) -> dict[str, Any] | None:
-        """Atomically claim the highest-priority eligible job; expired running jobs are never replayed."""
+    @staticmethod
+    def _normalize_labels(labels: Any) -> tuple[str, ...]:
+        if not isinstance(labels, (list, tuple, set, frozenset)):
+            raise ValueError("resource labels must be a list or tuple")
+        values = tuple(sorted(set(labels)))
+        if len(values) > 32 or any(not isinstance(value, str) or not value.strip() or len(value) > 64 for value in values):
+            raise ValueError("resource labels must contain up to 32 non-empty strings of at most 64 characters")
+        return values
+
+    async def claim_next(self, *, worker_id: str, lease_seconds: float = 30,
+                         worker_labels: tuple[str, ...] | list[str] = ()) -> dict[str, Any] | None:
+        """Claim the highest-priority job compatible with this worker's resource labels."""
         if not worker_id.strip():
             raise ValueError("worker_id must not be empty")
         if lease_seconds <= 0:
             raise ValueError("lease_seconds must be positive")
+        available_labels = json.dumps(self._normalize_labels(worker_labels))
         now = time.time()
         def write() -> dict[str, Any] | None:
             with self._connect() as db:
@@ -284,7 +298,13 @@ class SQLiteJobStore:
                          SELECT 1 FROM sofia_job_dependencies d
                          JOIN sofia_jobs p ON p.id=d.depends_on_job_id
                          WHERE d.job_id=j.id AND p.status<>'completed'
-                       ) ORDER BY j.priority DESC,j.created_at ASC,j.id ASC LIMIT 1""", (now,)
+                       ) AND NOT EXISTS (
+                         SELECT 1 FROM json_each(j.required_labels_json) required
+                         WHERE NOT EXISTS (
+                           SELECT 1 FROM json_each(?) available WHERE available.value=required.value
+                         )
+                       ) ORDER BY j.priority DESC,j.created_at ASC,j.id ASC LIMIT 1""",
+                    (now, available_labels)
                 ).fetchone()
                 if row is None:
                     # Persist expired-lease transitions and dependency failure propagation
