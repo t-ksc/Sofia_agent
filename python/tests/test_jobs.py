@@ -429,3 +429,47 @@ def test_durable_worker_enforces_job_timeout_without_unsafe_retry(tmp_path):
         assert "TimeoutError" in persisted["error"]
         assert persisted["attempt_count"] == 1
     asyncio.run(scenario())
+
+
+
+def test_worker_reports_retry_scheduled_then_completes_safe_job(tmp_path):
+    from sofia_runtime.worker import DurableWorker
+
+    class FlakyBrain:
+        def __init__(self):
+            self.calls = 0
+
+        async def run(self, task, *, principal_id=None, capability_scope="default", run_id=None, cancelled=None):
+            self.calls += 1
+            return _FakeBrainResult(
+                completed=self.calls > 1,
+                summary="temporary failure" if self.calls == 1 else "done",
+            )
+
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        job = await store.submit(
+            "idempotent operation", principal_id="owner",
+            retry_safe=True, max_attempts=2,
+        )
+        brain = FlakyBrain()
+        worker = DurableWorker(
+            store, brain, worker_id="worker-retry",
+            lease_seconds=3, heartbeat_interval=0.5,
+        )
+        first = await worker.run_once()
+        assert first and first["state"] == "retry_scheduled"
+        assert (await store.get(job["id"]))["status"] == "queued"
+        assert await worker.run_once() is None
+
+        def release_backoff():
+            with store._connect() as db:
+                db.execute("UPDATE sofia_jobs SET next_attempt_at=0 WHERE id=?", (job["id"],))
+        await asyncio.to_thread(release_backoff)
+        second = await worker.run_once()
+        assert second and second["state"] == "finished"
+        final = await store.get(job["id"])
+        assert final["status"] == "completed"
+        assert final["attempt_count"] == 2
+        assert brain.calls == 2
+    asyncio.run(scenario())
