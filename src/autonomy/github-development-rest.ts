@@ -150,48 +150,71 @@ export function createGitHubDevelopmentRestAdapters(
       if (!/^agent\/issue-\d+-repair$/.test(input.branch)) throw new Error("Patch target is not an agent repair branch.");
       if (!input.patch.files.length || input.patch.files.length > 100) throw new Error("Patch file count is outside the allowed range.");
       const seen = new Set<string>();
-      const written: string[] = [];
       let totalBytes = 0;
+      const treeEntries: Array<{ path: string; mode: "100644"; type: "blob"; content: string }> = [];
       for (const file of input.patch.files) {
         const normalized = file.path.replaceAll("\\", "/");
+        const canonicalPath = normalized.toLowerCase();
         if (!normalized || normalized.startsWith("/") || /^[A-Za-z]:\//.test(normalized) ||
             normalized.split("/").some(part => !part || part === "." || part === "..") ||
             /(^|\/)\.git(\/|$)/i.test(normalized) ||
             /(^|\/)(\.env($|\.)|id_rsa|id_ed25519|credentials?\.json$)/i.test(normalized) ||
-            seen.has(normalized)) {
+            seen.has(canonicalPath)) {
           throw new Error("Patch contains an unsafe or duplicate file path.");
         }
-        seen.add(normalized);
+        seen.add(canonicalPath);
         totalBytes += Buffer.byteLength(file.content, "utf8");
         if (totalBytes > 1_000_000) throw new Error("Patch exceeds the 1 MB content limit.");
-        const encodedPath = normalized.split("/").map(encodeURIComponent).join("/");
-        let existing: GitHubContentResponse | undefined;
-        try {
-          existing = await request<GitHubContentResponse>(
-            "/contents/" + encodedPath + "?ref=" + encodeURIComponent(input.branch),
-            { method: "GET" },
-            signal,
-          );
-        } catch (error) {
-          // A 404 is the only response that permits creating a new file.
-          const message = error instanceof Error ? error.message : "";
-          if (!message.includes("HTTP 404")) throw error;
-        }
-        if (existing && (!existing.sha || !/^[a-f0-9]{40}$/i.test(existing.sha))) {
-          throw new Error("GitHub returned an invalid existing-file SHA.");
-        }
-        await request("/contents/" + encodedPath, {
-          method: "PUT",
-          body: JSON.stringify({
-            message: "feat(autonomy): apply verified repair patch",
-            content: Buffer.from(file.content, "utf8").toString("base64"),
-            branch: input.branch,
-            ...(existing?.sha ? { sha: existing.sha } : {}),
-          }),
-        }, signal);
-        written.push(normalized);
+        treeEntries.push({ path: normalized, mode: "100644", type: "blob", content: file.content });
       }
-      return [evidence("Applied " + written.length + " validated file(s) to " + input.branch + ".")];
+
+      // Build one Git tree and one commit, then advance the repair branch once.
+      // This prevents a failed multi-file patch from leaving a partially updated branch.
+      const branchRef = await request<GitRefResponse>(
+        "/git/ref/heads/" + encodeURIComponent(input.branch),
+        { method: "GET" },
+        signal,
+      );
+      const parentSha = branchRef.object?.sha;
+      if (!parentSha || !/^[a-f0-9]{40}$/i.test(parentSha)) {
+        throw new Error("Repair branch did not return a valid parent commit SHA.");
+      }
+      const baseCommit = await request<{ tree?: { sha?: string } }>(
+        "/git/commits/" + parentSha,
+        { method: "GET" },
+        signal,
+      );
+      const baseTreeSha = baseCommit.tree?.sha;
+      if (!baseTreeSha || !/^[a-f0-9]{40}$/i.test(baseTreeSha)) {
+        throw new Error("Repair branch parent did not return a valid base tree SHA.");
+      }
+      const tree = await request<{ sha?: string }>("/git/trees", {
+        method: "POST",
+        body: JSON.stringify({ base_tree: baseTreeSha, tree: treeEntries }),
+      }, signal);
+      if (!tree.sha || !/^[a-f0-9]{40}$/i.test(tree.sha)) {
+        throw new Error("GitHub did not confirm creation of the patch tree.");
+      }
+      const commit = await request<{ sha?: string }>("/git/commits", {
+        method: "POST",
+        body: JSON.stringify({
+          message: "feat(autonomy): apply verified repair patch",
+          tree: tree.sha,
+          parents: [parentSha],
+        }),
+      }, signal);
+      if (!commit.sha || !/^[a-f0-9]{40}$/i.test(commit.sha)) {
+        throw new Error("GitHub did not confirm creation of the patch commit.");
+      }
+      const updated = await request<{ object?: { sha?: string } }>(
+        "/git/refs/heads/" + encodeURIComponent(input.branch),
+        { method: "PATCH", body: JSON.stringify({ sha: commit.sha, force: false }) },
+        signal,
+      );
+      if (updated.object?.sha !== commit.sha) {
+        throw new Error("GitHub did not confirm the atomic repair-branch update.");
+      }
+      return [evidence("Atomically committed " + treeEntries.length + " validated file(s) to " + input.branch + ".")];
     },
 
     async createPullRequest(input, signal): Promise<{ url: string; evidence: GitHubDevelopmentEvidence[] }> {
