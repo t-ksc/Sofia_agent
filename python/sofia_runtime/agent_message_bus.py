@@ -183,7 +183,7 @@ class SQLiteAgentMessageBus:
             raise AgentMessageError("A bounded message ID is required")
         with self._connect() as db:
             row = db.execute(
-                """SELECT m.envelope_json, m.delivered_at
+                """SELECT m.envelope_json, m.delivered_at, r.expires_at, r.consumed_at
                    FROM sofia_agent_messages AS m
                    JOIN sofia_agent_message_replays AS r
                      ON r.tenant_id=m.tenant_id
@@ -202,6 +202,13 @@ class SQLiteAgentMessageBus:
             raise AgentMessageError("Stored recovery envelope JSON is corrupt") from exc
         if not isinstance(envelope, dict) or envelope.get("message_id") != message_id:
             raise AgentMessageError("Stored recovery message identity mismatch")
+        if (
+            envelope.get("expires_at") != row[2]
+            or type(row[3]) is not int
+            or row[3] > row[1]
+            or row[1] - row[3] > 5
+        ):
+            raise AgentMessageError("Stored replay receipt does not match delivery record")
         payload = verify_stored_agent_message(
             envelope, keyring=self.keyring,
             expected_tenant_id=tenant_id, expected_army_id=army_id,
