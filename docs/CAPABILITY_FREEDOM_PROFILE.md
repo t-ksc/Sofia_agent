@@ -9,6 +9,9 @@ permissions to an API caller or to model-generated plans.
 - Python execution policy uses the same defaults and ceilings.
 - TypeScript Brain defaults to 40 plan steps and 100 tool calls per run.
 - Python Brain now uses the same 40-step / 100-call run budget.
+- Python allows safe workspace-scoped file writes without a per-write approval UI, matching TypeScript; explicit per-tool approval remains enforceable.
+- Python validates explicit outbound HTTP(S) URLs against the configured host allowlist at the tool gateway.
+- Python workspace access blocks credential files and private-key formats, including `.env.*`, `.pem`, `.key`, `id_rsa`, and credentials files.
 - A run remains bounded by cancellation, per-tool timeouts, total run timeout, model
   budgets, workspace boundaries, capability grants, and audit requirements.
 
