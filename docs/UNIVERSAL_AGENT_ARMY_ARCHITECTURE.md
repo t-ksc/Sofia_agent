@@ -1,6 +1,6 @@
 # Sofia Universal Agent Army — Rattle + Rust Hybrid
 
-Status: architecture and additive foundation; not a production-ready army platform.
+Status: architecture and additive foundation; Python durable-worker execution now supports bounded parallel specialists; not yet a production-ready army platform.
 
 ## Goals
 
@@ -75,7 +75,7 @@ Rattle is currently a research preview. The upstream project says it is not secu
 - Arbitrary user-defined role names and capability labels are accepted as data.
 - Duplicate IDs, missing commanders, dangling child references, cross-tenant links, and hierarchy cycles are rejected.
 - Every task and tool action is owner-scoped and re-authorized.
-- Concurrency and resource use are bounded.
+- Concurrency and resource use are bounded; independent specialists in one army may execute concurrently up to that army's configured `max_concurrency`, while commander and nested-army sequencing remain deterministic.
 - Cancellation and retries cannot silently duplicate side effects.
 - Tests prove forbidden operations did not occur.
 - Existing Sofia API, Brain, Tool Gateway, and messaging paths remain the only execution authority.
