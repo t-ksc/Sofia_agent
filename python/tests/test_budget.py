@@ -99,3 +99,62 @@ def test_default_policy_never_overwrites_owner_configured_limits(tmp_path):
     assert snapshot["window_seconds"] == 60
     assert snapshot["max_requests"] == 3
     assert snapshot["max_tokens"] == 300
+
+
+
+def test_active_reservations_are_owner_scoped_and_reconcilable(tmp_path):
+    ledger = SQLiteBudgetLedger(str(tmp_path / "budget.sqlite3"))
+    run(ledger.configure(BudgetPolicy("owner-a", 3600, max_requests=4, max_tokens=1000)))
+    run(ledger.configure(BudgetPolicy("owner-b", 3600, max_requests=4, max_tokens=1000)))
+    run(ledger.reserve(
+        owner_id="owner-a", reservation_id="pending-a", reserved_tokens=300,
+        run_id="run-a", agent_id="agent-a", provider="provider-a", model="model-a", now=100,
+    ))
+    run(ledger.reserve(
+        owner_id="owner-b", reservation_id="pending-b", reserved_tokens=200, now=100,
+    ))
+    rows = run(ledger.list_active(owner_id="owner-a", older_than_seconds=10, now=120))
+    assert len(rows) == 1
+    assert rows[0]["reservation_id"] == "pending-a"
+    assert rows[0]["run_id"] == "run-a"
+    assert rows[0]["provider"] == "provider-a"
+    assert run(ledger.list_active(owner_id="owner-a", older_than_seconds=30, now=120)) == []
+    with pytest.raises(ValueError, match="evidence_reference"):
+        run(ledger.reconcile(
+            owner_id="owner-a", reservation_id="pending-a", actual_tokens=180,
+            evidence_reference="",
+        ))
+    settled = run(ledger.reconcile(
+        owner_id="owner-a", reservation_id="pending-a", actual_tokens=180,
+        evidence_reference="provider-usage:req-123", now=121,
+    ))
+    assert settled["state"] == "settled"
+    assert settled["settlement_source"] == "provider_usage_reconciliation"
+    assert settled["settlement_reference"] == "provider-usage:req-123"
+    assert run(ledger.list_active(owner_id="owner-a", now=122)) == []
+
+
+def test_budget_schema_migrates_existing_reservation_table(tmp_path):
+    import sqlite3
+
+    database = str(tmp_path / "legacy-budget.sqlite3")
+    with sqlite3.connect(database) as db:
+        db.execute("""CREATE TABLE sofia_budget_policies (
+            owner_id TEXT PRIMARY KEY, window_seconds INTEGER NOT NULL,
+            max_requests INTEGER, max_tokens INTEGER, updated_at REAL NOT NULL
+        )""")
+        db.execute("""CREATE TABLE sofia_budget_reservations (
+            owner_id TEXT NOT NULL, reservation_id TEXT NOT NULL,
+            window_start INTEGER NOT NULL, request_units INTEGER NOT NULL,
+            reserved_tokens INTEGER NOT NULL, actual_tokens INTEGER,
+            state TEXT NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL,
+            PRIMARY KEY(owner_id, reservation_id)
+        )""")
+    ledger = SQLiteBudgetLedger(database)
+    run(ledger.configure(BudgetPolicy("owner", 3600, max_requests=2, max_tokens=500)))
+    row = run(ledger.reserve(
+        owner_id="owner", reservation_id="after-migration", reserved_tokens=100,
+        run_id="run-migrated", provider="provider", model="model", now=100,
+    ))
+    assert row["run_id"] == "run-migrated"
+    assert row["provider"] == "provider"
