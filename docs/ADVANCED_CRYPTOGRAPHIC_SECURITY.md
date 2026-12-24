@@ -105,7 +105,7 @@ During rotation, retain old key IDs in the keyring and switch the active ID to t
 
 ## Encrypted audit persistence
 
-Use `EncryptedFileSecurityAuditSink` with a namespace and a keyring whose entries are 32-byte keys. The active key is used for new events; previous key IDs must remain available to read historical records. Audit records are redacted before encryption and stored as individually authenticated AES-256-GCM envelopes with private directory/file permissions. Duplicate event IDs are rejected. This sink is additive and must be explicitly composed with the existing `SecurityAuditSink`; it is not automatically enabled by this PR.
+Use `EncryptedFileSecurityAuditSink` with a namespace and a keyring whose entries are 32-byte keys. The active key is used for new events; previous key IDs must remain available to read historical records. Audit records are redacted before encryption and stored as individually authenticated AES-256-GCM envelopes with private directory/file permissions. Duplicate event IDs are rejected. The existing Sofia factory composes this sink with the in-memory sink when the keyring variables are configured; it remains opt-in.
 
 ## Agent message identity
 
