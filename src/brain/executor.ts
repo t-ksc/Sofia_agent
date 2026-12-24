@@ -768,7 +768,7 @@ export class SofiaBrain {
     // throwing. Reconcile that path too; otherwise the in-flight marker remains
     // set and the outer loop reports a generic uncertain-outcome failure even
     // when the browser has already committed the requested navigation.
-    if (!result.ok &&
+    if (!result.ok && result.outcome !== "not_started" &&
         (step.call.tool === "browser.goto" || step.call.tool === "browser.navigate") &&
         typeof step.call.input.pageId === "string" &&
         typeof step.call.input.url === "string") {
