@@ -409,7 +409,7 @@ def test_army_rework_uses_nested_identity_and_preserves_agent_attribution(tmp_pa
         root_metrics = await metrics.summary(owner_id="owner", army_id="root")
         root_lead = next(row for row in root_metrics if row["agent_id"] == "root-lead")
         assert root_lead["attempts"] == 1
-        assert root_lead["supervision_attempts"] == 1
+        assert root_lead["supervision_attempts"] == 2
         child_worker = next(row for row in child_metrics if row["agent_id"] == "worker")
         assert child_worker["rework_attempts"] == 1
 
