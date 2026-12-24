@@ -186,6 +186,10 @@ def create_app(
                 reservation_id=reservation_id,
                 request_units=1,
                 reserved_tokens=event["reserved_tokens"],
+                run_id=event.get("run_id"),
+                agent_id=event.get("agent_id"),
+                provider=event.get("provider"),
+                model=event.get("model"),
             )
         except BudgetExceededError as exc:
             raise HTTPException(status_code=429, detail=str(exc)) from exc
@@ -427,6 +431,19 @@ def create_app(
     ) -> dict[str, Any]:
         principal_id = authenticated_principal(authorization)
         return await get_budget_ledger().snapshot(owner_id=principal_id)
+
+    @application.get("/v1/budget/reservations", tags=["budget"])
+    async def list_budget_reservations(
+        authorization: str | None = Header(default=None),
+        older_than_seconds: int = Query(default=0, ge=0, le=31_536_000),
+        limit: int = Query(default=100, ge=1, le=500),
+    ) -> dict[str, Any]:
+        """Inspect only the authenticated owner's unresolved provider reservations."""
+        principal_id = authenticated_principal(authorization)
+        rows = await get_budget_ledger().list_active(
+            owner_id=principal_id, older_than_seconds=older_than_seconds, limit=limit,
+        )
+        return {"reservations": rows, "automatic_expiry": False}
 
     @application.put("/v1/budget", tags=["budget"])
     async def configure_budget(
