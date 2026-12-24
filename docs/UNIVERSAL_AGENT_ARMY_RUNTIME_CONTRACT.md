@@ -43,7 +43,7 @@ so callers do not mistake declarative fields for active runtime controls.
   required before presenting it as a financial cost control.
 
 Clients must not present concurrency or financial spend as active runtime
- guarantees. Keep sequential execution until concurrency has a dedicated
+guarantees. Keep sequential execution until concurrency has a dedicated
  implementation and tests. Do not describe invocation units as provider spend
  or a currency budget.
 
