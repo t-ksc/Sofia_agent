@@ -38,6 +38,12 @@ class ToolRegistry:
                 raise ValueError(f"Duplicate or empty tool name: {tool.name!r}")
             self._tools[tool.name] = tool
 
+    def register(self, tool: SofiaTool) -> None:
+        """Register one additional host-provided tool without replacing existing tools."""
+        if not tool.name or tool.name in self._tools:
+            raise ValueError(f"Duplicate or empty tool name: {tool.name!r}")
+        self._tools[tool.name] = tool
+
     def get(self, name: str) -> SofiaTool | None:
         return self._tools.get(name) or (
             self._tools.get("browser.goto") if name == "browser.navigate" else None
