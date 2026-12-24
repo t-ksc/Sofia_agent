@@ -132,7 +132,7 @@ class DurableWorker:
                         error="Agent identity became inactive before execution; execution denied.",
                     )
                     return {"job_id": job["id"], "state": "failed" if finished else "lease_lost"}
-            result = await self.brain.run(
+            brain_call = self.brain.run(
                 job["task"],
                 # Durable job ownership remains the authenticated owner so
                 # owner-scoped list/cancel semantics are preserved. Agent
@@ -142,6 +142,11 @@ class DurableWorker:
                 run_id=job["id"],
                 cancelled=cancelled,
             )
+            timeout_seconds = job.get("timeout_seconds")
+            if timeout_seconds is None:
+                result = await brain_call
+            else:
+                result = await asyncio.wait_for(brain_call, timeout=timeout_seconds)
             serialized = asdict(result) if hasattr(result, "__dataclass_fields__") else result
             error = None
             if lease_lost.is_set():
@@ -151,6 +156,7 @@ class DurableWorker:
                 error = getattr(result, "summary", "Brain execution did not complete")
             finished = await self.store.finish(
                 job["id"], worker_id=self.worker_id, result=serialized, error=error,
+                retryable=error is not None,
             )
             return {
                 "job_id": job["id"],
@@ -165,6 +171,7 @@ class DurableWorker:
                 return {"job_id": job["id"], "state": "lease_lost", "error": str(exc)}
             finished = await self.store.finish(
                 job["id"], worker_id=self.worker_id, error=f"{type(exc).__name__}: {exc}",
+                retryable=True,
             )
             return {
                 "job_id": job["id"],
