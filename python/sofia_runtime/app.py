@@ -421,6 +421,7 @@ def create_app(
         # Normalize Python's SQLite rows to the same public contract as the TypeScript broker.
         return {"approvals": [{
             "id": row["id"],
+            "principalId": principal_id,
             "toolName": row["tool"],
             "actionHash": row["input_hash"],
             "input": row["input"],
