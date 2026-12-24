@@ -95,8 +95,8 @@ export class BoundedSubagentCoordinator {
     this.maxTasks = options.maxTasks ?? 12;
     this.timeoutMs = options.timeoutMs ?? 60_000;
     this.maxContextBytes = options.maxContextBytes ?? 32 * 1024;
-    if (!Number.isSafeInteger(this.maxConcurrency) || this.maxConcurrency < 1 || this.maxConcurrency > 8) throw new Error("maxConcurrency must be between 1 and 8");
-    if (!Number.isSafeInteger(this.maxTasks) || this.maxTasks < 1 || this.maxTasks > 100) throw new Error("maxTasks must be between 1 and 100");
+    if (!Number.isSafeInteger(this.maxConcurrency) || this.maxConcurrency < 1 || this.maxConcurrency > 64) throw new Error("maxConcurrency must be between 1 and 64");
+    if (!Number.isSafeInteger(this.maxTasks) || this.maxTasks < 1 || this.maxTasks > 4096) throw new Error("maxTasks must be between 1 and 4096");
     if (!Number.isSafeInteger(this.timeoutMs) || this.timeoutMs < 100 || this.timeoutMs > 300_000) throw new Error("timeoutMs must be between 100 and 300000");
     if (!Number.isSafeInteger(this.maxContextBytes) || this.maxContextBytes < 256 || this.maxContextBytes > 1_048_576) throw new Error("maxContextBytes must be between 256 and 1048576");
   }
