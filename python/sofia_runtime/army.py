@@ -30,6 +30,7 @@ class AgentTask:
     retry_safe: bool = False
     max_attempts: int = 1
     timeout_seconds: float | None = None
+    priority: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,6 +174,8 @@ class AgentArmy:
                 raise ValueError("task text must not be empty")
             if not task.capability_scope.strip():
                 raise ValueError("task capability_scope must not be empty")
+            if not isinstance(task.priority, int) or isinstance(task.priority, bool) or not -100 <= task.priority <= 100:
+                raise ValueError("task priority must be an integer between -100 and 100")
             if task.payload and any(key in task.payload for key in (
                 "team_id", "agent_id", "agent_principal_id",
                 "agent_role", "owner_principal_id", "capability_scope",
@@ -205,6 +208,7 @@ class AgentArmy:
                     "retry_safe": task.retry_safe,
                     "max_attempts": task.max_attempts,
                     "timeout_seconds": task.timeout_seconds,
+                    "priority": task.priority,
                     "payload": {
                         **(task.payload or {}),
                         "team_id": team_id,
