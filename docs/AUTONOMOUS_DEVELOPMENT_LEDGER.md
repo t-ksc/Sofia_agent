@@ -187,3 +187,18 @@ the validation adapter and produce a reviewable diff. No direct source-checkout 
 Git pushes, merges, or deployments are enabled by this module.
 
 Focused tests: `python/tests/test_development_patches.py`.
+
+
+## Disposable isolated patch application
+
+`python/sofia_runtime/development_patch_applier.py` adds an opt-in `IsolatedPatchApplier`:
+
+- Revalidates the structured patch artifact before creating a disposable snapshot.
+- Copies a bounded source tree while omitting VCS metadata, caches, secret directories, and symlinks; source file-count and byte limits are enforced.
+- Applies create/update/delete edits only in a temporary workspace. Update/delete operations verify the expected SHA-256 against the copied file immediately before writing.
+- Rejects existing create targets, missing/non-regular update/delete targets, symlink traversal, stale hashes, and workspace parents nested inside the source tree.
+- Produces a bounded unified diff and SHA-256 report. The source checkout remains untouched; the caller must pass the returned temporary workspace to the sandbox validation executor and clean it up with `cleanup()`.
+
+This adapter is not wired into the production worker or API. It does not commit, push, open PRs, merge, or deploy. A caller must still require owner authorization for patch application and validation, persist an audit record, run the isolated validation adapter, and present the diff and test evidence for review. Temporary workspace cleanup is the caller's responsibility.
+
+Focused tests: `python/tests/test_development_patch_applier.py`.
