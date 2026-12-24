@@ -353,7 +353,7 @@ def test_army_rework_uses_nested_identity_and_preserves_agent_attribution(tmp_pa
                     "completed": True,
                     "summary": (
                         '{"status":"partial","findings":"child specialist needs follow-up",'
-                        '"rework_agents":[{"army_id":"child","agent_id":"worker"}]}'
+                        '"rework_targets":[{"army_id":"child","agent_id":"worker"}]}'
                     ),
                 }
             return {
@@ -394,7 +394,7 @@ def test_army_rework_uses_nested_identity_and_preserves_agent_attribution(tmp_pa
         assert outcome and outcome["state"] == "finished"
         result = outcome["result"]
         assert result["completed"] is True
-        assert result["rework"]["agents"] == [{"army_id": "child", "agent_id": "worker"}]
+        assert result["rework"]["targets"] == [{"army_id": "child", "agent_id": "worker"}]
         rework_calls = [call for call in brain.calls if ":army:rework:" in call["run_id"]]
         assert len(rework_calls) == 1
         assert rework_calls[0]["agent_id"] == "worker"
