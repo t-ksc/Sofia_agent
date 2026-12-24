@@ -1,6 +1,8 @@
 name: Python Rust runtime image
 
 on:
+  push:
+    branches: [main, infra/railway-python-rust-image]
   pull_request:
     paths:
       - "Dockerfile"
