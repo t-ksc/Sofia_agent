@@ -48,6 +48,45 @@ class JobSubmitRequest(BaseModel):
     task: str = Field(min_length=1, max_length=20_000)
 
 
+
+def _validate_read_only_research_plan(plan: Any, allowed_names: set[str], max_steps: int) -> None:
+    """Fail closed on malformed, cyclic, oversized, or non-read-only research proposals."""
+    steps = getattr(plan, "steps", None)
+    if not isinstance(steps, (tuple, list)) or len(steps) > max_steps:
+        raise HTTPException(status_code=422, detail="Research plan exceeded the bounded step limit")
+    seen: set[str] = set()
+    total_bytes = 0
+    for step in steps:
+        step_id = getattr(step, "id", None)
+        objective = getattr(step, "objective", None)
+        call = getattr(step, "call", None)
+        tool_name = getattr(call, "tool", None)
+        tool_input = getattr(call, "input", None)
+        dependencies = getattr(step, "dependencies", None)
+        if not isinstance(step_id, str) or not step_id or len(step_id) > 100 or step_id in seen:
+            raise HTTPException(status_code=422, detail="Research plan contains invalid or duplicate step IDs")
+        if not isinstance(objective, str) or not objective.strip() or len(objective) > 1000:
+            raise HTTPException(status_code=422, detail="Research plan contains an invalid step objective")
+        if not isinstance(tool_name, str) or tool_name not in allowed_names:
+            raise HTTPException(status_code=422, detail="Research planner proposed a tool outside the read-only allowlist")
+        if not isinstance(tool_input, dict):
+            raise HTTPException(status_code=422, detail="Research plan tool input must be an object")
+        if not isinstance(dependencies, (tuple, list)) or any(
+            not isinstance(dep, str) or dep not in seen for dep in dependencies
+        ) or len(set(dependencies)) != len(dependencies):
+            raise HTTPException(status_code=422, detail="Research plan contains unknown, cyclic, or duplicate dependencies")
+        try:
+            encoded_input = json.dumps(tool_input, ensure_ascii=False, default=str)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=422, detail="Research plan tool input is not serializable") from None
+        if len(encoded_input.encode("utf-8")) > 8192:
+            raise HTTPException(status_code=422, detail="Research plan tool input exceeded the size limit")
+        total_bytes += len(step_id) + len(objective) + len(tool_name) + len(encoded_input)
+        if total_bytes > 32_768:
+            raise HTTPException(status_code=422, detail="Research plan exceeded the total size limit")
+        seen.add(step_id)
+
+
 def create_app(
     settings: Settings | None = None,
     *,
@@ -442,16 +481,9 @@ def create_app(
         )
         plan = await planner.plan(research_task, available_tools=read_only_tools)
         allowed_names = {tool["name"] for tool in read_only_tools}
-        if any(step.call.tool not in allowed_names for step in plan.steps):
-            raise HTTPException(
-                status_code=422,
-                detail="Research planner proposed a tool outside the read-only allowlist",
-            )
-        if len(plan.steps) > min(composed_brain.limits.max_steps, 6):
-            raise HTTPException(status_code=422, detail="Research plan exceeded the bounded step limit")
-        step_ids = {step.id for step in plan.steps}
-        if any(set(step.dependencies) - step_ids for step in plan.steps):
-            raise HTTPException(status_code=422, detail="Research plan contains unknown dependencies")
+        _validate_read_only_research_plan(
+            plan, allowed_names, min(composed_brain.limits.max_steps, 6),
+        )
         return {
             "status": "proposed",
             "executed": False,
