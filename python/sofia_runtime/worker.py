@@ -276,6 +276,7 @@ class DurableWorker:
                 report_by_key[(item["army_id"], item["agent_id"])]
                 for item in plan_identity
                 if (item["army_id"], item["agent_id"]) in completed_keys
+                and (item["army_id"], item["agent_id"]) in report_by_key
             ][-16:]
             outcomes = []
             for identity in plan_identity:
