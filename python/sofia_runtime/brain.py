@@ -239,7 +239,7 @@ class SofiaBrain:
                         await emit(BrainState.PLANNING, recovery=True,
                                    recovery_reason="visual_observation", replan_count=replans)
                         visual_task = (
-                            f"Original task:\\n{task}\\n\\n"
+                            f"Original task:\n{task}\n\n"
                             "A browser screenshot was captured and inspected. Continue from the "
                             "current browser state using the visual evidence below. Do not repeat "
                             "completed steps or side effects. Completed step IDs: "
@@ -278,7 +278,7 @@ class SofiaBrain:
                         await emit(BrainState.PLANNING, recovery=True, recovery_reason="verification_failed",
                                    replan_count=replans)
                         recovery_task = (
-                            f"Original task:\\n{task}\\n\\n"
+                            f"Original task:\n{task}\n\n"
                             f"Verification recovery attempt {replans} of {self.limits.max_replans}. "
                             "The tools in the previous plan completed, but the verifier rejected the result. "
                             f"Verifier summary: {verdict.summary}. Evidence: "
@@ -305,7 +305,7 @@ class SofiaBrain:
                     await emit(BrainState.PLANNING, recovery=True, replan_count=replans,
                                failed_step=failure["step_id"])
                     recovery_task = (
-                        f"Original task:\\n{task}\\n\\n"
+                        f"Original task:\n{task}\n\n"
                         f"Recovery attempt {replans} of {self.limits.max_replans}. "
                         "The previous plan encountered a tool failure. Create a revised plan that "
                         "continues from completed work. Do not repeat completed step IDs or repeat "
