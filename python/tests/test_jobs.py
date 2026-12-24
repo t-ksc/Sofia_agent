@@ -331,3 +331,133 @@ def test_worker_rejects_profile_brain_with_different_gateway(tmp_path) -> None:
         assert "same authorized tool gateway" in persisted["error"]
 
     asyncio.run(scenario())
+
+
+
+def test_army_rework_uses_nested_identity_and_preserves_agent_attribution(tmp_path) -> None:
+    from sofia_runtime.army import ArmyAgent, ArmyDefinition, SQLiteArmyStore
+    from sofia_runtime.worker import DurableWorker
+
+    class ReworkBrain:
+        def __init__(self):
+            self.calls = []
+
+        async def run(self, task, *, principal_id=None, run_id=None, cancelled=None, agent_id=None):
+            self.calls.append({
+                "task": task, "principal_id": principal_id,
+                "run_id": run_id, "agent_id": agent_id,
+            })
+            if run_id.endswith(":army:supervision"):
+                return {
+                    "completed": True,
+                    "summary": (
+                        '{"status":"partial","findings":"child specialist needs follow-up",'
+                        '"rework_agents":[{"army_id":"child","agent_id":"worker"}]}'
+                    ),
+                }
+            return {
+                "completed": True,
+                "summary": '{"status":"complete","findings":"verified","rework_agents":[]}',
+            }
+
+    async def scenario():
+        jobs = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        armies = SQLiteArmyStore(str(tmp_path / "armies.sqlite3"))
+        child = ArmyDefinition(
+            id="child", name="Child", commander_agent_id="child-lead",
+            agents=[
+                ArmyAgent(id="child-lead", name="Child lead", role="commander", objective="Coordinate"),
+                ArmyAgent(id="worker", name="Child worker", role="builder", objective="Build child"),
+            ],
+        )
+        parent = ArmyDefinition(
+            id="root", name="Root", commander_agent_id="root-lead",
+            agents=[
+                ArmyAgent(id="root-lead", name="Root lead", role="commander", objective="Coordinate"),
+                ArmyAgent(id="worker", name="Root worker", role="builder", objective="Build root"),
+            ],
+            child_army_ids=["child"],
+        )
+        await armies.create("owner", child)
+        await armies.create("owner", parent)
+        brain = ReworkBrain()
+        job = await jobs.submit(
+            "Build the system", principal_id="owner",
+            payload={"kind": "army_execution", "army_id": "root"},
+        )
+        worker = DurableWorker(
+            jobs, brain, worker_id="army-lifecycle", lease_seconds=5,
+            heartbeat_interval=1, army_store=armies,
+        )
+        outcome = await worker.run_once()
+        assert outcome and outcome["state"] == "finished"
+        result = outcome["result"]
+        assert result["completed"] is True
+        assert result["rework"]["agents"] == [{"army_id": "child", "agent_id": "worker"}]
+        rework_calls = [call for call in brain.calls if ":army:rework:" in call["run_id"]]
+        assert len(rework_calls) == 1
+        assert rework_calls[0]["agent_id"] == "worker"
+        assert "Build child" in rework_calls[0]["task"]
+        assert rework_calls[0]["principal_id"] == "owner"
+        assert rework_calls[0]["run_id"] == f"{job['id']}:army:rework:0"
+
+        metrics = SQLiteArmyMetricsStore(str(tmp_path / "jobs.sqlite3"))
+        child_metrics = await metrics.summary(owner_id="owner", army_id="child")
+        child_lead = next(row for row in child_metrics if row["agent_id"] == "child-lead")
+        assert child_lead["attempts"] == 2  # execution + supervision
+        child_worker = next(row for row in child_metrics if row["agent_id"] == "worker")
+        assert child_worker["rework_attempts"] == 1
+
+    asyncio.run(scenario())
+
+
+def test_army_rework_rejects_ambiguous_legacy_agent_ids_in_nested_armies(tmp_path) -> None:
+    from sofia_runtime.army import ArmyAgent, ArmyDefinition, SQLiteArmyStore
+    from sofia_runtime.worker import DurableWorker
+
+    class AmbiguousDirectiveBrain:
+        def __init__(self):
+            self.calls = []
+
+        async def run(self, task, *, principal_id=None, run_id=None, cancelled=None, agent_id=None):
+            self.calls.append(run_id)
+            if run_id.endswith(":army:supervision"):
+                return {
+                    "completed": True,
+                    "summary": '{"status":"partial","findings":"ambiguous","rework_agent_ids":["worker"]}',
+                }
+            return {"completed": True, "summary": '{"status":"complete","rework_agent_ids":[]}'}
+
+    async def scenario():
+        jobs = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        armies = SQLiteArmyStore(str(tmp_path / "armies.sqlite3"))
+        await armies.create("owner", ArmyDefinition(
+            id="child", name="Child", commander_agent_id="child-lead",
+            agents=[
+                ArmyAgent(id="child-lead", name="Child lead", role="commander", objective="Coordinate"),
+                ArmyAgent(id="worker", name="Child worker", role="builder", objective="Build child"),
+            ],
+        ))
+        await armies.create("owner", ArmyDefinition(
+            id="root", name="Root", commander_agent_id="root-lead",
+            agents=[
+                ArmyAgent(id="root-lead", name="Root lead", role="commander", objective="Coordinate"),
+                ArmyAgent(id="worker", name="Root worker", role="builder", objective="Build root"),
+            ],
+            child_army_ids=["child"],
+        ))
+        brain = AmbiguousDirectiveBrain()
+        job = await jobs.submit(
+            "Build", principal_id="owner",
+            payload={"kind": "army_execution", "army_id": "root"},
+        )
+        worker = DurableWorker(
+            jobs, brain, worker_id="army-ambiguous", lease_seconds=5,
+            heartbeat_interval=1, army_store=armies,
+        )
+        outcome = await worker.run_once()
+        assert outcome and outcome["state"] == "finished"
+        assert outcome["result"]["rework"]["attempted"] == 0
+        assert not any(":army:rework:" in call for call in brain.calls)
+
+    asyncio.run(scenario())
