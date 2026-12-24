@@ -167,6 +167,37 @@ class DevelopmentTaskStore:
             self.approve_sync, task_id, owner_id=owner_id, approved_by=approved_by
         )
 
+    def verify_patch_approval_sync(
+        self, task_id: str, *, owner_id: str, approved_by: str
+    ) -> bool:
+        """Verify an owner-approved task is still eligible for isolated patch work."""
+        if not owner_id.strip() or not approved_by.strip():
+            return False
+        with self._connect() as db:
+            row = db.execute(
+                """SELECT status, approved_by, approved_at
+                FROM sofia_development_tasks
+                WHERE id=? AND owner_id=?""",
+                (task_id, owner_id),
+            ).fetchone()
+        return bool(
+            row is not None
+            and row["status"] in {"queued", "running"}
+            and row["approved_at"] is not None
+            and row["approved_by"] == approved_by
+            and approved_by == owner_id
+        )
+
+    async def verify_patch_approval(
+        self, task_id: str, *, owner_id: str, approved_by: str
+    ) -> bool:
+        return await asyncio.to_thread(
+            self.verify_patch_approval_sync,
+            task_id,
+            owner_id=owner_id,
+            approved_by=approved_by,
+        )
+
     def reject_sync(self, task_id: str, *, owner_id: str, rejected_by: str) -> dict[str, Any]:
         now = time.time()
         with self._connect() as db:
