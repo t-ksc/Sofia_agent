@@ -9,6 +9,7 @@ from sofia_runtime.army import (
     ArmyDefinition,
     ArmyNotFoundError,
     SQLiteArmyStore,
+    build_execution_plan,
 )
 
 
@@ -89,3 +90,39 @@ def test_army_updates_use_optimistic_versions_and_archive_safely(tmp_path):
         with pytest.raises(ArmyNotFoundError):
             await store.get("owner", "parent")
     asyncio.run(scenario())
+
+
+def test_execution_plan_orders_commander_and_expands_children_deterministically():
+    parent = ArmyDefinition(
+        id="parent", name="Parent", commander_agent_id="lead",
+        agents=[
+            ArmyAgent(id="worker", name="Worker", role="builder", objective="Build"),
+            ArmyAgent(id="lead", name="Lead", role="commander", objective="Coordinate"),
+        ],
+        child_army_ids=["child"],
+    )
+    child = definition("child")
+    plan = build_execution_plan("parent", {"parent": parent, "child": child})
+    assert [(s["army_id"], s["agent_id"]) for s in plan["steps"]] == [
+        ("parent", "lead"), ("parent", "worker"), ("child", "lead"),
+    ]
+    assert plan["agent_count"] == 3
+    assert plan["army_count"] == 2
+    assert plan["budget_units"] == parent.budget_units + child.budget_units
+
+
+def test_execution_plan_enforces_expansion_and_budget_limits():
+    army = definition("army")
+    with pytest.raises(ValueError, match="agent limit"):
+        build_execution_plan("army", {"army": army}, max_agents=0)
+    with pytest.raises(ValueError, match="budget"):
+        build_execution_plan("army", {"army": army}, max_budget_units=1)
+
+
+def test_execution_plan_rejects_missing_child_and_cycles():
+    parent = definition("parent", children=["missing"])
+    with pytest.raises(ValueError, match="unknown child"):
+        build_execution_plan("parent", {"parent": parent})
+    cyclic = definition("cycle", children=["cycle"])
+    with pytest.raises(ValueError, match="cycle"):
+        build_execution_plan("cycle", {"cycle": cyclic})

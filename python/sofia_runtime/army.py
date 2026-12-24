@@ -70,6 +70,73 @@ class ArmyNotFoundError(KeyError):
     """Raised when an army is absent or belongs to another owner."""
 
 
+def build_execution_plan(
+    root_army_id: str,
+    definitions: dict[str, ArmyDefinition],
+    *,
+    max_agents: int = 256,
+    max_budget_units: int = 1_000_000,
+) -> dict[str, Any]:
+    """Build a bounded deterministic plan without executing agents or granting tools."""
+    if not root_army_id.strip():
+        raise ValueError("root_army_id is required")
+    if not 1 <= max_agents <= 4096:
+        raise ValueError("max_agents must be between 1 and 4096")
+    if not 1 <= max_budget_units <= 100_000_000:
+        raise ValueError("max_budget_units must be between 1 and 100000000")
+    if root_army_id not in definitions:
+        raise ValueError(f"unknown root army: {root_army_id}")
+
+    steps: list[dict[str, Any]] = []
+    total_budget = 0
+    visited: set[str] = set()
+    active: set[str] = set()
+    stack: list[tuple[str, bool]] = [(root_army_id, False)]
+    while stack:
+        army_id, exiting = stack.pop()
+        if exiting:
+            active.discard(army_id)
+            visited.add(army_id)
+            continue
+        if army_id in active:
+            raise ValueError(f"nested army cycle detected at {army_id}")
+        if army_id in visited:
+            continue
+        army = definitions.get(army_id)
+        if army is None:
+            raise ValueError(f"unknown child army: {army_id}")
+        total_budget += army.budget_units
+        if total_budget > max_budget_units:
+            raise ValueError("expanded army budget exceeds execution plan limit")
+
+        by_id = {agent.id: agent for agent in army.agents}
+        ordered = [by_id[army.commander_agent_id]]
+        ordered.extend(agent for agent in army.agents if agent.id != army.commander_agent_id)
+        for agent in ordered:
+            if len(steps) >= max_agents:
+                raise ValueError("expanded army exceeds execution plan agent limit")
+            steps.append({
+                "army_id": army.id, "agent_id": agent.id, "name": agent.name,
+                "role": agent.role, "objective": agent.objective,
+                "capability_labels": list(agent.capability_labels),
+                "model_profile": agent.model_profile,
+            })
+        active.add(army_id)
+        stack.append((army_id, True))
+        for child_id in reversed(army.child_army_ids):
+            if child_id in active:
+                raise ValueError(f"nested army cycle detected at {child_id}")
+            if child_id not in visited:
+                stack.append((child_id, False))
+
+    return {
+        "root_army_id": root_army_id, "steps": steps,
+        "agent_count": len(steps), "army_count": len(visited),
+        "budget_units": total_budget,
+        "max_concurrency": definitions[root_army_id].max_concurrency,
+    }
+
+
 class SQLiteArmyStore:
     """Single-host SQLite repository with owner scoping and optimistic updates."""
 
