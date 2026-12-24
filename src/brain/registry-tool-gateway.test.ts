@@ -628,3 +628,26 @@ test("autonomous workspace writes still reject traversal and credential paths", 
   }
   assert.equal(executions, 0, "blocked paths must never reach the write implementation");
 });
+
+
+test("read-only tool failures are marked safe to retry", async () => {
+  const registry = new MapToolRegistry([{
+    name: "workspace.read_file",
+    description: "Read a workspace file",
+    inputSchema: {
+      type: "object",
+      properties: { path: { type: "string" } },
+      required: ["path"],
+      additionalProperties: false,
+    },
+    effects: ["read"] as const,
+    async execute() { throw new Error("read transport failed"); },
+  }]);
+  const gateway = new RegistryToolGateway({ runtime: runtime(), tools: registry }, defaultPolicy);
+  const result = await gateway.execute(
+    { tool: "workspace.read_file", input: { path: "src/app.ts" } },
+    { runId: "safe-read-retry", signal: new AbortController().signal, requireApproval: false, notifyApproval() {} },
+  );
+  assert.equal(result.ok, false);
+  assert.equal(result.outcome, "safe_to_retry");
+});
