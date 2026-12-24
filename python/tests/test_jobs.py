@@ -31,6 +31,9 @@ def test_expired_job_lease_is_failed_without_automatic_replay(tmp_path) -> None:
         assert "outcome is uncertain" in interrupted["error"]
         assert "automatic replay blocked" in interrupted["error"]
         assert interrupted["lease_owner"] is None
+        history = await store.get_attempts(job["id"], principal_id="owner")
+        assert [item["event"] for item in history] == ["started", "lease_expired"]
+        assert history[-1]["failure_class"] == "uncertain_side_effect"
         assert not await store.finish(job["id"], worker_id="worker-a", result="stale")
     asyncio.run(scenario())
 
