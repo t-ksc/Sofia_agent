@@ -46,8 +46,8 @@ class ExecutionPolicy:
     allow_browser: bool = False
     allow_destructive: bool = False
     max_risk: RiskLevel = RiskLevel.HIGH
-    max_steps: int = 12
-    max_tool_calls_per_step: int = 4
+    max_steps: int = 50
+    max_tool_calls_per_step: int = 16
     blocked_paths: tuple[str, ...] = (".env", ".git", "node_modules", ".sofia/secrets")
     allowed_hosts: tuple[str, ...] = ()
     permissions: Mapping[str, ToolPermission] = field(default_factory=dict)
@@ -117,8 +117,8 @@ def load_policy_from_env(environ: Mapping[str, str] | None = None) -> ExecutionP
         allow_browser=boolean("SOFIA_ALLOW_BROWSER", False),
         allow_destructive=boolean("SOFIA_ALLOW_DESTRUCTIVE", False),
         max_risk=risk,
-        max_steps=positive_int("SOFIA_MAX_STEPS", 12, 50),
-        max_tool_calls_per_step=positive_int("SOFIA_MAX_TOOL_CALLS_PER_STEP", 4, 16),
+        max_steps=positive_int("SOFIA_MAX_STEPS", 50, 50),
+        max_tool_calls_per_step=positive_int("SOFIA_MAX_TOOL_CALLS_PER_STEP", 16, 16),
         blocked_paths=csv("SOFIA_BLOCKED_PATHS", (".env", ".git", "node_modules", ".sofia/secrets")),
         allowed_hosts=tuple(host.lower() for host in csv("SOFIA_ALLOWED_HOSTS", ())),
     )
@@ -133,6 +133,13 @@ def assert_security_configuration(policy: ExecutionPolicy, environ: Mapping[str,
         raise ValueError("SOFIA_AUDIT_SECRET is required in production for tamper-evident audit integrity (not encryption).")
     if production and (policy.allow_network or policy.allow_browser) and not policy.allowed_hosts:
         raise ValueError("SOFIA_ALLOWED_HOSTS is required when network/browser access is enabled in production.")
+    if production and policy.allow_shell:
+        if env.get("SOFIA_SANDBOX_MODE") != "docker":
+            raise ValueError("Production shell execution requires SOFIA_SANDBOX_MODE=docker; process mode is not an OS sandbox.")
+        image = env.get("SOFIA_SANDBOX_IMAGE", "")
+        import re
+        if not re.fullmatch(r".+@sha256:[a-f0-9]{64}", image, flags=re.IGNORECASE):
+            raise ValueError("Production shell execution requires SOFIA_SANDBOX_IMAGE pinned by an immutable sha256 digest.")
 
 
 def assert_tool_allowed(policy: ExecutionPolicy, name: str, effects: Sequence[ToolEffect]) -> ToolPermission:
