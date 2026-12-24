@@ -62,3 +62,21 @@ def test_army_worker_runs_commander_first_then_specialists_in_parallel(tmp_path)
         assert len(result["outcomes"]) == 3
 
     asyncio.run(scenario())
+
+
+def test_worker_exposes_bounded_configurable_army_expansion_limits():
+    worker = DurableWorker(
+        UnusedJobStore(), ConcurrentBrain(),
+        army_max_agents=1024, army_max_graph=512,
+        army_max_budget_units=10_000_000,
+    )
+    assert worker.army_max_agents == 1024
+    assert worker.army_max_graph == 512
+    assert worker.army_max_budget_units == 10_000_000
+
+    try:
+        DurableWorker(UnusedJobStore(), ConcurrentBrain(), army_max_agents=4097)
+    except ValueError as error:
+        assert "army_max_agents" in str(error)
+    else:
+        raise AssertionError("worker must reject army expansion limits above the hard ceiling")
