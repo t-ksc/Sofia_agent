@@ -386,23 +386,31 @@ def test_tool_approval_api_is_authenticated_and_owner_scoped(tmp_path):
         assert len(pending) == 1
         request = pending[0]
 
-        assert client.get("/v1/tool-approvals").status_code == 401
-        listed = client.get("/v1/tool-approvals", headers=auth())
+        assert client.get("/v1/approvals").status_code == 401
+        listed = client.get("/v1/approvals", headers=auth())
         assert listed.status_code == 200
         assert listed.json()["approvals"][0]["input"]["path"] == "src/app.py"
+        assert listed.json()["approvals"][0]["actionHash"] == request["input_hash"]
+        assert listed.json()["approvals"][0]["toolName"] == "workspace.write_file"
 
         other = TestClient(create_app(
             settings(api_principal_id="other-owner", state_dir=str(tmp_path / "other")),
             gateway=object(),
         ))
         assert other.post(
-            f"/v1/tool-approvals/{request['id']}/decision",
-            headers=auth(), json={"approve": True},
+            f"/v1/approvals/{request['id']}",
+            headers=auth(), json={"decision": "approve", "actionHash": request["input_hash"]},
         ).status_code == 404
 
+        mismatch = client.post(
+            f"/v1/approvals/{request['id']}",
+            headers=auth(), json={"decision": "approve", "actionHash": "0" * 64},
+        )
+        assert mismatch.status_code == 404
+
         decided = client.post(
-            f"/v1/tool-approvals/{request['id']}/decision",
-            headers=auth(), json={"approve": True},
+            f"/v1/approvals/{request['id']}",
+            headers=auth(), json={"decision": "approve", "actionHash": request["input_hash"]},
         )
         assert decided.status_code == 200
         assert await pending_task is True
