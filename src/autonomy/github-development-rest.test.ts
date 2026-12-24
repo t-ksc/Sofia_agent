@@ -80,7 +80,7 @@ test("GitHub REST adapter creates only the dedicated issue branch from the confi
   );
 });
 
-test("GitHub REST adapter writes validated patch content only to the issue branch", async () => {
+test("GitHub REST adapter commits a validated multi-file patch atomically to the issue branch", async () => {
   const calls: Array<{ url: string; method: string; body?: string }> = [];
   const adapters = createGitHubDevelopmentRestAdapters({
     owner: "acme",
@@ -91,27 +91,42 @@ test("GitHub REST adapter writes validated patch content only to the issue branc
       const url = String(input);
       const method = init?.method ?? "GET";
       calls.push({ url, method, body: typeof init?.body === "string" ? init.body : undefined });
-      if (method === "GET") return new Response("Not Found", { status: 404 });
-      return new Response(JSON.stringify({ content: { sha: "b".repeat(40) } }), { status: 201 });
+      if (url.endsWith("/git/ref/heads/agent%2Fissue-17-repair")) {
+        return new Response(JSON.stringify({ object: { sha: "a".repeat(40) } }), { status: 200 });
+      }
+      if (url.endsWith("/git/commits/" + "a".repeat(40))) {
+        return new Response(JSON.stringify({ tree: { sha: "b".repeat(40) } }), { status: 200 });
+      }
+      if (url.endsWith("/git/trees")) return new Response(JSON.stringify({ sha: "c".repeat(40) }), { status: 201 });
+      if (url.endsWith("/git/commits")) return new Response(JSON.stringify({ sha: "d".repeat(40) }), { status: 201 });
+      if (url.endsWith("/git/refs/heads/agent%2Fissue-17-repair")) {
+        return new Response(JSON.stringify({ object: { sha: "d".repeat(40) } }), { status: 200 });
+      }
+      return new Response("Unexpected request", { status: 500 });
     },
   });
   const ev = await adapters.applyPatch({
     branch: "agent/issue-17-repair",
     patch: {
-      summary: "Add a small safe file",
+      summary: "Add two safe files",
       evidenceIds: ["host-1"],
-      files: [{ path: "src/repair.ts", content: "export const repaired = true;\n" }],
+      files: [
+        { path: "src/repair.ts", content: "export const repaired = true;\\n" },
+        { path: "src/repair.test.ts", content: "export const verified = true;\\n" },
+      ],
     },
   }, controller());
   assert.equal(ev.length, 1);
-  const put = calls.find(call => call.method === "PUT");
-  assert.ok(put);
-  assert.ok(put.url.includes("/contents/src/repair.ts"));
-  assert.deepEqual(JSON.parse(put.body ?? "{}"), {
-    message: "feat(autonomy): apply verified repair patch",
-    content: Buffer.from("export const repaired = true;\n", "utf8").toString("base64"),
-    branch: "agent/issue-17-repair",
-  });
+  const treeCall = calls.find(call => call.url.endsWith("/git/trees"));
+  assert.ok(treeCall);
+  const treeBody = JSON.parse(treeCall.body ?? "{}") as { base_tree: string; tree: Array<{ path: string; content: string }> };
+  assert.equal(treeBody.base_tree, "b".repeat(40));
+  assert.deepEqual(treeBody.tree.map(file => file.path), ["src/repair.ts", "src/repair.test.ts"]);
+  const refUpdate = calls.find(call => call.method === "PATCH");
+  assert.ok(refUpdate);
+  assert.ok(refUpdate.url.endsWith("/git/refs/heads/agent%2Fissue-17-repair"));
+  assert.deepEqual(JSON.parse(refUpdate.body ?? "{}"), { sha: "d".repeat(40), force: false });
+  assert.equal(calls.some(call => call.url.includes("/contents/")), false);
   await assert.rejects(() => adapters.applyPatch({
     branch: "agent/issue-17-repair",
     patch: { summary: "unsafe", evidenceIds: ["host-1"], files: [{ path: "../escape", content: "x" }] },
