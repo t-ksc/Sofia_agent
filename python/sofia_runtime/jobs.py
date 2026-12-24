@@ -80,6 +80,8 @@ class SQLiteJobStore:
                 db.execute("ALTER TABLE sofia_jobs ADD COLUMN reconciled_by TEXT")
             if "reconciliation_note" not in columns:
                 db.execute("ALTER TABLE sofia_jobs ADD COLUMN reconciliation_note TEXT")
+            if "error_json" not in columns:
+                db.execute("ALTER TABLE sofia_jobs ADD COLUMN error_json TEXT")
             db.execute("CREATE INDEX IF NOT EXISTS sofia_jobs_status_created ON sofia_jobs(status, created_at)")
 
     async def submit(self, task: str, *, principal_id: str | None = None,
@@ -111,6 +113,9 @@ class SQLiteJobStore:
         value["payload"] = self._decode(value.pop("payload_json"), job_id, principal_id, "payload")
         result_raw = value.pop("result_json")
         value["result"] = self._decode(result_raw, job_id, principal_id, "result") if result_raw else None
+        error_raw = value.pop("error_json", None)
+        if error_raw:
+            value["error"] = self._decode(error_raw, job_id, principal_id, "error")
         return value
 
     async def get(self, job_id: str) -> dict[str, Any]:
@@ -212,14 +217,17 @@ class SQLiteJobStore:
                 owner = db.execute("SELECT principal_id FROM sofia_jobs WHERE id=?", (job_id,)).fetchone()
                 principal_id = owner["principal_id"] if owner else None
                 stored_result = self._encode(result, job_id, principal_id, "result") if result is not None else None
+                stored_error = self._encode(error, job_id, principal_id, "error") if error else None
                 cursor = db.execute(
                     """UPDATE sofia_jobs SET
                        status=CASE WHEN cancel_requested_at IS NOT NULL THEN 'cancelled' ELSE ? END,
-                       result_json=?,error=CASE WHEN cancel_requested_at IS NOT NULL
-                         THEN 'Cancellation requested; worker stopped' ELSE ? END,updated_at=?,
+                       result_json=?,error_json=?,
+                       error=CASE WHEN cancel_requested_at IS NOT NULL
+                         THEN 'Cancellation requested; worker stopped'
+                         WHEN ? IS NOT NULL THEN 'Job failed' ELSE NULL END,updated_at=?,
                        lease_owner=NULL,lease_expires_at=NULL
                        WHERE id=? AND status='running' AND lease_owner=? AND lease_expires_at>?""",
-                    (status, stored_result, error, now, job_id, worker_id, now),
+                    (status, stored_result, stored_error, error, now, job_id, worker_id, now),
                 )
                 db.commit()
                 return cursor.rowcount == 1
