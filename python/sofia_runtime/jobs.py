@@ -352,13 +352,20 @@ class SQLiteJobStore:
                     db.rollback()
                     raise ValueError("Checkpoint Army identity does not match this job")
                 completed_steps = checkpoint.setdefault("completed", {})
-                completed_steps[step_id] = {
+                in_progress = checkpoint.setdefault("in_progress", [])
+                if step_id not in in_progress and step_id not in completed_steps:
+                    db.rollback()
+                    return False
+                receipt = {
                     "summary": str(summary)[:3000],
                     "completed": bool(completed),
                 }
-                checkpoint["in_progress"] = [
-                    item for item in checkpoint.setdefault("in_progress", []) if item != step_id
-                ]
+                previous = completed_steps.get(step_id)
+                if previous is not None and previous != receipt:
+                    db.rollback()
+                    raise ValueError("A completed Army step receipt cannot be overwritten")
+                completed_steps[step_id] = receipt
+                checkpoint["in_progress"] = [item for item in in_progress if item != step_id]
                 if len(completed_steps) > 4096:
                     db.rollback()
                     raise ValueError("Checkpoint completed step limit exceeded")
@@ -383,8 +390,8 @@ class SQLiteJobStore:
         note = reconciliation_note.strip()
         if not confirmed_no_side_effect:
             raise ValueError("Explicit no-side-effect confirmation is required")
-        if len(note) < 12:
-            raise ValueError("A reconciliation note of at least 12 characters is required")
+        if len(note) < 12 or len(note) > 2000:
+            raise ValueError("A reconciliation note must contain 12 to 2000 characters")
         now = time.time()
         def write() -> bool:
             with self._connect() as db:
@@ -402,7 +409,20 @@ class SQLiteJobStore:
                 # The owner explicitly reconciles every in-flight step before this
                 # requeue. Completed receipts remain and are skipped on continuation.
                 checkpoint["in_progress"] = []
+                history = checkpoint.setdefault("reconciliation_history", [])
+                if len(history) >= 64:
+                    db.rollback()
+                    raise ValueError("Army reconciliation history limit exceeded")
+                history.append({
+                    "principal_id": principal_id,
+                    "at": now,
+                    "confirmed_no_side_effect": True,
+                    "note": note,
+                })
                 encoded = json.dumps(checkpoint, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                if len(encoded.encode("utf-8")) > 262144:
+                    db.rollback()
+                    raise ValueError("Army checkpoint exceeds 256 KiB")
                 cursor = db.execute(
                     """UPDATE sofia_jobs SET status='queued',updated_at=?,error=NULL,
                        lease_owner=NULL,lease_expires_at=NULL,cancel_requested_at=NULL,
