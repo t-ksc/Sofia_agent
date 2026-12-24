@@ -278,3 +278,51 @@ def test_army_api_rejects_unknown_nested_army_reference(tmp_path):
         json=_army_payload("parent", children=["missing-child"]),
     )
     assert response.status_code == 422
+
+
+def test_opt_in_worker_is_composed_and_executes_submitted_jobs(tmp_path):
+    import time
+
+    class WorkerBrain:
+        async def run(self, task, *, principal_id=None, run_id=None, cancelled=None):
+            return FakeResult(run_id=run_id, summary=f"executed: {task}")
+
+    app = create_app(
+        settings(
+            state_dir=str(tmp_path),
+            worker_enabled=True,
+            worker_poll_interval=0.01,
+            worker_lease_seconds=3,
+        ),
+        gateway=object(),
+        brain=WorkerBrain(),
+    )
+    client = TestClient(app)
+    with client:
+        assert app.state.worker is not None
+        submitted = client.post(
+            "/v1/jobs", headers=auth(), json={"task": "run background task"},
+        )
+        assert submitted.status_code == 202
+        job_id = submitted.json()["id"]
+        deadline = time.monotonic() + 2
+        persisted = None
+        while time.monotonic() < deadline:
+            response = client.get(f"/v1/jobs/{job_id}", headers=auth())
+            persisted = response.json()
+            if persisted["status"] in {"completed", "failed", "cancelled"}:
+                break
+            time.sleep(0.01)
+        assert persisted is not None
+        assert persisted["status"] == "completed"
+        assert persisted["result"]["summary"] == "executed: run background task"
+
+
+def test_opt_in_worker_fails_readiness_without_composed_gateway(tmp_path):
+    app = create_app(settings(
+        state_dir=str(tmp_path), worker_enabled=True,
+    ))
+    response = TestClient(app).get("/ready")
+    assert response.status_code == 200
+    assert response.json()["ready"] is False
+    assert "durable_worker_requires_brain_and_tool_gateway" in response.json()["missing"]
