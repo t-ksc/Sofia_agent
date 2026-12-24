@@ -39,7 +39,6 @@ def secure_sqlite_path(database: str) -> None:
         return
     path = Path(database).expanduser().absolute()
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    os.chmod(path.parent, 0o700)
     try:
         info = path.lstat()
     except FileNotFoundError:
