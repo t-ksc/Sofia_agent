@@ -122,12 +122,14 @@ class RegistryToolGateway:
                  runtime: Any = None, approval: ApprovalHandler | None = None,
                  audit: AuditSink | None = None,
                  capability_policy: CapabilityPolicy | None = None,
+                 capability_policy_provider: Callable[[], Awaitable[CapabilityPolicy]] | None = None,
                  approval_timeout_seconds: float = 60.0) -> None:
         if approval_timeout_seconds <= 0:
             raise ValueError("approval_timeout_seconds must be positive")
         self.registry, self.policy, self.runtime = registry, policy, runtime
         self.approval, self.audit = approval, audit
         self.capability_policy = capability_policy
+        self.capability_policy_provider = capability_policy_provider
         self.approval_timeout_seconds = approval_timeout_seconds
 
     def list_tools(self) -> list[dict[str, Any]]:
@@ -146,7 +148,10 @@ class RegistryToolGateway:
                 raise asyncio.CancelledError("Tool execution cancelled")
             permission = self.policy.permissions.get(name)
             capability_decision = None
-            if self.capability_policy is None:
+            active_capability_policy = self.capability_policy
+            if self.capability_policy_provider is not None:
+                active_capability_policy = await self.capability_policy_provider()
+            if active_capability_policy is None:
                 permission = assert_tool_allowed(self.policy, name, effects)
             else:
                 if permission is not None and permission.allow is False:
@@ -165,7 +170,7 @@ class RegistryToolGateway:
                 if not capability_effects:
                     capability_effects.add(Effect.READ)
                 decisions = [
-                    self.capability_policy.authorize(
+                    active_capability_policy.authorize(
                         principal_id=context.principal_id, capability=name,
                         scope=context.capability_scope, effect=effect,
                     )
