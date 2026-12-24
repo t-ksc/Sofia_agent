@@ -732,16 +732,18 @@ export class SofiaBrain {
             },
           );
           const requestedUrl = new URL(step.call.input.url).href;
-          const observedUrl = observed.ok && observed.data && typeof observed.data === "object" &&
-            "url" in observed.data && typeof observed.data.url === "string"
-            ? new URL(observed.data.url).href
+          const observedData = observed.data && typeof observed.data === "object"
+            ? observed.data as Record<string, unknown>
+            : undefined;
+          const observedUrl = observed.ok && typeof observedData?.url === "string"
+            ? new URL(observedData.url).href
             : undefined;
           if (observed.ok && observed.evidenceId && observedUrl === requestedUrl) {
             result = {
               ok: true,
               data: {
                 url: observedUrl,
-                title: "title" in observed.data! ? observed.data.title : undefined,
+                title: observedData?.title,
                 reconciledAfterUncertainNavigation: true,
               },
               evidenceId: observed.evidenceId,
