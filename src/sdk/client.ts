@@ -36,8 +36,20 @@ export type SofiaRunStatus = "queued" | "running" | "completed" | "failed" | "ca
 export interface SofiaRunResponse {
   id: string;
   status: SofiaRunStatus;
-  result?: { output: string; kind: string; steps: number };
+  result?: { output?: string; summary?: string; kind?: string; steps?: number };
   error?: string;
+}
+
+export interface SofiaRunEvent {
+  sequence: number;
+  created_at: number;
+  event: Record<string, unknown>;
+}
+
+export interface SofiaRunEventPage {
+  run_id: string;
+  events: SofiaRunEvent[];
+  next_cursor: number;
 }
 
 export interface SofiaPollOptions {
@@ -181,7 +193,7 @@ export class SofiaClient {
 
   async startJob(input: SofiaRunInput, signal?: AbortSignal): Promise<SofiaRunResponse> {
     return this.request<SofiaRunResponse>("/v1/jobs", {
-      method: "POST", headers: this.headers(), body: JSON.stringify(input),
+      method: "POST", headers: this.headers(), body: JSON.stringify({ task: input.task }),
     }, signal);
   }
 
@@ -189,6 +201,20 @@ export class SofiaClient {
     return this.request<SofiaRunResponse>(`/v1/jobs/${encodeURIComponent(id)}`, {
       headers: { authorization: `Bearer ${this.options.apiKey}` },
     }, signal);
+  }
+
+  async getJobEvents(
+    id: string,
+    options: { after?: number; limit?: number; signal?: AbortSignal } = {},
+  ): Promise<SofiaRunEventPage> {
+    const after = Math.max(0, Math.floor(options.after ?? 0));
+    const limit = Math.min(200, Math.max(1, Math.floor(options.limit ?? 100)));
+    const query = new URLSearchParams({ after: String(after), limit: String(limit) });
+    return this.request<SofiaRunEventPage>(
+      `/v1/jobs/${encodeURIComponent(id)}/events?${query.toString()}`,
+      { headers: { authorization: `Bearer ${this.options.apiKey}` } },
+      options.signal,
+    );
   }
 
   async resumeJob(id: string, signal?: AbortSignal): Promise<SofiaRunResponse> {
