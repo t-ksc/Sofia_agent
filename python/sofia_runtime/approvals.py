@@ -1,0 +1,134 @@
+"""Owner-scoped, one-time SQLite approval requests for tool side effects."""
+from __future__ import annotations
+
+import asyncio
+import json
+import sqlite3
+import time
+import uuid
+from pathlib import Path
+from typing import Sequence
+
+from .security import ToolEffect
+
+
+class SQLiteApprovalStore:
+    """Single-host approval inbox; approval is bound to principal/tool/exact input hash."""
+    def __init__(self, database: str, *, ttl_seconds: float = 120,
+                 poll_interval: float = 0.25) -> None:
+        if ttl_seconds <= 0 or poll_interval <= 0:
+            raise ValueError("Approval TTL and poll interval must be positive")
+        self.database, self.ttl_seconds, self.poll_interval = database, ttl_seconds, poll_interval
+        Path(database).parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as db:
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS sofia_tool_approvals (
+                    id TEXT PRIMARY KEY,
+                    principal_id TEXT NOT NULL,
+                    tool TEXT NOT NULL,
+                    input_hash TEXT NOT NULL,
+                    effects_json TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN
+                      ('pending','approved','denied','consumed','expired')),
+                    created_at REAL NOT NULL,
+                    expires_at REAL NOT NULL,
+                    decided_at REAL
+                )
+            """)
+            db.execute("CREATE INDEX IF NOT EXISTS sofia_approvals_owner_status "
+                       "ON sofia_tool_approvals(principal_id,status,created_at)")
+
+    def _connect(self) -> sqlite3.Connection:
+        db = sqlite3.connect(self.database, timeout=15, isolation_level=None)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA synchronous=FULL")
+        db.execute("PRAGMA busy_timeout=15000")
+        return db
+
+    async def request(self, *, principal_id: str | None, tool: str, input_hash: str,
+                      effects: tuple[ToolEffect, ...]) -> bool:
+        if not principal_id:
+            return False
+        request_id = str(uuid.uuid4())
+        now = time.time()
+        def create() -> None:
+            with self._connect() as db:
+                db.execute(
+                    """INSERT INTO sofia_tool_approvals
+                       (id,principal_id,tool,input_hash,effects_json,status,created_at,expires_at)
+                       VALUES(?,?,?,?,?,'pending',?,?)""",
+                    (request_id, principal_id, tool, input_hash,
+                     json.dumps([effect.value for effect in effects]), now,
+                     now + self.ttl_seconds),
+                )
+        await asyncio.to_thread(create)
+        while True:
+            def poll() -> str:
+                now_inner = time.time()
+                with self._connect() as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    db.execute(
+                        "UPDATE sofia_tool_approvals SET status='expired' "
+                        "WHERE id=? AND status IN ('pending','approved') AND expires_at<=?",
+                        (request_id, now_inner),
+                    )
+                    row = db.execute(
+                        "SELECT status FROM sofia_tool_approvals WHERE id=? AND principal_id=?",
+                        (request_id, principal_id),
+                    ).fetchone()
+                    if row is None:
+                        db.rollback()
+                        return "expired"
+                    status = str(row["status"])
+                    if status == "approved":
+                        db.execute(
+                            "UPDATE sofia_tool_approvals SET status='consumed',decided_at=? "
+                            "WHERE id=? AND status='approved'",
+                            (now_inner, request_id),
+                        )
+                        db.commit()
+                        return "consumed"
+                    db.commit()
+                    return status
+            status = await asyncio.to_thread(poll)
+            if status == "consumed":
+                return True
+            if status in {"denied", "expired"}:
+                return False
+            await asyncio.sleep(self.poll_interval)
+
+    async def list_pending(self, principal_id: str, *, limit: int = 50) -> list[dict]:
+        now = time.time()
+        def read() -> list[dict]:
+            with self._connect() as db:
+                db.execute(
+                    "UPDATE sofia_tool_approvals SET status='expired' "
+                    "WHERE status IN ('pending','approved') AND expires_at<=?", (now,),
+                )
+                rows = db.execute(
+                    """SELECT id,tool,input_hash,effects_json,created_at,expires_at
+                       FROM sofia_tool_approvals WHERE principal_id=? AND status='pending'
+                       ORDER BY created_at LIMIT ?""",
+                    (principal_id, max(1, min(limit, 100))),
+                ).fetchall()
+            return [{
+                "id": row["id"], "tool": row["tool"], "input_hash": row["input_hash"],
+                "effects": json.loads(row["effects_json"]),
+                "created_at": row["created_at"], "expires_at": row["expires_at"],
+            } for row in rows]
+        return await asyncio.to_thread(read)
+
+    async def decide(self, request_id: str, principal_id: str, *, approve: bool) -> bool:
+        now = time.time()
+        def write() -> bool:
+            with self._connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                cursor = db.execute(
+                    """UPDATE sofia_tool_approvals SET status=?,decided_at=?
+                       WHERE id=? AND principal_id=? AND status='pending' AND expires_at>?""",
+                    ("approved" if approve else "denied", now, request_id, principal_id, now),
+                )
+                db.commit()
+                return cursor.rowcount == 1
+        return await asyncio.to_thread(write)
