@@ -23,11 +23,41 @@ class SQLiteArmyMetricsStore:
                 owner_id TEXT NOT NULL,
                 army_id TEXT NOT NULL,
                 agent_id TEXT NOT NULL,
-                phase TEXT NOT NULL CHECK(phase IN ('execution','rework')),
+                phase TEXT NOT NULL CHECK(phase IN ('execution','rework','supervision')),
                 status TEXT NOT NULL CHECK(status IN ('completed','failed','cancelled')),
                 duration_ms INTEGER NOT NULL CHECK(duration_ms >= 0),
                 created_at REAL NOT NULL
             )""")
+            schema = db.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='sofia_army_agent_metrics'"
+            ).fetchone()
+            if schema and "'supervision'" not in (schema["sql"] or ""):
+                # SQLite cannot alter a CHECK constraint; rebuild transactionally while
+                # preserving existing observations from older runtime versions.
+                db.execute("BEGIN IMMEDIATE")
+                try:
+                    db.execute("ALTER TABLE sofia_army_agent_metrics RENAME TO sofia_army_agent_metrics_legacy")
+                    db.execute("""CREATE TABLE sofia_army_agent_metrics (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        owner_id TEXT NOT NULL,
+                        army_id TEXT NOT NULL,
+                        agent_id TEXT NOT NULL,
+                        phase TEXT NOT NULL CHECK(phase IN ('execution','rework','supervision')),
+                        status TEXT NOT NULL CHECK(status IN ('completed','failed','cancelled')),
+                        duration_ms INTEGER NOT NULL CHECK(duration_ms >= 0),
+                        created_at REAL NOT NULL
+                    )""")
+                    db.execute(
+                        """INSERT INTO sofia_army_agent_metrics
+                           (id,owner_id,army_id,agent_id,phase,status,duration_ms,created_at)
+                           SELECT id,owner_id,army_id,agent_id,phase,status,duration_ms,created_at
+                           FROM sofia_army_agent_metrics_legacy"""
+                    )
+                    db.execute("DROP TABLE sofia_army_agent_metrics_legacy")
+                    db.commit()
+                except Exception:
+                    db.rollback()
+                    raise
             db.execute(
                 "CREATE INDEX IF NOT EXISTS sofia_army_metrics_owner_army "
                 "ON sofia_army_agent_metrics(owner_id, army_id, agent_id, created_at)"
@@ -47,7 +77,7 @@ class SQLiteArmyMetricsStore:
     ) -> None:
         if not owner_id.strip() or not army_id.strip() or not agent_id.strip():
             raise ValueError("owner_id, army_id, and agent_id are required")
-        if phase not in {"execution", "rework"}:
+        if phase not in {"execution", "rework", "supervision"}:
             raise ValueError("unsupported metric phase")
         if status not in {"completed", "failed", "cancelled"}:
             raise ValueError("unsupported metric status")
@@ -81,12 +111,13 @@ class SQLiteArmyMetricsStore:
             with self._connect() as db:
                 rows = db.execute(
                     """SELECT agent_id,
-                       COUNT(*) AS attempts,
-                       SUM(CASE WHEN status='completed' THEN 1 ELSE 0 END) AS completed,
-                       SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS failed,
-                       SUM(CASE WHEN status='cancelled' THEN 1 ELSE 0 END) AS cancelled,
+                       SUM(CASE WHEN phase IN ('execution','rework') THEN 1 ELSE 0 END) AS attempts,
+                       SUM(CASE WHEN phase IN ('execution','rework') AND status='completed' THEN 1 ELSE 0 END) AS completed,
+                       SUM(CASE WHEN phase IN ('execution','rework') AND status='failed' THEN 1 ELSE 0 END) AS failed,
+                       SUM(CASE WHEN phase IN ('execution','rework') AND status='cancelled' THEN 1 ELSE 0 END) AS cancelled,
                        SUM(CASE WHEN phase='rework' THEN 1 ELSE 0 END) AS rework_attempts,
-                       CAST(AVG(duration_ms) AS INTEGER) AS average_duration_ms,
+                       SUM(CASE WHEN phase='supervision' THEN 1 ELSE 0 END) AS supervision_attempts,
+                       CAST(AVG(CASE WHEN phase IN ('execution','rework') THEN duration_ms END) AS INTEGER) AS average_duration_ms,
                        MAX(created_at) AS last_execution_at
                        FROM sofia_army_agent_metrics
                        WHERE owner_id=? AND army_id=?
@@ -104,6 +135,7 @@ class SQLiteArmyMetricsStore:
                     "failed": int(row["failed"] or 0),
                     "cancelled": int(row["cancelled"] or 0),
                     "rework_attempts": int(row["rework_attempts"] or 0),
+                    "supervision_attempts": int(row["supervision_attempts"] or 0),
                     "completion_rate": round(completed / attempts, 4) if attempts else 0.0,
                     "average_duration_ms": int(row["average_duration_ms"] or 0),
                     "last_execution_at": row["last_execution_at"],
