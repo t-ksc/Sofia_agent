@@ -63,7 +63,7 @@ def test_event_store_rejects_invalid_owner_or_cursor(tmp_path):
     asyncio.run(scenario())
 
 
-def test_run_checkpoints_persist_and_become_interrupted_after_restart(tmp_path):
+def test_opening_another_event_store_does_not_interrupt_a_live_checkpoint(tmp_path):
     async def scenario():
         path = str(tmp_path / "events.sqlite3")
         store = SQLiteRunEventStore(path)
@@ -79,11 +79,12 @@ def test_run_checkpoints_persist_and_become_interrupted_after_restart(tmp_path):
         assert checkpoint["resumable"] is False
         assert await store.get_checkpoint("run-checkpoint", principal_id="owner-b") is None
 
+        # A second API/store instance is not evidence that the original worker died.
         reopened = SQLiteRunEventStore(path)
-        interrupted = await reopened.get_checkpoint("run-checkpoint", principal_id="owner-a")
-        assert interrupted is not None
-        assert interrupted["status"] == "interrupted"
-        assert interrupted["resumable"] is False
+        still_running = await reopened.get_checkpoint("run-checkpoint", principal_id="owner-a")
+        assert still_running is not None
+        assert still_running["status"] == "running"
+        assert still_running["resumable"] is False
 
         await reopened.append(
             "run-checkpoint",
