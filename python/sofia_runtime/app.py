@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import hmac
-import hashlib
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
