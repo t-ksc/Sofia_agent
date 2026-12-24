@@ -153,23 +153,32 @@ class AgentArmy:
                 } for agent in agent_list],
             )
 
-        records = await self.store.submit_many([
-            {
-                "task": task.task,
-                # Keep ownership on the durable job for owner-scoped list/cancel.
-                "principal_id": owner,
-                "execution_principal_id": task.agent_id,
-                "capability_scope": task.capability_scope,
-                "payload": {
-                    **(task.payload or {}),
-                    "team_id": team_id,
-                    "agent_id": task.agent_id,
-                    "agent_role": by_id[task.agent_id].role,
-                    "owner_principal_id": owner,
-                },
-            }
-            for task in task_list
-        ])
+        try:
+            records = await self.store.submit_many([
+                {
+                    "task": task.task,
+                    # Keep ownership on the durable job for owner-scoped list/cancel.
+                    "principal_id": owner,
+                    "execution_principal_id": task.agent_id,
+                    "capability_scope": task.capability_scope,
+                    "payload": {
+                        **(task.payload or {}),
+                        "team_id": team_id,
+                        "agent_id": task.agent_id,
+                        "agent_role": by_id[task.agent_id].role,
+                        "owner_principal_id": owner,
+                    },
+                }
+                for task in task_list
+            ])
+        except BaseException:
+            # The directory and job queue are separate SQLite stores. Compensate
+            # identity registration if enqueueing fails, including cancellation.
+            if self.agent_directory is not None:
+                await asyncio.shield(self.agent_directory.delete_team(
+                    owner_principal_id=owner, team_id=team_id,
+                ))
+            raise
         job_ids = [record["id"] for record in records]
 
         aggregate_grants = parent_policy.grants + tuple(
