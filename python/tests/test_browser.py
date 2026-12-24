@@ -121,7 +121,7 @@ async def test_browser_tool_lifecycle_uses_runtime_and_closes_session() -> None:
 
     runtime = Runtime()
     tools = {tool.name: tool for tool in create_browser_tools(runtime)}
-    context = ToolContext(runtime=None)
+    context = ToolContext(runtime=None, principal_id="owner-a", run_id="run-a")
     opened = await tools["browser.open"].execute({}, context)
     page_id = opened["page_id"]
     result = await tools["browser.goto"].execute(
@@ -141,3 +141,45 @@ async def test_browser_tool_lifecycle_uses_runtime_and_closes_session() -> None:
     closed = await tools["browser.close_session"].execute({}, context)
     assert closed == {"ok": True}
     assert runtime.instance.closed is True
+
+@pytest.mark.asyncio
+async def test_browser_sessions_are_isolated_by_principal_and_run() -> None:
+    from sofia_runtime.tools import ToolContext
+
+    class Page:
+        async def url(self): return "https://example.com/"
+        async def title(self): return "Example"
+        async def content(self): return "Example"
+        async def goto(self, _url): return None
+        async def click(self, _selector): return None
+        async def fill(self, _selector, _value): return None
+        async def select(self, _selector, _value): return None
+        async def scroll(self, _x, _y): return None
+        async def press(self, _selector, _key): return None
+        async def back(self): return None
+        async def forward(self): return None
+        async def reload(self): return None
+        async def screenshot(self): return "cG5n"
+        async def close(self): return None
+
+    class Session:
+        async def new_page(self): return Page()
+        async def close(self): return None
+
+    class Runtime:
+        egress_protected = True
+        async def launch(self): return Session()
+
+    tools = {tool.name: tool for tool in create_browser_tools(Runtime())}
+    owner_a = ToolContext(runtime=None, principal_id="owner-a", run_id="run-a")
+    owner_b = ToolContext(runtime=None, principal_id="owner-b", run_id="run-a")
+    opened = await tools["browser.open"].execute({}, owner_a)
+    page_id = opened["page_id"]
+
+    with pytest.raises(ValueError, match="Unknown browser page"):
+        await tools["browser.observe"].execute({"page_id": page_id}, owner_b)
+
+    with pytest.raises(PermissionError, match="principal and run_id"):
+        await tools["browser.open"].execute({}, ToolContext(runtime=None))
+
+    await tools["browser.close_session"].execute({}, owner_a)
