@@ -477,7 +477,8 @@ def test_army_execution_endpoint_requires_worker(tmp_path):
 
 
 
-def test_app_composes_bubblewrap_only_when_explicitly_enabled(tmp_path):
+def test_app_composes_bubblewrap_only_when_explicitly_enabled(tmp_path, monkeypatch):
+    monkeypatch.setattr("sofia_runtime.sandbox.os.geteuid", lambda: 1000)
     root = tmp_path / "project"
     root.mkdir()
     bwrap = tmp_path / "bwrap"
