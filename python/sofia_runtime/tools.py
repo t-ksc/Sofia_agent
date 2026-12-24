@@ -99,6 +99,7 @@ def validate_tool_input(schema: Mapping[str, Any], value: Any, path: str = "$") 
 
 class ApprovalHandler(Protocol):
     async def request(self, *, principal_id: str | None, tool: str, input_hash: str,
+                      input_preview: Mapping[str, Any],
                       effects: tuple[ToolEffect, ...]) -> bool: ...
 
 
@@ -154,7 +155,8 @@ class RegistryToolGateway:
                     raise PermissionError(f"Approval denied or unavailable for tool: {name}")
                 approved = await self._request_approval(
                     principal_id=context.principal_id, tool=name,
-                    input_hash=input_hash, effects=effects, cancelled=context.cancelled,
+                    input_hash=input_hash, input_preview=frozen_input,
+                    effects=effects, cancelled=context.cancelled,
                 )
                 if not approved:
                     raise PermissionError(f"Approval denied or unavailable for tool: {name}")
@@ -199,12 +201,14 @@ class RegistryToolGateway:
             return ToolResult(False, None, evidence_id, {"category": category, "message": str(exc)})
 
     async def _request_approval(self, *, principal_id: str | None, tool: str,
-                               input_hash: str, effects: tuple[ToolEffect, ...],
+                               input_hash: str, input_preview: Mapping[str, Any],
+                               effects: tuple[ToolEffect, ...],
                                cancelled: asyncio.Event) -> bool:
         if cancelled.is_set():
             raise asyncio.CancelledError("Approval wait cancelled")
         approval_task = asyncio.create_task(self.approval.request(
-            principal_id=principal_id, tool=tool, input_hash=input_hash, effects=effects,
+            principal_id=principal_id, tool=tool, input_hash=input_hash,
+            input_preview=input_preview, effects=effects,
         ))
         cancellation_task = asyncio.create_task(cancelled.wait())
         try:
