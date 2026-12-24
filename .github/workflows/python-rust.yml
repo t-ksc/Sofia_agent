@@ -52,3 +52,5 @@ jobs:
         with:
           workspaces: rust/sofia_core
       - run: cargo test --manifest-path rust/sofia_core/Cargo.toml
+      - run: cargo test --manifest-path rust/sofia_army_runtime/Cargo.toml
+      - run: cargo fmt --manifest-path rust/sofia_army_runtime/Cargo.toml -- --check
