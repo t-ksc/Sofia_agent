@@ -7,7 +7,7 @@ import sqlite3
 import time
 import uuid
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Mapping
 
 from .security import ToolEffect
 
@@ -28,6 +28,7 @@ class SQLiteApprovalStore:
                     tool TEXT NOT NULL,
                     input_hash TEXT NOT NULL,
                     effects_json TEXT NOT NULL,
+                    input_json TEXT NOT NULL DEFAULT '{}',
                     status TEXT NOT NULL CHECK(status IN
                       ('pending','approved','denied','consumed','expired')),
                     created_at REAL NOT NULL,
@@ -35,6 +36,9 @@ class SQLiteApprovalStore:
                     decided_at REAL
                 )
             """)
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(sofia_tool_approvals)")}
+            if "input_json" not in columns:
+                db.execute("ALTER TABLE sofia_tool_approvals ADD COLUMN input_json TEXT NOT NULL DEFAULT '{}' ")
             db.execute("CREATE INDEX IF NOT EXISTS sofia_approvals_owner_status "
                        "ON sofia_tool_approvals(principal_id,status,created_at)")
 
@@ -47,20 +51,30 @@ class SQLiteApprovalStore:
         return db
 
     async def request(self, *, principal_id: str | None, tool: str, input_hash: str,
+                      input_preview: Mapping[str, Any],
                       effects: tuple[ToolEffect, ...]) -> bool:
         if not principal_id:
             return False
         request_id = str(uuid.uuid4())
         now = time.time()
+        def redact(value: Any, key: str = "") -> Any:
+            if any(word in key.lower() for word in ("secret", "password", "token", "api_key", "authorization")):
+                return "[REDACTED]"
+            if isinstance(value, dict):
+                return {str(k): redact(v, str(k)) for k, v in value.items()}
+            if isinstance(value, list):
+                return [redact(item) for item in value]
+            return value
+        preview_json = json.dumps(redact(dict(input_preview)), ensure_ascii=False, sort_keys=True)
         def create() -> None:
             with self._connect() as db:
                 db.execute(
                     """INSERT INTO sofia_tool_approvals
-                       (id,principal_id,tool,input_hash,effects_json,status,created_at,expires_at)
-                       VALUES(?,?,?,?,?,'pending',?,?)""",
+                       (id,principal_id,tool,input_hash,effects_json,input_json,status,created_at,expires_at)
+                       VALUES(?,?,?,?,?,?,'pending',?,?)""",
                     (request_id, principal_id, tool, input_hash,
-                     json.dumps([effect.value for effect in effects]), now,
-                     now + self.ttl_seconds),
+                     json.dumps([effect.value for effect in effects]), preview_json,
+                     now, now + self.ttl_seconds),
                 )
         await asyncio.to_thread(create)
         while True:
@@ -107,7 +121,7 @@ class SQLiteApprovalStore:
                     "WHERE status IN ('pending','approved') AND expires_at<=?", (now,),
                 )
                 rows = db.execute(
-                    """SELECT id,tool,input_hash,effects_json,created_at,expires_at
+                    """SELECT id,tool,input_hash,effects_json,input_json,created_at,expires_at
                        FROM sofia_tool_approvals WHERE principal_id=? AND status='pending'
                        ORDER BY created_at LIMIT ?""",
                     (principal_id, max(1, min(limit, 100))),
@@ -115,6 +129,7 @@ class SQLiteApprovalStore:
             return [{
                 "id": row["id"], "tool": row["tool"], "input_hash": row["input_hash"],
                 "effects": json.loads(row["effects_json"]),
+                "input": json.loads(row["input_json"]),
                 "created_at": row["created_at"], "expires_at": row["expires_at"],
             } for row in rows]
         return await asyncio.to_thread(read)
