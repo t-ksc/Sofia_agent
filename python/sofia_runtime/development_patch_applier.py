@@ -215,6 +215,44 @@ class IsolatedPatchApplier:
         shutil.rmtree(path, ignore_errors=False)
 
 
+    async def apply_from_ledger(
+        self,
+        source_root: str | Path,
+        artifact: dict[str, Any],
+        *,
+        task_store: Any,
+        validation_executor: Any,
+        owner_id: str,
+        task_id: str,
+        approved_by: str,
+        workspace_parent: str | Path | None = None,
+        timeout_seconds: float = 240,
+    ) -> dict[str, Any]:
+        """Use the durable task ledger and Bubblewrap executor as trusted integrations."""
+        if timeout_seconds <= 0:
+            raise ValueError("timeout_seconds must be positive")
+
+        async def verify(owner: str, task: str, approver: str) -> bool:
+            return await task_store.verify_patch_approval(
+                task, owner_id=owner, approved_by=approver,
+            )
+
+        async def validate(workspace: Path) -> Mapping[str, Any]:
+            return await validation_executor.validate_workspace(
+                workspace, task_id=task_id, timeout_seconds=timeout_seconds,
+            )
+
+        return await self.apply_approved(
+            source_root,
+            artifact,
+            owner_id=owner_id,
+            task_id=task_id,
+            approved_by=approved_by,
+            approval_verifier=verify,
+            validation_runner=validate,
+            workspace_parent=workspace_parent,
+        )
+
     async def apply_approved(
         self,
         source_root: str | Path,
