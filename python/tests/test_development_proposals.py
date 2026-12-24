@@ -92,7 +92,7 @@ def test_store_decision_never_applies_code(tmp_path):
 def make_settings(tmp_path, principal="owner", owner="owner"):
     return Settings(
         _env_file=None, api_bearer_token="test-secret",
-        api_principal_id=principal, development_owner_principal_id=owner,
+        api_principal_id=principal, development_owner_principal_id=owner,\n        development_owner_token="owner-secret",
         state_dir=str(tmp_path),
     )
 
