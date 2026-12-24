@@ -152,17 +152,17 @@ class SQLiteAgentMessageBus:
 
     def receive(
         self, *, tenant_id: str, army_id: str, run_id: str,
-        recipient_id: str, limit: int = 16,
+        sender_id: str, recipient_id: str, limit: int = 16,
     ) -> list[dict[str, Any]]:
         if not 1 <= limit <= 64:
             raise AgentMessageError("Inbox receive limit must be between 1 and 64")
         with self._connect() as db:
             rows = db.execute(
                 """SELECT message_id, envelope_json FROM sofia_agent_messages
-                   WHERE tenant_id=? AND army_id=? AND run_id=? AND recipient_id=?
+                   WHERE tenant_id=? AND army_id=? AND run_id=? AND sender_id=? AND recipient_id=?
                      AND delivered_at IS NULL AND rejected_at IS NULL
                    ORDER BY created_at, message_id LIMIT ?""",
-                (tenant_id, army_id, run_id, recipient_id, limit),
+                (tenant_id, army_id, run_id, sender_id, recipient_id, limit),
             ).fetchall()
         received: list[dict[str, Any]] = []
         for message_id, encoded in rows:
