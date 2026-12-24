@@ -130,3 +130,29 @@ async def test_collector_rejects_oversized_stream_before_parsing(tmp_path) -> No
     status = store.source_status()[0]
     assert status["last_success_at"] is None
     assert status["last_error"] == "Feed exceeds maximum size"
+
+
+def test_store_search_matches_all_terms_and_preserves_provenance(tmp_path) -> None:
+    store = WorldIntelligenceStore(tmp_path / "world.sqlite3")
+    source = make_source()
+    store.add_items(source, [
+        {"title": "Agent security research", "url": "https://example.org/a",
+         "summary": "A new benchmark", "published_at": None},
+        {"title": "Agent release", "url": "https://example.org/b",
+         "summary": "A product update", "published_at": None},
+    ], "2026-12-24T00:00:00+00:00")
+
+    results = store.search("agent security")
+
+    assert len(results) == 1
+    assert results[0].title == "Agent security research"
+    assert results[0].source_id == source.source_id
+    assert len(results[0].evidence_hash) == 64
+
+
+def test_store_search_rejects_empty_terms_and_unbounded_limits(tmp_path) -> None:
+    store = WorldIntelligenceStore(tmp_path / "world.sqlite3")
+    with pytest.raises(ValueError, match="at least one term"):
+        store.search("  ")
+    with pytest.raises(ValueError, match="limit"):
+        store.search("agent", limit=101)
