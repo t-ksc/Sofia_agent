@@ -1,0 +1,100 @@
+import base64
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from sofia_runtime.agent_identity import AgentMessageError, AgentMessageKeyring
+from sofia_runtime.agent_message_bus import SQLiteAgentMessageBus, keyring_from_json
+
+
+class AgentMessageBusTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.database = str(Path(self.temp.name) / "messages.sqlite3")
+        self.keyring = AgentMessageKeyring(
+            {"agent-a": {"v1": b"a" * 32}, "agent-b": {"v1": b"b" * 32}},
+            {"agent-a": "v1", "agent-b": "v1"},
+        )
+        self.bus = SQLiteAgentMessageBus(self.database, self.keyring)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def send(self):
+        return self.bus.send(
+            tenant_id="tenant-1", army_id="army-1", run_id="run-1",
+            sender_id="agent-a", recipient_id="agent-b",
+            payload={"summary": "finished"}, idempotency_key="step-1",
+        )
+
+    def test_message_is_durable_authenticated_and_delivered_once(self):
+        message_id = self.send()
+        second_process = SQLiteAgentMessageBus(self.database, self.keyring)
+        messages = second_process.receive(
+            tenant_id="tenant-1", army_id="army-1", run_id="run-1",
+            recipient_id="agent-b",
+        )
+        self.assertEqual(messages, [{
+            "message_id": message_id, "payload": {"summary": "finished"},
+        }])
+        self.assertEqual(second_process.receive(
+            tenant_id="tenant-1", army_id="army-1", run_id="run-1",
+            recipient_id="agent-b",
+        ), [])
+
+    def test_send_is_idempotent_for_same_handoff(self):
+        first = self.send()
+        second = self.send()
+        self.assertEqual(first, second)
+        received = self.bus.receive(
+            tenant_id="tenant-1", army_id="army-1", run_id="run-1",
+            recipient_id="agent-b",
+        )
+        self.assertEqual(len(received), 1)
+
+    def test_wrong_tenant_army_run_or_recipient_cannot_read_message(self):
+        self.send()
+        for values in (
+            {"tenant_id": "tenant-2"},
+            {"army_id": "army-2"},
+            {"run_id": "run-2"},
+            {"recipient_id": "agent-a"},
+        ):
+            with self.subTest(values=values):
+                result = self.bus.receive(
+                    tenant_id=values.get("tenant_id", "tenant-1"),
+                    army_id=values.get("army_id", "army-1"),
+                    run_id=values.get("run_id", "run-1"),
+                    recipient_id=values.get("recipient_id", "agent-b"),
+                )
+                self.assertEqual(result, [])
+
+    def test_keyring_secret_loader_accepts_base64_and_rejects_unknown_fields(self):
+        encoded = base64.b64encode(b"x" * 32).decode("ascii")
+        loaded = keyring_from_json(json.dumps({
+            "agents": {
+                "agent-a": {"active_key_id": "v1", "keys": {"v1": encoded}},
+            },
+        }))
+        self.assertEqual(loaded.signing_key("agent-a"), ("v1", b"x" * 32))
+        with self.assertRaises(AgentMessageError):
+            keyring_from_json(json.dumps({"agents": {}, "unexpected": True}))
+
+    def test_corrupt_stored_envelope_fails_closed(self):
+        self.send()
+        import sqlite3
+        with sqlite3.connect(self.database) as db:
+            db.execute(
+                "UPDATE sofia_agent_messages SET envelope_json=?",
+                ('{"message_id":"forged"}',),
+            )
+        with self.assertRaises(AgentMessageError):
+            self.bus.receive(
+                tenant_id="tenant-1", army_id="army-1", run_id="run-1",
+                recipient_id="agent-b",
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
