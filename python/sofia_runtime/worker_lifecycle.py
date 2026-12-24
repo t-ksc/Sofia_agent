@@ -245,6 +245,6 @@ class SQLiteWorkerPoolManager:
         return {
             "pool_id":pool_id,"enabled":bool(pool["enabled"]),
             "min_workers":int(pool["min_workers"]),"max_workers":int(pool["max_workers"]),
-            "desired_workers":max(int(pool["min_workers"]),0) if pool["enabled"] else 0,
+            "minimum_workers":int(pool["min_workers"]),
             "workers":counts,"registered_workers":sum(counts.values()),
         }
