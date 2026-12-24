@@ -19,6 +19,7 @@ from .config import Settings
 from .events import SQLiteRunEventStore
 from .development import DevelopmentTaskError, DevelopmentTaskStore
 from .repository_intelligence import RepositoryScanner
+from .development_planner import RepositoryDevelopmentPlanner
 from .jobs import SQLiteJobStore
 from .model import create_brain
 from .runtime import compose_project_gateway
@@ -521,57 +522,19 @@ def create_app(
         except (OSError, ValueError) as exc:
             raise HTTPException(status_code=422, detail="Repository analysis could not be completed") from exc
 
+        development_plan = RepositoryDevelopmentPlanner().plan(
+            inventory, max_proposals=max_proposals,
+        )
         proposals: list[dict[str, Any]] = []
-        candidates: list[dict[str, Any]] = [
-            {"kind": "marker", **finding} for finding in inventory["findings"]
-        ]
-        if inventory["source_files"] > 0 and inventory["test_files"] == 0:
-            candidates.append({
-                "kind": "test-coverage",
-                "summary": "No conventional automated test files were detected in the bounded scan.",
-            })
-
-        for candidate in candidates[:max_proposals]:
-            if candidate["kind"] == "test-coverage":
-                fingerprint = hashlib.sha256(
-                    f"{inventory['root_name']}:no-test-files-detected".encode("utf-8")
-                ).hexdigest()
-                proposals.append(await get_development_store().propose(
-                    owner_id=principal_id,
-                    source="repository-intelligence",
-                    title="Assess automated test coverage",
-                    description=(
-                        "The repository scan found source files but no conventional test files. "
-                        "Verify the project's test conventions, identify critical untested paths, "
-                        "and propose focused regression tests. This is a heuristic, not proof that "
-                        "the project has no tests."
-                    ),
-                    risk="medium",
-                    requires_approval=True,
-                    idempotency_key=f"repo-test-coverage:{fingerprint}",
-                ))
-                continue
-
-            kind = str(candidate["kind"]).upper()
-            relative_path = str(candidate["path"])
-            line_number = int(candidate["line"])
-            summary = str(candidate["summary"])[:240]
-            fingerprint = hashlib.sha256(
-                f"{inventory['root_name']}:{relative_path}:{line_number}:{kind}:{summary}".encode("utf-8")
-            ).hexdigest()
-            risk = "high" if kind == "HACK" else "medium"
+        for plan in development_plan["plans"]:
             proposals.append(await get_development_store().propose(
                 owner_id=principal_id,
-                source="repository-intelligence",
-                title=f"Review {kind} in {relative_path}:{line_number}",
-                description=(
-                    f"Repository marker {kind} at {relative_path}:{line_number}. "
-                    f"Context: {summary or 'No additional context.'} "
-                    "Inspect the surrounding code, propose a minimal change, and add regression tests."
-                ),
-                risk=risk,
+                source=plan["source"],
+                title=plan["title"],
+                description=plan["description"],
+                risk=plan["risk"],
                 requires_approval=True,
-                idempotency_key=f"repo-marker:{fingerprint}",
+                idempotency_key=plan["idempotency_key"],
             ))
         return {
             "root_name": inventory["root_name"],
@@ -583,7 +546,7 @@ def create_app(
             "project_manifests": inventory["project_manifests"],
             "finding_count": len(inventory["findings"]),
             "proposal_count": len(proposals),
-            "truncated": inventory["truncated"] or len(candidates) > max_proposals,
+            "truncated": development_plan["truncated"],
             "proposals": proposals,
             "execution_started": False,
         }
