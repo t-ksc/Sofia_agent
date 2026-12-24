@@ -37,7 +37,10 @@ class ModelConfig:
 class OpenAICompatibleProvider:
     """Works with OpenAI-compatible endpoints; never logs API keys or prompt bodies."""
     def __init__(self, config: ModelConfig, *, client: httpx.AsyncClient | None = None,
-                 on_usage: Callable[[dict[str, Any]], Awaitable[None]] | None = None) -> None:
+                 on_usage: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+                 on_budget_reserve: Callable[[dict[str, Any]], Awaitable[str | None]] | None = None,
+                 on_budget_settle: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+                 on_budget_release: Callable[[dict[str, Any]], Awaitable[None]] | None = None) -> None:
         if not config.base_url.startswith(("https://", "http://")):
             raise ValueError("Provider base_url must be HTTP(S)")
         if not config.api_key or not config.model:
@@ -45,6 +48,9 @@ class OpenAICompatibleProvider:
         self.config = config
         self._client = client
         self.on_usage = on_usage
+        self.on_budget_reserve = on_budget_reserve
+        self.on_budget_settle = on_budget_settle
+        self.on_budget_release = on_budget_release
 
     async def complete(self, messages: list[dict[str, str]], *,
                        temperature: float = 0.2, max_tokens: int = 4096) -> str:
@@ -59,6 +65,18 @@ class OpenAICompatibleProvider:
         }
         headers = {"Authorization": f"Bearer {self.config.api_key}",
                    "Content-Type": "application/json"}
+        attribution = get_usage_attribution()
+        reservation_id: str | None = None
+        if self.on_budget_reserve is not None and attribution is not None and attribution.principal_id:
+            reservation_id = await self.on_budget_reserve({
+                "principal_id": attribution.principal_id,
+                "run_id": attribution.run_id,
+                "agent_id": attribution.agent_id,
+                "provider": self.config.name,
+                "model": self.config.model,
+                "reserved_tokens": payload["max_tokens"],
+                "reservation_id": str(uuid.uuid4()),
+            })
         own_client = self._client is None
         client = self._client or httpx.AsyncClient(timeout=self.config.timeout_seconds)
         try:
@@ -87,6 +105,14 @@ class OpenAICompatibleProvider:
                         retryable=True, status_code=response.status_code,
                     )
                 if response.is_error:
+                    if reservation_id is not None and self.on_budget_release is not None:
+                        try:
+                            await self.on_budget_release({
+                                "principal_id": attribution.principal_id,
+                                "reservation_id": reservation_id,
+                            })
+                        except Exception:
+                            logger.exception("Could not release budget after definite provider rejection")
                     raise ProviderError(
                         f"Model provider rejected the request (HTTP {response.status_code})",
                         status_code=response.status_code,
@@ -100,7 +126,7 @@ class OpenAICompatibleProvider:
                 if not isinstance(data, dict):
                     raise ProviderError("Model provider returned an invalid chat-completion response")
                 # Capture billable usage even if the completion payload is malformed or empty.
-                await self._report_usage(response, data)
+                await self._report_usage(response, data, reservation_id=reservation_id)
                 try:
                     content = data["choices"][0]["message"]["content"]
                 except (KeyError, IndexError, TypeError) as exc:
@@ -114,7 +140,7 @@ class OpenAICompatibleProvider:
                 await client.aclose()
 
 
-    async def _report_usage(self, response: httpx.Response, data: dict[str, Any]) -> None:
+    async def _report_usage(self, response: httpx.Response, data: dict[str, Any], *, reservation_id: str | None = None) -> None:
         """Persist provider-reported metadata without inferring missing values."""
         if self.on_usage is None:
             return
@@ -167,6 +193,20 @@ class OpenAICompatibleProvider:
             # Accounting failures must not turn a successful paid provider response
             # into a retryable model failure. The run remains usable but unmetered.
             logger.exception("Could not persist provider usage observation")
+        actual_tokens = total_tokens
+        if actual_tokens is None and input_tokens is not None and output_tokens is not None:
+            actual_tokens = input_tokens + output_tokens
+        if reservation_id is not None and actual_tokens is not None and self.on_budget_settle is not None:
+            try:
+                await self.on_budget_settle({
+                    "principal_id": attribution.principal_id,
+                    "reservation_id": reservation_id,
+                    "actual_tokens": actual_tokens,
+                })
+            except Exception:
+                # Keep the reservation active if settlement is uncertain; this is
+                # conservative and prevents silently returning consumed capacity.
+                logger.exception("Could not settle provider token budget reservation")
 
 
 class OpenAICompatiblePlanner:
