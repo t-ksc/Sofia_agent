@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { JobRecord, JobRuntime } from "../brain/job-runtime.js";
 import type { ArmyService } from "./army-service.js";
 import type { ArmyDefinition } from "./types.js";
-import type { ArmyMemberReport, ArmyRunRecord, ArmyRunRepository } from "./army-run-types.js";
+import type { ArmyMemberReport, ArmyRunRecord, ArmyRunRepository, PublicArmyRunRecord } from "./army-run-types.js";
 
 const MAX_EXECUTION_MEMBERS = 8;
 const POLL_INTERVAL_MS = 500;
@@ -15,9 +15,9 @@ function terminal(status: ArmyRunRecord["status"]): boolean {
   return status === "completed" || status === "failed" || status === "cancelled";
 }
 
-function publicRun(record: ArmyRunRecord): ArmyRunRecord {
+function publicRun(record: ArmyRunRecord): PublicArmyRunRecord {
   const { ownerId: _ownerId, ...safe } = record;
-  return safe as ArmyRunRecord;
+  return safe as PublicArmyRunRecord;
 }
 
 /**
@@ -34,7 +34,7 @@ export class ArmyRunService {
     private readonly jobs: JobRuntime,
   ) {}
 
-  async start(ownerId: string, armyId: string, task: string): Promise<ArmyRunRecord> {
+  async start(ownerId: string, armyId: string, task: string): Promise<PublicArmyRunRecord> {
     if (typeof task !== "string" || !task.trim() || task.length > 20_000) {
       throw new Error("Army task must be a non-empty string no longer than 20000 characters.");
     }
@@ -61,12 +61,12 @@ export class ArmyRunService {
     return publicRun(record);
   }
 
-  async get(ownerId: string, runId: string): Promise<ArmyRunRecord | undefined> {
+  async get(ownerId: string, runId: string): Promise<PublicArmyRunRecord | undefined> {
     const record = await this.repository.get(ownerId, runId);
     return record ? publicRun(record) : undefined;
   }
 
-  async list(ownerId: string): Promise<ArmyRunRecord[]> {
+  async list(ownerId: string): Promise<PublicArmyRunRecord[]> {
     return (await this.repository.list(ownerId)).map(publicRun);
   }
 
