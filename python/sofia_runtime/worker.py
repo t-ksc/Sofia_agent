@@ -6,7 +6,7 @@ import logging
 import json
 import uuid
 from dataclasses import asdict
-from typing import Any
+from typing import Any, Callable
 
 from .jobs import SQLiteJobStore
 from .army import ArmyDefinition, SQLiteArmyStore, build_execution_plan
@@ -30,6 +30,7 @@ class DurableWorker:
         lease_seconds: float = 30,
         heartbeat_interval: float | None = None,
         army_store: SQLiteArmyStore | None = None,
+        brain_resolver: Callable[[str], Any] | None = None,
     ) -> None:
         if lease_seconds <= 0:
             raise ValueError("lease_seconds must be positive")
@@ -42,7 +43,24 @@ class DurableWorker:
         self.lease_seconds = lease_seconds
         self.heartbeat_interval = interval
         self.army_store = army_store
+        self.brain_resolver = brain_resolver
 
+
+    def _brain_for_profile(self, profile_id: str) -> Any:
+        """Resolve a server-allowlisted model profile without changing tool authority."""
+        if not isinstance(profile_id, str) or not profile_id.strip():
+            raise ValueError("Army model profile must be a non-empty identifier")
+        if self.brain_resolver is None:
+            return self.brain
+        selected = self.brain_resolver(profile_id)
+        if selected is None or not callable(getattr(selected, "run", None)):
+            raise ValueError(f"Unknown or unavailable model profile: {profile_id}")
+        # A resolved Brain must retain the exact same guarded gateway as the default Brain.
+        default_gateway = getattr(self.brain, "gateway", None)
+        selected_gateway = getattr(selected, "gateway", None)
+        if default_gateway is not None and selected_gateway is not default_gateway:
+            raise ValueError("Model profiles must share the worker's authorized tool gateway")
+        return selected
 
     async def _run_army(self, job: dict[str, Any], cancelled: asyncio.Event) -> dict[str, Any]:
         """Run an owner-scoped army sequentially through the same guarded Brain."""
@@ -137,7 +155,8 @@ class DurableWorker:
                     "completed": False, "state": "budget_exhausted", "army_id": army_id,
                     "budget": budget_summary, "outcomes": outcomes,
                 }
-            result = await self.brain.run(
+            agent_brain = self._brain_for_profile(step.get("model_profile", "default"))
+            result = await agent_brain.run(
                 agent_task, principal_id=principal_id,
                 run_id=f"{job['id']}:army:{index}", cancelled=cancelled,
             )
@@ -193,7 +212,8 @@ class DurableWorker:
                 "completed": False, "state": "budget_exhausted", "army_id": army_id,
                 "budget": budget_summary, "outcomes": outcomes,
             }
-        review = await self.brain.run(
+        commander_brain = self._brain_for_profile(commander.get("model_profile", "default"))
+        review = await commander_brain.run(
             review_task, principal_id=principal_id,
             run_id=f"{job['id']}:army:supervision", cancelled=cancelled,
         )
@@ -261,7 +281,8 @@ class DurableWorker:
             )
             if not reserve_budget_unit():
                 break
-            result = await self.brain.run(
+            rework_brain = self._brain_for_profile(step.get("model_profile", "default"))
+            result = await rework_brain.run(
                 rework_task, principal_id=principal_id,
                 run_id=f"{job['id']}:army:rework:{rework_index}", cancelled=cancelled,
             )
@@ -317,7 +338,7 @@ class DurableWorker:
                     "outcomes": outcomes, "rework_outcomes": rework_outcomes,
                     "supervision": review_serialized,
                 }
-            final_review = await self.brain.run(
+            final_review = await commander_brain.run(
                 final_task, principal_id=principal_id,
                 run_id=f"{job['id']}:army:supervision:final", cancelled=cancelled,
             )
