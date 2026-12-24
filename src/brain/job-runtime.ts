@@ -528,7 +528,12 @@ export class DurableJobRuntime implements JobRuntime {
         // requiring a Brain checkpoint; the file-store lease arbitrates claim races.
         record.notificationDelivered = false;
         const saved = await this.state.save(record);
-        if (!saved) throw new Error("Job state changed before queued job could be scheduled");
+        if (!saved) {
+          const latest = await this.get(id);
+          if (latest?.status === "running" || latest?.status === "completed") return latest;
+          if (latest?.status === "cancelled") throw new Error("Cancelled jobs cannot be resumed");
+          throw new Error("Job state changed before queued job could be scheduled");
+        }
         await this.execute(record, {
           task: record.task,
           ...(record.modelRouteId ? { modelRouteId: record.modelRouteId } : {}),
