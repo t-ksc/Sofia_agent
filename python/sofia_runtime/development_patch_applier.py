@@ -284,11 +284,16 @@ class IsolatedPatchApplier:
         )
         workspace = Path(result["workspace"])
         try:
-            validation = await asyncio.wait_for(
-                asyncio.to_thread(validation_runner, workspace), timeout=300,
-            )
-            if inspect.isawaitable(validation):
-                validation = await asyncio.wait_for(validation, timeout=300)
+            if inspect.iscoroutinefunction(validation_runner):
+                validation = await asyncio.wait_for(
+                    validation_runner(workspace), timeout=300,
+                )
+            else:
+                # Do not abandon a background thread while it still has access to
+                # the temporary workspace; synchronous callbacks finish before cleanup.
+                validation = validation_runner(workspace)
+                if inspect.isawaitable(validation):
+                    validation = await asyncio.wait_for(validation, timeout=300)
             if not isinstance(validation, Mapping):
                 raise IsolatedPatchApplyError("Validation runner must return a mapping")
             validation_data = dict(validation)
