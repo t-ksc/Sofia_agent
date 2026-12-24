@@ -189,6 +189,58 @@ def create_agent_message(
     return envelope
 
 
+def verify_stored_agent_message(
+    envelope: Mapping[str, Any], *, keyring: AgentMessageKeyring,
+    expected_tenant_id: str, expected_army_id: str, expected_run_id: str,
+    sender_id: str, recipient_id: str, delivered_at: int,
+) -> Any:
+    """Re-verify an already accepted inbox envelope without consuming its nonce.
+
+    This is only for recovery of a durable receipt. The caller must prove that
+    the same message was previously delivered and replay-consumed in the same
+    transaction. The original delivery timestamp must fall inside the signed
+    validity interval; recovery does not extend the message's authority.
+    """
+    required = {
+        "version", "algorithm", "key_id", "tenant_id", "army_id", "run_id",
+        "sender_id", "recipient_id", "message_id", "issued_at", "expires_at",
+        "payload", "signature",
+    }
+    if not isinstance(envelope, Mapping) or set(envelope) != required:
+        raise AgentMessageError("Stored agent message envelope has missing or unknown fields")
+    if type(envelope["version"]) is not int or envelope["version"] != 1 or envelope["algorithm"] != "HMAC-SHA256":
+        raise AgentMessageError("Unsupported stored agent message envelope")
+    tenant = _valid_identity(envelope["tenant_id"], "tenant ID")
+    army = _valid_identity(envelope["army_id"], "army ID")
+    run = _valid_identity(envelope["run_id"], "run ID")
+    sender = _valid_identity(envelope["sender_id"], "sender ID")
+    recipient = _valid_identity(envelope["recipient_id"], "recipient ID")
+    message_id = _valid_identity(envelope["message_id"], "message ID")
+    key_id = _valid_identity(envelope["key_id"], "key ID")
+    issued_at, expires_at = envelope["issued_at"], envelope["expires_at"]
+    if type(issued_at) is not int or type(expires_at) is not int:
+        raise AgentMessageError("Stored agent message timestamps must be integers")
+    if expires_at <= issued_at or expires_at - issued_at > 3600:
+        raise AgentMessageError("Invalid stored agent message validity interval")
+    if type(delivered_at) is not int or not issued_at <= delivered_at < expires_at:
+        raise AgentMessageError("Stored delivery timestamp is outside message validity")
+    if (
+        tenant != expected_tenant_id or army != expected_army_id
+        or run != expected_run_id or sender != sender_id or recipient != recipient_id
+    ):
+        raise AgentMessageError("Stored agent message scope or audience mismatch")
+    if len(_canonical(envelope["payload"])) > 64 * 1024:
+        raise AgentMessageError("Stored agent message payload exceeds 64 KiB")
+    signature = envelope["signature"]
+    if not isinstance(signature, str) or len(signature) != 64:
+        raise AgentMessageError("Malformed stored agent message signature")
+    key = keyring.verification_key(sender, key_id)
+    expected = hmac.new(key, _canonical(_signed_fields(envelope)), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(signature, expected):
+        raise AgentMessageError("Stored agent message signature verification failed")
+    return envelope["payload"]
+
+
 def verify_and_consume_agent_message(
     envelope: Mapping[str, Any], *, keyring: AgentMessageKeyring,
     replay_guard: SQLiteReplayGuard, expected_tenant_id: str,
