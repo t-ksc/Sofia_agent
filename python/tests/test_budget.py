@@ -78,3 +78,24 @@ def test_invalid_values_and_missing_policy_fail_closed(tmp_path):
         run(ledger.reserve(owner_id="owner", reservation_id="r2"))
     with pytest.raises(ValueError):
         run(ledger.reserve(owner_id="owner", reservation_id="r3", reserved_tokens=-1))
+
+
+def test_actual_usage_is_recorded_even_when_provider_exceeds_reservation(tmp_path):
+    ledger = SQLiteBudgetLedger(str(tmp_path / "budget.sqlite3"))
+    run(ledger.configure(BudgetPolicy("owner", 3600, max_requests=2, max_tokens=100)))
+    run(ledger.reserve(owner_id="owner", reservation_id="r1", reserved_tokens=20, now=100))
+    settled = run(ledger.settle(owner_id="owner", reservation_id="r1", actual_tokens=125, now=101))
+    assert settled["state"] == "settled"
+    snapshot = run(ledger.snapshot(owner_id="owner", now=102))
+    assert snapshot["reserved_or_used_tokens"] == 125
+    assert snapshot["over_token_limit"] is True
+
+
+def test_default_policy_never_overwrites_owner_configured_limits(tmp_path):
+    ledger = SQLiteBudgetLedger(str(tmp_path / "budget.sqlite3"))
+    run(ledger.configure(BudgetPolicy("owner", 60, max_requests=3, max_tokens=300)))
+    run(ledger.ensure_default_policy("owner"))
+    snapshot = run(ledger.snapshot(owner_id="owner", now=10))
+    assert snapshot["window_seconds"] == 60
+    assert snapshot["max_requests"] == 3
+    assert snapshot["max_tokens"] == 300
