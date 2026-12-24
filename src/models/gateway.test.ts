@@ -336,3 +336,21 @@ for (const protocol of ["openai-compatible", "anthropic-messages"] as const) {
     }
   });
 }
+
+test("OpenAI-compatible gateway preserves length finish reason for Brain fallback", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    choices: [{ finish_reason: "length", message: { content: '{"partial":' } }],
+    usage: { prompt_tokens: 10, completion_tokens: 256 },
+  }), { status: 200, headers: { "content-type": "application/json" } });
+  try {
+    const gateway = new SofiaModelGateway({
+      coding: { baseUrl: "https://api.deepseek.com", apiKey: "test", model: "test-model" },
+    });
+    const result = await gateway.generate({ task: "plan", kind: "analysis", step: 1 }, route);
+    assert.equal(result.finishReason, "length");
+    assert.equal(result.text, '{"partial":');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
