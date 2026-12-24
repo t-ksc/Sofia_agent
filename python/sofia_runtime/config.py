@@ -9,6 +9,9 @@ class Settings(BaseSettings):
     environment: str = "development"
     state_dir: str = "/var/lib/sofia"
     tool_root: str = ""
+    sandbox_enabled: bool = False
+    sandbox_bwrap_path: str = ""
+    sandbox_prlimit_path: str = ""
     api_host: str = "0.0.0.0"
     api_port: int = 8000
     log_level: str = "INFO"
