@@ -214,3 +214,100 @@ class SQLiteProviderUsageLedger:
             }
 
         return await asyncio.to_thread(read)
+
+
+    async def summary_for_job(self, *, principal_id: str, job_id: str) -> dict[str, Any]:
+        """Aggregate all Army Brain runs belonging to one owner-scoped job."""
+        if not principal_id.strip() or not job_id.strip():
+            raise ValueError("principal_id and job_id are required")
+        prefix = f"{job_id}:army:"
+
+        def read() -> dict[str, Any]:
+            with self._connect() as db:
+                grouped = db.execute(
+                    """SELECT agent_id, provider, model, COUNT(*) AS requests,
+                              SUM(input_tokens) AS input_tokens,
+                              SUM(output_tokens) AS output_tokens,
+                              SUM(total_tokens) AS total_tokens,
+                              SUM(CASE WHEN cost_amount IS NOT NULL THEN 1 ELSE 0 END) AS priced_requests
+                       FROM sofia_provider_usage
+                       WHERE principal_id=? AND substr(run_id,1,length(?))=?
+                       GROUP BY agent_id, provider, model
+                       ORDER BY agent_id, provider, model""",
+                    (principal_id, prefix, prefix),
+                ).fetchall()
+                cost_rows = db.execute(
+                    """SELECT cost_currency, cost_amount
+                       FROM sofia_provider_usage
+                       WHERE principal_id=? AND substr(run_id,1,length(?))=?
+                         AND cost_amount IS NOT NULL
+                       ORDER BY cost_currency, sequence""",
+                    (principal_id, prefix, prefix),
+                ).fetchall()
+                total_requests = db.execute(
+                    """SELECT COUNT(*) FROM sofia_provider_usage
+                       WHERE principal_id=? AND substr(run_id,1,length(?))=?""",
+                    (principal_id, prefix, prefix),
+                ).fetchone()[0]
+                run_count = db.execute(
+                    """SELECT COUNT(DISTINCT run_id) FROM sofia_provider_usage
+                       WHERE principal_id=? AND substr(run_id,1,length(?))=?""",
+                    (principal_id, prefix, prefix),
+                ).fetchone()[0]
+
+            agents: dict[str | None, dict[str, Any]] = {}
+            models: dict[tuple[str, str], dict[str, Any]] = {}
+            agent_models: list[dict[str, Any]] = []
+            for row in grouped:
+                request = {
+                    "agent_id": row["agent_id"],
+                    "provider": row["provider"],
+                    "model": row["model"],
+                    "requests": int(row["requests"]),
+                    "input_tokens": row["input_tokens"],
+                    "output_tokens": row["output_tokens"],
+                    "total_tokens": row["total_tokens"],
+                    "priced_requests": int(row["priced_requests"]),
+                    "unpriced_requests": int(row["requests"]) - int(row["priced_requests"]),
+                }
+                agent_models.append(request)
+                agent = agents.setdefault(row["agent_id"], {
+                    "agent_id": row["agent_id"], "requests": 0,
+                    "input_tokens": None, "output_tokens": None, "total_tokens": None,
+                    "priced_requests": 0, "unpriced_requests": 0,
+                })
+                model = models.setdefault((row["provider"], row["model"]), {
+                    "provider": row["provider"], "model": row["model"], "requests": 0,
+                    "input_tokens": None, "output_tokens": None, "total_tokens": None,
+                    "priced_requests": 0, "unpriced_requests": 0,
+                })
+                for target in (agent, model):
+                    target["requests"] += request["requests"]
+                    target["priced_requests"] += request["priced_requests"]
+                    target["unpriced_requests"] += request["unpriced_requests"]
+                    for field in ("input_tokens", "output_tokens", "total_tokens"):
+                        if request[field] is not None:
+                            target[field] = (target[field] or 0) + request[field]
+
+            cost_totals: dict[str, Decimal] = {}
+            for row in cost_rows:
+                currency = str(row["cost_currency"])
+                cost_totals[currency] = cost_totals.get(currency, Decimal("0")) + Decimal(row["cost_amount"])
+            priced = sum(item["priced_requests"] for item in agent_models)
+            return {
+                "job_id": job_id,
+                "run_count": int(run_count),
+                "requests": int(total_requests),
+                "agents": list(agents.values()),
+                "provider_models": list(models.values()),
+                "agent_models": agent_models,
+                "reported_costs_by_currency": [
+                    {"currency": currency, "amount": format(amount, "f")}
+                    for currency, amount in sorted(cost_totals.items())
+                ],
+                "cost_is_complete": int(total_requests) == priced,
+                "note": "Only provider-reported costs are included; missing prices are not zero.",
+            }
+
+        return await asyncio.to_thread(read)
+
