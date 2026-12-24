@@ -706,3 +706,79 @@ def test_army_checkpoint_rejects_changed_task_or_definition(tmp_path):
             raise AssertionError("changed task must invalidate checkpoint")
 
     asyncio.run(scenario())
+
+
+
+def test_army_checkpoint_supports_more_completed_agents_than_report_window(tmp_path):
+    import hashlib
+    import json
+
+    from sofia_runtime.army import ArmyAgent, ArmyDefinition, SQLiteArmyStore
+    from sofia_runtime.worker import DurableWorker
+
+    class ReviewOnlyBrain:
+        def __init__(self):
+            self.calls = []
+
+        async def run(self, task, *, principal_id=None, run_id=None, cancelled=None):
+            self.calls.append(run_id)
+            return {"completed": True, "summary": '{"status":"complete","rework_targets":[]}'}
+
+    async def scenario():
+        jobs = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        armies = SQLiteArmyStore(str(tmp_path / "armies.sqlite3"))
+        agents = [ArmyAgent(
+            id="lead", name="Lead", role="commander", objective="Coordinate",
+        )]
+        agents.extend(
+            ArmyAgent(
+                id=f"worker-{index}", name=f"Worker {index}",
+                role="worker", objective=f"Task {index}",
+            )
+            for index in range(17)
+        )
+        definition = ArmyDefinition(
+            id="root", name="Root", commander_agent_id="lead", agents=agents,
+        )
+        await armies.create("owner", definition)
+        job = await jobs.submit(
+            "large checkpoint", principal_id="owner",
+            payload={"kind": "army_execution", "army_id": "root"},
+        )
+        assert await jobs.claim(job["id"], worker_id="worker", lease_seconds=60)
+        plan_identity = [
+            {
+                "army_id": "root", "agent_id": agent.id, "name": agent.name,
+                "role": agent.role, "objective": agent.objective,
+                "depends_on_agent_ids": [], "capability_labels": [],
+                "model_profile": "default",
+            }
+            for agent in agents
+        ]
+        completed = [
+            {"army_id": "root", "agent_id": agent.id} for agent in agents
+        ]
+        checkpoint = {
+            "version": 2,
+            "task_fingerprint": hashlib.sha256(b"large checkpoint").hexdigest(),
+            "plan_fingerprint": hashlib.sha256(json.dumps(
+                plan_identity, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+            ).encode("utf-8")).hexdigest(),
+            "completed_agents": completed,
+            "reports": [
+                {"army_id": "root", "agent_id": agent.id, "summary": f"{agent.id} done"}
+                for agent in agents[-16:]
+            ],
+        }
+        assert await jobs.save_checkpoint(job["id"], worker_id="worker", checkpoint=checkpoint)
+        brain = ReviewOnlyBrain()
+        worker = DurableWorker(
+            jobs, brain, worker_id="worker", army_store=armies, lease_seconds=60,
+        )
+        result = await worker._run_army(await jobs.get(job["id"]), asyncio.Event())
+        assert result["state"] == "completed"
+        assert len(result["outcomes"]) == len(agents)
+        assert len(brain.calls) == 1
+        assert brain.calls[0] == f"{job['id']}:army:supervision"
+
+    asyncio.run(scenario())
