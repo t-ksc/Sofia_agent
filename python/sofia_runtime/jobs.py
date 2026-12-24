@@ -43,6 +43,13 @@ class SQLiteJobStore:
             if isinstance(parsed, dict) and parsed.get("algorithm") == "CHACHA20-POLY1305":
                 raise ValueError("Encrypted SQLite record requires its configured keyring")
             return raw if field == "task" else parsed
+        if field == "task":
+            try:
+                envelope = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise ValueError("Legacy plaintext SQLite job task detected; explicit migration is required") from exc
+            if not isinstance(envelope, dict) or envelope.get("algorithm") != "CHACHA20-POLY1305":
+                raise ValueError("Legacy plaintext SQLite job task detected; explicit migration is required")
         return decode_json(raw, keyring=self.keyring, purpose=self._purpose(job_id, principal_id, field))
 
     def _connect(self) -> sqlite3.Connection:
@@ -117,6 +124,14 @@ class SQLiteJobStore:
         error_raw = value.pop("error_json", None)
         if error_raw:
             value["error"] = self._decode(error_raw, job_id, principal_id, "error")
+        elif self.keyring is not None and value.get("error") not in {
+            None,
+            "Worker lease expired; execution outcome is uncertain. Manual reconciliation required; automatic replay blocked.",
+            "Cancellation requested; worker stopped",
+            "Cancelled by owner",
+            "Cancellation requested by owner",
+        }:
+            raise ValueError("Legacy plaintext SQLite job error detected; explicit migration is required")
         return value
 
     async def get(self, job_id: str) -> dict[str, Any]:
