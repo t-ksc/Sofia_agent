@@ -1,0 +1,99 @@
+import base64
+import json
+import sqlite3
+
+import pytest
+
+from sofia_runtime import events as events_module
+from sofia_runtime import jobs as jobs_module
+from sofia_runtime.events import SQLiteRunEventStore
+from sofia_runtime.jobs import SQLiteJobStore
+
+
+def _test_seal(value, *, keyring, purpose):
+    encoded = base64.urlsafe_b64encode(
+        json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
+    ).decode()
+    return json.dumps({"algorithm": "CHACHA20-POLY1305", "purpose": purpose, "sealed": encoded})
+
+
+def _test_open(raw, *, keyring, purpose):
+    envelope = json.loads(raw)
+    if envelope.get("purpose") != purpose:
+        raise ValueError("purpose binding mismatch")
+    return json.loads(base64.urlsafe_b64decode(envelope["sealed"]).decode())
+
+
+def test_encrypted_job_columns_round_trip_and_hide_task_payload_result(tmp_path, monkeypatch):
+    monkeypatch.setattr(jobs_module, "encode_json", _test_seal)
+    monkeypatch.setattr(jobs_module, "decode_json", _test_open)
+    database = str(tmp_path / "jobs.sqlite3")
+    store = SQLiteJobStore(database, keyring=object())  # test codec isolates store wiring
+    async def scenario():
+        job = await store.submit(
+            "private task marker", principal_id="owner-1",
+            payload={"input": "private payload marker"},
+        )
+        with sqlite3.connect(database) as db:
+            raw = repr(db.execute(
+                "SELECT task,payload_json FROM sofia_jobs WHERE id=?", (job["id"],)
+            ).fetchone())
+        assert "private task marker" not in raw
+        assert "private payload marker" not in raw
+        assert job["task"] == "private task marker"
+        assert job["payload"] == {"input": "private payload marker"}
+        assert await store.claim(job["id"], worker_id="worker-1")
+        assert await store.finish(
+            job["id"], worker_id="worker-1",
+            result={"output": "private result marker"},
+        )
+        finished = await store.get(job["id"])
+        assert finished["result"] == {"output": "private result marker"}
+        with sqlite3.connect(database) as db:
+            raw_result = db.execute(
+                "SELECT result_json FROM sofia_jobs WHERE id=?", (job["id"],)
+            ).fetchone()[0]
+        assert "private result marker" not in raw_result
+    import asyncio
+    asyncio.run(scenario())
+
+
+def test_encrypted_job_columns_reject_wrong_purpose_and_missing_keyring(tmp_path, monkeypatch):
+    monkeypatch.setattr(jobs_module, "encode_json", _test_seal)
+    monkeypatch.setattr(jobs_module, "decode_json", _test_open)
+    database = str(tmp_path / "jobs.sqlite3")
+    async def scenario():
+        store = SQLiteJobStore(database, keyring=object())
+        job = await store.submit("private", principal_id="owner")
+        with sqlite3.connect(database) as db:
+            db.execute(
+                "UPDATE sofia_jobs SET task=? WHERE id=?",
+                (_test_seal("forged", keyring=None, purpose="wrong-purpose"), job["id"]),
+            )
+        with pytest.raises(ValueError, match="purpose binding mismatch"):
+            await store.get(job["id"])
+        with pytest.raises(ValueError, match="configured keyring"):
+            await SQLiteJobStore(database).get(job["id"])
+    import asyncio
+    asyncio.run(scenario())
+
+
+def test_encrypted_event_columns_round_trip_and_hide_payload(tmp_path, monkeypatch):
+    monkeypatch.setattr(events_module, "encode_json", _test_seal)
+    monkeypatch.setattr(events_module, "decode_json", _test_open)
+    database = str(tmp_path / "events.sqlite3")
+    store = SQLiteRunEventStore(database, keyring=object())
+    async def scenario():
+        await store.append(
+            "run-1", principal_id="owner-1",
+            event={"state": "completed", "private": "private event marker"},
+        )
+        with sqlite3.connect(database) as db:
+            raw = db.execute("SELECT event_json FROM sofia_run_events").fetchone()[0]
+        assert "private event marker" not in raw
+        rows = await store.list("run-1", principal_id="owner-1")
+        assert rows[0]["event"]["private"] == "private event marker"
+        with pytest.raises(ValueError, match="configured keyring"):
+            await SQLiteRunEventStore(database).list("run-1", principal_id="owner-1")
+    import asyncio
+    asyncio.run(scenario())
