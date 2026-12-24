@@ -9,6 +9,7 @@ import asyncio
 import json
 import sqlite3
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -361,3 +362,203 @@ class SQLiteArmyStore:
                 db.commit()
                 return True
         return await asyncio.to_thread(write)
+
+
+
+class SQLiteArmyTaskStore:
+    """Owner-scoped durable task queue with idempotent enqueue and lease recovery.
+
+    The queue stores intent/state only. Workers must execute tasks through the
+    existing Brain and RegistryToolGateway; this class never invokes tools.
+    """
+
+    def __init__(self, database: str) -> None:
+        self.database = database
+        Path(database).parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(database, timeout=15) as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS sofia_army_tasks (
+                    task_id TEXT PRIMARY KEY,
+                    owner_id TEXT NOT NULL,
+                    army_id TEXT NOT NULL,
+                    idempotency_key TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN
+                        ('queued','running','completed','failed','cancelled')),
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    worker_id TEXT,
+                    lease_expires_at REAL,
+                    result_json TEXT,
+                    error TEXT,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL,
+                    UNIQUE(owner_id, idempotency_key)
+                )"""
+            )
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS sofia_army_tasks_claim "
+                "ON sofia_army_tasks(owner_id,status,lease_expires_at,created_at)"
+            )
+
+    def _connect(self) -> sqlite3.Connection:
+        db = sqlite3.connect(self.database, timeout=15, isolation_level=None)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA busy_timeout=15000")
+        return db
+
+    @staticmethod
+    def _task_record(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "task_id": row["task_id"], "army_id": row["army_id"],
+            "idempotency_key": row["idempotency_key"],
+            "payload": json.loads(row["payload_json"]), "status": row["status"],
+            "attempts": row["attempts"], "worker_id": row["worker_id"],
+            "lease_expires_at": row["lease_expires_at"],
+            "result": json.loads(row["result_json"]) if row["result_json"] else None,
+            "error": row["error"], "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    async def enqueue(
+        self, owner_id: str, army_id: str, payload: dict[str, Any],
+        *, idempotency_key: str,
+    ) -> dict[str, Any]:
+        if not owner_id.strip() or not army_id.strip() or not idempotency_key.strip():
+            raise ValueError("owner_id, army_id and idempotency_key are required")
+        if not isinstance(payload, dict):
+            raise ValueError("task payload must be an object")
+        encoded = json.dumps(payload, separators=(",", ":"), sort_keys=True)
+        if len(encoded.encode("utf-8")) > 65536:
+            raise ValueError("task payload exceeds 65536 bytes")
+        now = time.time()
+
+        def write() -> dict[str, Any]:
+            with self._connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                army = db.execute(
+                    "SELECT 1 FROM sofia_armies WHERE owner_id=? AND army_id=? AND archived_at IS NULL",
+                    (owner_id, army_id),
+                ).fetchone()
+                if army is None:
+                    raise ArmyNotFoundError(army_id)
+                existing = db.execute(
+                    "SELECT * FROM sofia_army_tasks WHERE owner_id=? AND idempotency_key=?",
+                    (owner_id, idempotency_key),
+                ).fetchone()
+                if existing:
+                    if existing["army_id"] != army_id or existing["payload_json"] != encoded:
+                        raise ArmyConflictError("idempotency key already used for a different task")
+                    db.commit()
+                    return self._task_record(existing)
+                task_id = str(uuid.uuid4())
+                db.execute(
+                    """INSERT INTO sofia_army_tasks
+                    (task_id,owner_id,army_id,idempotency_key,payload_json,status,created_at,updated_at)
+                    VALUES(?,?,?,?,?,'queued',?,?)""",
+                    (task_id, owner_id, army_id, idempotency_key, encoded, now, now),
+                )
+                row = db.execute(
+                    "SELECT * FROM sofia_army_tasks WHERE task_id=?", (task_id,)
+                ).fetchone()
+                db.commit()
+                return self._task_record(row)
+        return await asyncio.to_thread(write)
+
+    async def claim(
+        self, owner_id: str, worker_id: str, *, lease_seconds: int = 60,
+    ) -> dict[str, Any] | None:
+        if not owner_id.strip() or not worker_id.strip():
+            raise ValueError("owner_id and worker_id are required")
+        if not 5 <= lease_seconds <= 3600:
+            raise ValueError("lease_seconds must be between 5 and 3600")
+        now = time.time()
+
+        def write() -> dict[str, Any] | None:
+            with self._connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                row = db.execute(
+                    """SELECT * FROM sofia_army_tasks
+                    WHERE owner_id=? AND (status='queued' OR
+                        (status='running' AND lease_expires_at<=?))
+                    ORDER BY created_at,task_id LIMIT 1""",
+                    (owner_id, now),
+                ).fetchone()
+                if row is None:
+                    db.commit()
+                    return None
+                cursor = db.execute(
+                    """UPDATE sofia_army_tasks SET status='running',worker_id=?,
+                    lease_expires_at=?,attempts=attempts+1,updated_at=?
+                    WHERE task_id=? AND owner_id=? AND
+                    (status='queued' OR (status='running' AND lease_expires_at<=?))""",
+                    (worker_id, now + lease_seconds, now, row["task_id"], owner_id, now),
+                )
+                if cursor.rowcount != 1:
+                    db.rollback()
+                    return None
+                claimed = db.execute(
+                    "SELECT * FROM sofia_army_tasks WHERE task_id=?", (row["task_id"],)
+                ).fetchone()
+                db.commit()
+                return self._task_record(claimed)
+        return await asyncio.to_thread(write)
+
+    async def heartbeat(
+        self, owner_id: str, task_id: str, worker_id: str, *, lease_seconds: int = 60,
+    ) -> bool:
+        if not 5 <= lease_seconds <= 3600:
+            raise ValueError("lease_seconds must be between 5 and 3600")
+        now = time.time()
+        def write() -> bool:
+            with self._connect() as db:
+                cursor = db.execute(
+                    """UPDATE sofia_army_tasks SET lease_expires_at=?,updated_at=?
+                    WHERE owner_id=? AND task_id=? AND worker_id=? AND status='running'
+                    AND lease_expires_at>?""",
+                    (now + lease_seconds, now, owner_id, task_id, worker_id, now),
+                )
+                return cursor.rowcount == 1
+        return await asyncio.to_thread(write)
+
+    async def finish(
+        self, owner_id: str, task_id: str, worker_id: str, *,
+        result: dict[str, Any] | None = None, error: str | None = None,
+    ) -> dict[str, Any]:
+        if (result is None) == (error is None):
+            raise ValueError("provide exactly one of result or error")
+        encoded = json.dumps(result, separators=(",", ":"), sort_keys=True) if result is not None else None
+        now = time.time()
+        status = "completed" if error is None else "failed"
+        def write() -> dict[str, Any]:
+            with self._connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                cursor = db.execute(
+                    """UPDATE sofia_army_tasks SET status=?,result_json=?,error=?,
+                    worker_id=NULL,lease_expires_at=NULL,updated_at=?
+                    WHERE owner_id=? AND task_id=? AND worker_id=? AND status='running'
+                    AND lease_expires_at>?""",
+                    (status, encoded, error[:4000] if error else None, now,
+                     owner_id, task_id, worker_id, now),
+                )
+                if cursor.rowcount != 1:
+                    raise ArmyConflictError("task lease is missing, expired, or owned by another worker")
+                row = db.execute(
+                    "SELECT * FROM sofia_army_tasks WHERE owner_id=? AND task_id=?",
+                    (owner_id, task_id),
+                ).fetchone()
+                db.commit()
+                return self._task_record(row)
+        return await asyncio.to_thread(write)
+
+    async def get(self, owner_id: str, task_id: str) -> dict[str, Any]:
+        def read() -> dict[str, Any]:
+            with self._connect() as db:
+                row = db.execute(
+                    "SELECT * FROM sofia_army_tasks WHERE owner_id=? AND task_id=?",
+                    (owner_id, task_id),
+                ).fetchone()
+            if row is None:
+                raise ArmyNotFoundError(task_id)
+            return self._task_record(row)
+        return await asyncio.to_thread(read)
