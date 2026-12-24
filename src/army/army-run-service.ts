@@ -203,7 +203,11 @@ export class ArmyRunService {
         // JobRuntime's worker claim. Re-dispatch it; freshly submitted jobs are
         // already dispatched by submit() and are left to the normal poll loop.
         if (recovering && foundExistingChild && child.status === "queued") {
-          child = await this.jobs.resume(child.id);
+          try { child = await this.jobs.resume(child.id); }
+          catch (error) {
+            if (!(error instanceof Error) || error.message !== "Job is already running") throw error;
+            child = await this.jobs.get(child.id) ?? child;
+          }
         }
 
         while (child.status === "queued" || child.status === "running") {
