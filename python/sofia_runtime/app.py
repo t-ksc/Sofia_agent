@@ -11,6 +11,7 @@ from fastapi import FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from .army import ArmyConflictError, ArmyDefinition, ArmyNotFoundError, SQLiteArmyStore
+from .army_metrics import SQLiteArmyMetricsStore
 from .audit import SQLiteHMACAuditSink
 from .approvals import SQLiteApprovalStore
 from .brain import PlanVerifier
