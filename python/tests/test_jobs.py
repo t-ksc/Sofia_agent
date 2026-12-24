@@ -567,3 +567,26 @@ def test_active_loads_counts_queued_and_running_by_execution_principal(tmp_path)
         }
         assert await store.active_loads(principal_id="other") == {"agent-a": 1}
     asyncio.run(scenario())
+
+
+
+def test_dependency_status_reports_ready_waiting_and_owner_scope(tmp_path):
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        records = await store.submit_many([
+            {"task": "research", "principal_id": "owner", "task_key": "research"},
+            {"task": "build", "principal_id": "owner", "task_key": "build",
+             "depends_on": ("research",)},
+            {"task": "other owner task", "principal_id": "other", "task_key": "other"},
+        ])
+        state = await store.dependency_status(
+            principal_id="owner", job_ids=[records[0]["id"], records[1]["id"], records[2]["id"]],
+        )
+        assert records[0]["id"] in state
+        assert records[2]["id"] not in state
+        assert state[records[1]["id"]] == {
+            "total": 1, "completed": 0, "failed": 0, "waiting": 1, "ready": False,
+        }
+        assert state[records[0]["id"]]["ready"] is True
+        assert await store.dependency_status(principal_id="owner", job_ids=[]) == {}
+    asyncio.run(scenario())
