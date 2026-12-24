@@ -165,3 +165,37 @@ test("timed-out runtime retains its global slot until the underlying work settle
   assert.deepEqual(executed, ["slow-first", "must-wait"]);
   assert.equal(second[0]?.result?.summary, "must-wait");
 });
+
+
+test("coordinator caps outstanding queued and running tasks across concurrent batches", async () => {
+  let releaseFirst!: () => void;
+  const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  const coordinator = new BoundedSubagentCoordinator(() => ({
+    async run(request) {
+      if (request.task === "hold") await firstGate;
+      return { role: request.role, summary: request.task, output: null };
+    },
+  }), { maxConcurrency: 1, maxOutstandingTasks: 2, timeoutMs: 2000 });
+
+  const first = coordinator.runMany(
+    [{ id: "active", role: "explorer", task: "hold" }],
+    new AbortController().signal,
+  );
+  const queued = coordinator.runMany(
+    [{ id: "queued", role: "explorer", task: "wait" }],
+    new AbortController().signal,
+  );
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  await assert.rejects(
+    coordinator.runMany([{ id: "overflow", role: "explorer", task: "reject" }], new AbortController().signal),
+    /outstanding task capacity/,
+  );
+
+  releaseFirst();
+  await Promise.all([first, queued]);
+  const afterRelease = await coordinator.runMany(
+    [{ id: "after", role: "explorer", task: "accepted after release" }],
+    new AbortController().signal,
+  );
+  assert.equal(afterRelease[0]?.result?.summary, "accepted after release");
+});
