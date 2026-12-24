@@ -1131,6 +1131,12 @@ export class SofiaBrain {
         // Validate every pending intent first. Do not mutate durable state until
         // all in-flight nodes have a safe resolution.
         for (const stepId of inFlightStepIds) {
+          // A completion marker is authoritative if a stale in-flight marker
+          // survived an older/non-atomic snapshot writer.
+          if (completedStepIds.has(stepId)) {
+            safeReadSteps.push(stepId);
+            continue;
+          }
           const step = stepsById.get(stepId);
           if (!step) throw new Stop("Cannot reconcile missing in-flight step: " + stepId);
 
