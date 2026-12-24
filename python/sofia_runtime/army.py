@@ -107,14 +107,14 @@ class AgentArmy:
                 "task": task.task,
                 # Keep ownership on the durable job for owner-scoped list/cancel.
                 "principal_id": owner,
+                "execution_principal_id": task.agent_id,
+                "capability_scope": task.capability_scope,
                 "payload": {
                     **(task.payload or {}),
                     "team_id": team_id,
                     "agent_id": task.agent_id,
-                    "agent_principal_id": task.agent_id,
                     "agent_role": by_id[task.agent_id].role,
                     "owner_principal_id": owner,
-                    "capability_scope": task.capability_scope,
                 },
             }
             for task in task_list
