@@ -20,6 +20,8 @@ class FakeStore:
                       "principal_id": item.get("principal_id"),
                       "execution_principal_id": item.get("execution_principal_id"),
                       "capability_scope": item.get("capability_scope", "default"),
+                      "task_key": item.get("task_key"),
+                      "depends_on": item.get("depends_on") or [],
                       "payload": item.get("payload") or {}}
             records.append(record)
         self.records.extend(records)
