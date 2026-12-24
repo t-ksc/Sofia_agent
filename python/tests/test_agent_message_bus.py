@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from sofia_runtime.agent_identity import AgentMessageError, AgentMessageKeyring
+from sofia_runtime.agent_identity import AgentMessageKeyring
 from sofia_runtime.agent_message_bus import SQLiteAgentMessageBus, keyring_from_json
 
 
