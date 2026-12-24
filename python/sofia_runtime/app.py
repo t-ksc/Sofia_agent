@@ -134,6 +134,28 @@ def create_app(
         job = await job_store.submit(request.task, principal_id=principal)
         return {"run_id": job["id"], "status": job["status"], "created_at": job["created_at"]}
 
+    @application.get("/v1/jobs", tags=["agent"])
+    async def list_jobs(
+        authorization: str | None = Header(default=None),
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> dict[str, Any]:
+        principal = authenticate(authorization)
+        if job_store is None:
+            raise HTTPException(status_code=503, detail="Durable job store is not configured")
+        jobs = await job_store.list(principal_id=principal, limit=limit)
+        return {
+            "jobs": [
+                {
+                    "id": job["id"],
+                    "status": job["status"],
+                    "created_at": job["created_at"],
+                    "updated_at": job["updated_at"],
+                    "cancel_requested": job.get("cancel_requested_at") is not None,
+                }
+                for job in jobs
+            ]
+        }
+
     @application.get("/v1/jobs/{run_id}", tags=["agent"])
     async def get_job(
         run_id: str,
