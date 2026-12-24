@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Header, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .army import ArmyConflictError, ArmyDefinition, ArmyNotFoundError, SQLiteArmyStore
 from .audit import SQLiteHMACAuditSink
@@ -46,11 +46,31 @@ class ArmyExecuteRequest(BaseModel):
     task: str = Field(min_length=1, max_length=20_000)
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
 
+    @field_validator("idempotency_key")
+    @classmethod
+    def normalize_idempotency_key(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("idempotency_key must not be blank")
+        return normalized
+
 
 class JobSubmitRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     task: str = Field(min_length=1, max_length=20_000)
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
+
+    @field_validator("idempotency_key")
+    @classmethod
+    def normalize_idempotency_key(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("idempotency_key must not be blank")
+        return normalized
 
 
 def create_app(
