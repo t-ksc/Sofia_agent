@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import sqlite3
 import time
 from pathlib import Path
@@ -89,7 +88,6 @@ class SQLiteRunEventStore:
         if not run_id.strip() or not principal_id.strip():
             raise ValueError("run_id and principal_id are required")
         safe_event = _safe_value(dict(event))
-        payload = json.dumps(safe_event, ensure_ascii=False, separators=(",", ":"))
         now = time.time()
 
         def write() -> int:
