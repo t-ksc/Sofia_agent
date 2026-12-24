@@ -122,3 +122,27 @@ def test_registry_rejects_non_finite_expiry(tmp_path) -> None:
             )
 
     asyncio.run(scenario())
+
+
+def test_durable_worker_binds_live_registry_to_its_gateway(tmp_path) -> None:
+    from types import SimpleNamespace
+
+    from sofia_runtime.jobs import SQLiteJobStore
+    from sofia_runtime.worker import DurableWorker
+
+    async def scenario() -> None:
+        registry = SQLiteCapabilityRegistry(str(tmp_path / "capabilities.sqlite3"))
+        parent = CapabilityPolicy((CapabilityGrant(
+            "owner", "repo.read", frozenset({"repo-a"}),
+            frozenset({Effect.READ}),
+        ),))
+        brain = SimpleNamespace(gateway=SimpleNamespace())
+        DurableWorker(
+            SQLiteJobStore(str(tmp_path / "jobs.sqlite3")), brain,
+            capability_registry=registry, owner_principal_id="owner",
+            owner_capability_policy=parent,
+        )
+        loaded = await brain.gateway.capability_policy_provider()
+        assert loaded.grants == parent.grants
+
+    asyncio.run(scenario())
