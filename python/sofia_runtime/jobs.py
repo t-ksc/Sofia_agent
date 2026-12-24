@@ -129,6 +129,22 @@ class SQLiteJobStore:
                 raise ValueError("task dependencies must be unique and cannot include self")
             if set(dependencies) - set(task_keys):
                 raise ValueError("task dependency references an unknown task_key")
+        graph = {item[5]: item[6] for item in prepared if item[5] is not None}
+        visiting: set[str] = set()
+        visited: set[str] = set()
+        def visit(key: str) -> None:
+            if key in visiting:
+                raise ValueError("task dependency graph contains a cycle")
+            if key in visited:
+                return
+            visiting.add(key)
+            for dependency in graph.get(key, ()):
+                visit(dependency)
+            visiting.remove(key)
+            visited.add(key)
+        for key in graph:
+            visit(key)
+
         principals = {item[1] for item in prepared}
         if len(principals) > 1:
             raise ValueError("dependencies cannot cross owner boundaries")
