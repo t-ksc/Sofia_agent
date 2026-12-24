@@ -471,7 +471,7 @@ class SQLiteJobStore:
                 "Worker lease expired; execution outcome is uncertain."
             )
         )
-        if eligible:
+        if job["status"] == "failed" and uncertain:
             classification = "needs_reconciliation"
         elif job["status"] == "completed":
             classification = "completed"
@@ -502,7 +502,7 @@ class SQLiteJobStore:
             if isinstance(receipt, dict):
                 state = "completed" if receipt.get("completed") is True else "agent_failed"
             elif step_id in uncertain:
-                state = "uncertain"
+                state = "uncertain" if job["status"] == "failed" else "in_progress"
             else:
                 state = "not_started"
             step_states.append({
@@ -512,6 +512,7 @@ class SQLiteJobStore:
                 "name": str(item.get("name", ""))[:200],
                 "role": str(item.get("role", ""))[:100],
                 "state": state,
+                "summary": str(receipt.get("summary", ""))[:3000] if isinstance(receipt, dict) else None,
             })
         return {
             "id": job_id,
