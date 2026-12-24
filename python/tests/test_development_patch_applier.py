@@ -124,6 +124,7 @@ def test_snapshot_excludes_secret_files(tmp_path):
     assert not (workspace / ".env.production").exists()
     assert not (workspace / "credentials.json").exists()
     assert not (workspace / "private.pem").exists()
+    assert not (workspace / ".env.production").exists()
     IsolatedPatchApplier.cleanup(result)
 
 
