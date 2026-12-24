@@ -121,6 +121,14 @@ class SandboxedValidationExecutor:
         workspace = Path(workspace_root).resolve(strict=True)
         if not workspace.is_dir():
             raise DevelopmentWorkspaceError("Validation workspace must be a directory")
+        try:
+            workspace.relative_to(self.source_root)
+        except ValueError:
+            pass
+        else:
+            raise DevelopmentWorkspaceError(
+                "Validation workspace must not be inside the source repository"
+            )
         if timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be positive")
 
