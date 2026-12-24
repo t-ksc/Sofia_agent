@@ -843,3 +843,69 @@ def test_run_usage_api_is_authenticated_and_owner_scoped(tmp_path):
         api_principal_id="different-owner", state_dir=str(state),
     )))
     assert other.get("/v1/runs/run-1/usage", headers=auth()).json()["requests"] == 0
+
+
+def test_job_usage_api_aggregates_agent_and_provider_breakdowns_owner_scoped(tmp_path):
+    import asyncio
+    from sofia_runtime.usage import ProviderUsage, SQLiteProviderUsageLedger
+
+    jobs = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+    job = asyncio.run(jobs.submit(
+        "run the research army", principal_id="test-owner",
+        payload={"kind": "army_execution", "army_id": "army-one"},
+    ))
+    ledger = SQLiteProviderUsageLedger(str(tmp_path / "provider-usage.sqlite3"))
+
+    async def seed():
+        records = [
+            ProviderUsage(
+                principal_id="test-owner", idempotency_key="req-research",
+                provider="provider-a", model="model-research",
+                run_id=f"{job['id']}:army:0", agent_id="researcher",
+                input_tokens=100, output_tokens=20, total_tokens=120,
+                cost_amount="0.01", cost_currency="USD",
+            ),
+            ProviderUsage(
+                principal_id="test-owner", idempotency_key="req-writer",
+                provider="provider-b", model="model-writing",
+                run_id=f"{job['id']}:army:1", agent_id="writer",
+                input_tokens=50, output_tokens=25, total_tokens=75,
+                cost_amount="0.02", cost_currency="USD",
+            ),
+            ProviderUsage(
+                principal_id="test-owner", idempotency_key="req-supervisor",
+                provider="provider-a", model="model-research",
+                run_id=f"{job['id']}:army:supervision", agent_id="commander",
+                input_tokens=30, output_tokens=10, total_tokens=40,
+            ),
+        ]
+        for record in records:
+            assert await ledger.record(record)
+
+    asyncio.run(seed())
+    client = TestClient(create_app(
+        settings(state_dir=str(tmp_path)), job_store=jobs,
+    ))
+    assert client.get(f"/v1/jobs/{job['id']}/usage").status_code == 401
+    response = client.get(f"/v1/jobs/{job['id']}/usage", headers=auth())
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["requests"] == 3
+    assert payload["run_count"] == 3
+    assert {item["agent_id"] for item in payload["agents"]} == {
+        "researcher", "writer", "commander",
+    }
+    assert {item["model"] for item in payload["provider_models"]} == {
+        "model-research", "model-writing",
+    }
+    assert payload["reported_costs_by_currency"] == [
+        {"currency": "USD", "amount": "0.03"}
+    ]
+    assert payload["cost_is_complete"] is False
+
+    other = TestClient(create_app(settings(
+        api_principal_id="other-owner", state_dir=str(tmp_path / "other"),
+    ), job_store=jobs))
+    assert other.get(
+        f"/v1/jobs/{job['id']}/usage", headers=auth(),
+    ).status_code == 404
