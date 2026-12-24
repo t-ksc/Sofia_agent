@@ -64,7 +64,7 @@ class PatchProposalValidator:
         if (
             name in cls._SENSITIVE_NAMES
             or name.startswith(cls._SENSITIVE_PREFIXES)
-            or name.endswith(cls._SENSITIVE_SUFFIXES)
+            or name.endswith(tuple(cls._SENSITIVE_SUFFIXES))
         ):
             raise PatchProposalError("Patch path targets a sensitive file")
         if name in cls._PROTECTED_NAMES or lower.startswith(cls._PROTECTED_PREFIXES):
@@ -87,7 +87,7 @@ class PatchProposalValidator:
             if not isinstance(edit, Mapping):
                 raise PatchProposalError("Each patch edit must be an object")
             operation = edit.get("operation")
-            if operation not in self._OPERATIONS:
+            if not isinstance(operation, str) or operation not in self._OPERATIONS:
                 raise PatchProposalError("Unsupported patch operation")
             path = self._validate_path(edit.get("path"))
             if path in seen:
@@ -115,7 +115,10 @@ class PatchProposalValidator:
                 raise PatchProposalError("Create/update edits require UTF-8 text content")
             if "\x00" in content:
                 raise PatchProposalError("Binary/NUL-containing patch content is not supported")
-            encoded = content.encode("utf-8")
+            try:
+                encoded = content.encode("utf-8")
+            except UnicodeEncodeError as exc:
+                raise PatchProposalError("Patch content must be valid UTF-8 text") from exc
             if len(encoded) > self.max_file_bytes:
                 raise PatchProposalError("Patch file content exceeds the size limit")
             total_bytes += len(encoded)
