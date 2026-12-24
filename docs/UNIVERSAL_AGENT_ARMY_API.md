@@ -68,3 +68,17 @@ step also carries `parent_army_id` and `depth`. The legacy root-level
 `max_concurrency` field remains for compatibility. A future scheduler must
 enforce each army's limit independently; these plan fields describe limits and
 do not themselves execute or schedule work.
+
+
+## Safe retry semantics
+
+Both `POST /v1/jobs` and `POST /v1/armies/:id/execute` accept an optional
+`idempotency_key` (1–128 non-whitespace characters). Keys are scoped to the
+authenticated principal. Repeating the same key with the same task and payload
+returns the original durable job instead of enqueueing duplicate work. Reusing
+a key for a different task or payload returns HTTP 409. Requests without a key
+retain the existing create-a-new-job behavior.
+
+This protects submission retries from creating duplicate queue entries. It does
+not make external side effects exactly-once: expired worker leases remain
+uncertain and require explicit owner reconciliation before requeue.
