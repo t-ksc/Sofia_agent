@@ -1,6 +1,8 @@
 import asyncio
 
-from sofia_runtime.jobs import SQLiteJobStore
+import pytest
+
+from sofia_runtime.jobs import IdempotencyConflictError, SQLiteJobStore
 
 
 def test_sqlite_jobs_claim_finish_and_owner_scoped_cancel(tmp_path) -> None:
@@ -248,3 +250,48 @@ def test_get_owned_hides_jobs_from_other_principals(tmp_path) -> None:
             raise AssertionError("Missing jobs must remain indistinguishable from unowned jobs")
     asyncio.run(scenario())
 
+
+
+
+def test_job_submission_is_idempotent_per_owner_and_rejects_key_reuse(tmp_path):
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        first, duplicate = await asyncio.gather(
+            store.submit(
+                "run analysis", principal_id="owner-a",
+                payload={"kind": "army_execution", "army_id": "army-a"},
+                idempotency_key="request-123",
+            ),
+            store.submit(
+                "run analysis", principal_id="owner-a",
+                payload={"army_id": "army-a", "kind": "army_execution"},
+                idempotency_key="request-123",
+            ),
+        )
+        assert first["id"] == duplicate["id"]
+        assert first["idempotency_key"] == "request-123"
+        assert len(await store.list(principal_id="owner-a")) == 1
+
+        with pytest.raises(IdempotencyConflictError):
+            await store.submit(
+                "different task", principal_id="owner-a",
+                payload={"kind": "army_execution", "army_id": "army-a"},
+                idempotency_key="request-123",
+            )
+
+        other_owner = await store.submit(
+            "run analysis", principal_id="owner-b",
+            payload={"kind": "army_execution", "army_id": "army-a"},
+            idempotency_key="request-123",
+        )
+        assert other_owner["id"] != first["id"]
+    asyncio.run(scenario())
+
+
+def test_idempotency_key_validation(tmp_path):
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        for key in ("", "   ", "x" * 129):
+            with pytest.raises(ValueError, match="idempotency_key"):
+                await store.submit("task", principal_id="owner", idempotency_key=key)
+    asyncio.run(scenario())
