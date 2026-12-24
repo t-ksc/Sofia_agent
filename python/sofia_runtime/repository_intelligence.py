@@ -7,6 +7,17 @@ from pathlib import Path
 from typing import Any
 
 _MARKER = re.compile(r"\b(TODO|FIXME|HACK)\b[: ]?(.*)", re.IGNORECASE)
+_SECRET_VALUE = re.compile(
+    r"(?i)\b(api[_-]?key|access[_-]?token|token|secret|password|passwd|authorization)"
+    r"\b\s*[:=]\s*([^\s,;]+)"
+)
+_TEST_NAME = re.compile(
+    r"(^test_.*\.py$|.*_test\.py$|.*\.test\.[^.]+$|.*\.spec\.[^.]+$)", re.IGNORECASE
+)
+_PROJECT_MANIFESTS = {
+    "pyproject.toml", "package.json", "cargo.toml", "go.mod", "requirements.txt",
+    "poetry.lock", "pnpm-lock.yaml", "package-lock.json", "yarn.lock",
+}
 _SKIP_DIRS = {
     ".git", ".hg", ".svn", ".venv", "venv", "__pycache__", "node_modules",
     "dist", "build", "target", ".next", ".turbo", ".pytest_cache", ".mypy_cache",
@@ -35,8 +46,14 @@ def _is_sensitive_name(name: str) -> bool:
 class RepositoryScanner:
     """Read-only, bounded scanner. It never follows symlinks or executes repository code."""
 
-    def __init__(self, *, max_files: int = 2_000, max_file_bytes: int = 256_000,
-                 max_total_bytes: int = 8_000_000, max_findings: int = 100) -> None:
+    def __init__(
+        self,
+        *,
+        max_files: int = 2_000,
+        max_file_bytes: int = 256_000,
+        max_total_bytes: int = 8_000_000,
+        max_findings: int = 100,
+    ) -> None:
         if min(max_files, max_file_bytes, max_total_bytes, max_findings) <= 0:
             raise ValueError("scanner limits must be positive")
         self.max_files = max_files
@@ -77,8 +94,9 @@ class RepositoryScanner:
                         truncated = True
                         continue
                     raw = path.read_bytes()
-                except (OSError, PermissionError):
+                except OSError:
                     continue
+
                 scanned_files += 1
                 total_bytes += len(raw)
                 language = path.suffix.lower().lstrip(".")
@@ -90,6 +108,7 @@ class RepositoryScanner:
                     test_files += 1
                 elif language in {"py", "pyi", "ts", "tsx", "js", "jsx", "rs", "go"}:
                     source_files += 1
+
                 try:
                     source = raw.decode("utf-8")
                 except UnicodeDecodeError:
@@ -101,7 +120,7 @@ class RepositoryScanner:
                     if len(findings) >= self.max_findings:
                         truncated = True
                         break
-                    summary = _SECRET_VALUE.sub(r"\\1=[REDACTED]", match.group(2).strip())
+                    summary = _SECRET_VALUE.sub(r"\1=[REDACTED]", match.group(2).strip())
                     findings.append({
                         "kind": match.group(1).upper(),
                         "path": relative,
