@@ -28,6 +28,11 @@ so callers do not mistake declarative fields for active runtime controls.
   closure, and the bounded report window. Checkpoints are capped at 256 KB;
   completed reports are not replayed as instructions. Recovery still requires
   explicit owner reconciliation before a lease-expired job can be requeued.
+- Automatic job retries are restricted to an explicit `SafeRetryableJobError`
+  that callers may raise only when no external side effect was committed.
+  Retries are capped at three total attempts with bounded backoff. Timeouts,
+  permission/validation failures, unknown exceptions, and lease expiry are not
+  automatically retried; uncertain outcomes require reconciliation.
 - A root commander performs a bounded final supervision pass; limited rework
   and final supervision are also bounded. The durable job lifecycle completion
   is reported separately from the supervisor's `task_status` (`complete`,
