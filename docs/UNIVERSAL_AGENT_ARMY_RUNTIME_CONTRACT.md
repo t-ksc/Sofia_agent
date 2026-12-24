@@ -28,6 +28,8 @@ so callers do not mistake declarative fields for active runtime controls.
   closure, and the bounded report window. Checkpoints are capped at 256 KB;
   completed reports are not replayed as instructions. Recovery still requires
   explicit owner reconciliation before a lease-expired job can be requeued.
+  The authenticated `POST /v1/jobs/{job_id}/requeue-after-reconciliation`
+  endpoint requires the owner to confirm no side effects and provide a note.
 - Automatic job retries are restricted to an explicit `SafeRetryableJobError`
   that callers may raise only when no external side effect was committed.
   Retries are capped at three total attempts with bounded backoff. Timeouts,
