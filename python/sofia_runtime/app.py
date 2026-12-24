@@ -518,7 +518,7 @@ def create_app(
         authorization: str | None = Header(default=None),
         max_proposals: int = Query(default=25, ge=1, le=50),
     ) -> dict[str, Any]:
-        """Convert bounded repository markers into idempotent, owner-approved proposals."""
+        """Convert bounded repository signals into idempotent, owner-approved proposals."""
         principal_id = authenticated_principal(authorization)
         if not runtime_settings.tool_root.strip():
             raise HTTPException(status_code=503, detail="Repository scan root is not configured")
@@ -531,10 +531,35 @@ def create_app(
                 status_code=422, detail="Repository scan could not be completed",
             ) from exc
 
-        findings = report["findings"]
-        selected_findings = findings[:max_proposals]
+        candidates: list[dict[str, Any]] = [
+            {"candidate_type": "marker", "finding": finding}
+            for finding in report["findings"]
+        ]
+        if report["source_files"] > 0 and report["test_files"] == 0:
+            candidates.append({"candidate_type": "test-coverage"})
+        selected_candidates = candidates[:max_proposals]
         proposals = []
-        for finding in selected_findings:
+        for candidate in selected_candidates:
+            if candidate["candidate_type"] == "test-coverage":
+                identity = f"{report['root_name']}:no-conventional-test-files"
+                idempotency_key = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+                proposals.append(await get_development_store().propose(
+                    owner_id=principal_id,
+                    source="repository-scan",
+                    title="Assess automated test coverage",
+                    description=(
+                        "The bounded repository scan found source files but no conventional "
+                        "test files. Verify the project's test conventions, identify critical "
+                        "untested paths, and propose focused regression tests. This is a "
+                        "heuristic, not proof that the project has no tests."
+                    ),
+                    risk="medium",
+                    requires_approval=True,
+                    idempotency_key=f"test-coverage:{idempotency_key}",
+                ))
+                continue
+
+            finding = candidate["finding"]
             identity = (
                 f"{report['root_name']}:{finding['kind']}:{finding['path']}:"
                 f"{finding['line']}:{finding['summary']}"
@@ -563,11 +588,17 @@ def create_app(
             "scan": {
                 "root_name": report["root_name"],
                 "scanned_files": report["scanned_files"],
+                "language_counts": report["language_counts"],
+                "source_files": report["source_files"],
+                "test_files": report["test_files"],
+                "test_coverage_signal": report["test_coverage_signal"],
+                "project_manifests": report["project_manifests"],
                 "truncated": report["truncated"],
             },
-            "finding_count": len(findings),
+            "finding_count": len(report["findings"]),
+            "candidate_count": len(candidates),
             "proposal_count": len(proposals),
-            "truncated": report["truncated"] or len(findings) > max_proposals,
+            "truncated": report["truncated"] or len(candidates) > max_proposals,
             "proposals": proposals,
             "approval_required": True,
             "execution_started": False,
