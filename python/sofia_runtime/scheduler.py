@@ -13,6 +13,7 @@ class AgentCandidate:
     role: str
     active: bool = True
     heartbeat_age_seconds: float | None = None
+    labels: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +45,7 @@ class AgentScheduler:
         scope: str,
         required_capabilities: tuple[str, ...] = (),
         required_effects: tuple[Effect, ...] = (),
+        required_labels: tuple[str, ...] = (),
         preferred_role: str | None = None,
         max_agent_load: int = 64,
     ) -> AgentSelection:
@@ -53,6 +55,8 @@ class AgentScheduler:
         for candidate in candidates:
             load = max(0, int(loads.get(candidate.agent_id, 0)))
             if not candidate.active or load >= max_agent_load:
+                continue
+            if not set(required_labels).issubset(candidate.labels):
                 continue
             age = candidate.heartbeat_age_seconds
             if age is not None and age > self.stale_after_seconds:
