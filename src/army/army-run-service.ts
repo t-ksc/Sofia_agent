@@ -6,6 +6,7 @@ import type { ArmyDefinition } from "./types.js";
 import type { ArmyMemberReport, ArmyRunRecord, ArmyRunRepository, PublicArmyRunRecord } from "./army-run-types.js";
 
 const MAX_EXECUTION_MEMBERS = 8;
+const MAX_CONCURRENT_ARMY_RUNS = 4;
 const POLL_INTERVAL_MS = 500;
 
 function sleep(ms: number): Promise<void> {
@@ -160,6 +161,12 @@ export class ArmyRunService {
   }
 
   private async drive(runId: string, ownerId: string, recovering = false): Promise<void> {
+    if (this.active.has(runId)) return;
+    while (this.active.size >= MAX_CONCURRENT_ARMY_RUNS) {
+      const waiting = await this.repository.get(ownerId, runId);
+      if (!waiting || terminal(waiting.status)) return;
+      await sleep(POLL_INTERVAL_MS);
+    }
     if (this.active.has(runId)) return;
     this.active.add(runId);
     let childToCancel: string | undefined;
