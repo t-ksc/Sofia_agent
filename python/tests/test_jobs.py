@@ -125,8 +125,8 @@ class _FakeBrain:
     def __init__(self):
         self.calls = []
 
-    async def run(self, task, *, principal_id=None, run_id=None, cancelled=None):
-        self.calls.append((task, principal_id, run_id, cancelled))
+    async def run(self, task, *, principal_id=None, capability_scope="default", run_id=None, cancelled=None):
+        self.calls.append((task, principal_id, capability_scope, run_id, cancelled))
         return _FakeBrainResult()
 
 
@@ -155,8 +155,8 @@ def test_durable_worker_executes_brain_and_persists_result(tmp_path) -> None:
         persisted = await store.get(job["id"])
         assert outcome and outcome["state"] == "finished"
         assert persisted["status"] == "completed"
-        assert brain.calls[0][0:3] == ("build feature", "owner", job["id"])
-        assert brain.calls[0][3] is not None
+        assert brain.calls[0][0:4] == ("build feature", "owner", "default", job["id"])
+        assert brain.calls[0][4] is not None
         assert await worker.run_once() is None
     asyncio.run(scenario())
 
@@ -165,7 +165,7 @@ def test_durable_worker_marks_failed_brain_run_failed(tmp_path) -> None:
     from sofia_runtime.worker import DurableWorker
 
     class FailedBrain:
-        async def run(self, task, *, principal_id=None, run_id=None, cancelled=None):
+        async def run(self, task, *, principal_id=None, capability_scope="default", run_id=None, cancelled=None):
             return _FakeBrainResult(completed=False, summary="execution failed")
 
     async def scenario():
@@ -188,7 +188,7 @@ def test_durable_worker_propagates_owner_cancellation_to_brain(tmp_path) -> None
         def __init__(self):
             self.started = asyncio.Event()
 
-        async def run(self, task, *, principal_id=None, run_id=None, cancelled=None):
+        async def run(self, task, *, principal_id=None, capability_scope="default", run_id=None, cancelled=None):
             self.started.set()
             await cancelled.wait()
             return _FakeBrainResult(completed=False, summary="Run cancelled")
@@ -206,4 +206,30 @@ def test_durable_worker_propagates_owner_cancellation_to_brain(tmp_path) -> None
         persisted = await store.get(job["id"])
         assert outcome and outcome["state"] == "finished"
         assert persisted["status"] == "cancelled"
+    asyncio.run(scenario())
+
+
+
+def test_submit_many_is_atomic_and_preserves_job_ownership(tmp_path) -> None:
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        try:
+            await store.submit_many([
+                {"task": "valid", "principal_id": "owner", "payload": {"agent_principal_id": "agent-a"}},
+                {"task": "   ", "principal_id": "owner", "payload": {}},
+            ])
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Expected invalid batch to fail")
+        assert await store.list(principal_id="owner") == []
+
+        records = await store.submit_many([
+            {"task": "agent work", "principal_id": "owner",
+             "payload": {"agent_principal_id": "agent-a", "capability_scope": "repo-a"}},
+        ])
+        assert len(records) == 1
+        assert records[0]["principal_id"] == "owner"
+        assert records[0]["payload"]["agent_principal_id"] == "agent-a"
+        assert records[0]["payload"]["capability_scope"] == "repo-a"
     asyncio.run(scenario())
