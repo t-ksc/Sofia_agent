@@ -53,6 +53,21 @@ class AgentMessageBusTests(unittest.TestCase):
         )
         self.assertEqual(len(received), 1)
 
+    def test_idempotency_key_cannot_be_reused_for_different_payload(self):
+        first = self.send()
+        with self.assertRaisesRegex(AgentMessageError, "different message"):
+            self.bus.send(
+                tenant_id="tenant-1", army_id="army-1", run_id="run-1",
+                sender_id="agent-a", recipient_id="agent-b",
+                payload={"summary": "different content"}, idempotency_key="step-1",
+            )
+        received = self.bus.receive(
+            tenant_id="tenant-1", army_id="army-1", run_id="run-1",
+            sender_id="agent-a", recipient_id="agent-b",
+        )
+        self.assertEqual([item["message_id"] for item in received], [first])
+        self.assertEqual(received[0]["payload"]["summary"], "finished")
+
     def test_wrong_tenant_army_run_or_recipient_cannot_read_message(self):
         self.send()
         for values in (
