@@ -39,6 +39,7 @@ class ArmyUpdateRequest(BaseModel):
 class ApprovalDecisionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     approve: bool
+    input_hash: str = Field(pattern=r"^[a-fA-F0-9]{64}$")
 
 
 class ArmyExecuteRequest(BaseModel):
@@ -417,7 +418,7 @@ def create_app(
         if persistent_approvals is None:
             raise HTTPException(status_code=404, detail="Persistent approval inbox is not configured")
         changed = await persistent_approvals.decide(
-            approval_id, principal_id, approve=body.approve,
+            approval_id, principal_id, input_hash=body.input_hash, approve=body.approve,
         )
         if not changed:
             raise HTTPException(status_code=404, detail="Pending approval not found or expired")
