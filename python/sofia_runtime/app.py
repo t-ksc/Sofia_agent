@@ -20,6 +20,7 @@ from .events import SQLiteRunEventStore
 from .jobs import SQLiteJobStore
 from .model import create_brain
 from .runtime import compose_project_gateway
+from .browser import PlaywrightBrowserRuntime
 from .sandbox import BubblewrapProcessRunner
 from .security import ExecutionPolicy, load_policy_from_env
 from .tools import ApprovalHandler, AuditSink, RegistryToolGateway
@@ -77,6 +78,12 @@ def create_app(
     persistent_approvals = None
     process_runner = None
     effective_tool_policy = tool_policy or load_policy_from_env()
+    if browser_runtime is None and runtime_settings.browser_proxy_url.strip():
+        browser_runtime = PlaywrightBrowserRuntime(
+            proxy_url=runtime_settings.browser_proxy_url,
+            egress_proxy_verified=runtime_settings.browser_egress_proxy_verified,
+            headless=runtime_settings.browser_headless,
+        )
     if runtime_settings.sandbox_enabled:
         if gateway is not None:
             raise ValueError("SOFIA_SANDBOX_ENABLED requires Sofia to compose the project gateway from SOFIA_TOOL_ROOT")
