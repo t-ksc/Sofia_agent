@@ -518,6 +518,56 @@ class SQLiteJobStore:
             return [self.get_sync(row["id"]) for row in rows]
         return await asyncio.to_thread(read)
 
+    async def dependency_status(
+        self, *, principal_id: str, job_ids: list[str],
+    ) -> dict[str, dict[str, Any]]:
+        """Return dependency readiness for owner-scoped jobs without exposing other owners."""
+        owner = principal_id.strip()
+        if not owner:
+            raise ValueError("principal_id is required")
+        if not job_ids:
+            return {}
+        if len(job_ids) > 500:
+            raise ValueError("dependency status query is limited to 500 jobs")
+        identifiers = tuple(dict.fromkeys(job_ids))
+        placeholders = ",".join("?" for _ in identifiers)
+
+        def read() -> dict[str, dict[str, Any]]:
+            with self._connect() as db:
+                rows = db.execute(
+                    f"""SELECT child.id AS job_id, parent.status AS dependency_status
+                        FROM sofia_jobs AS child
+                        JOIN sofia_job_dependencies AS dep ON dep.job_id=child.id
+                        JOIN sofia_jobs AS parent ON parent.id=dep.depends_on_job_id
+                        WHERE child.principal_id=? AND child.id IN ({placeholders})
+                          AND parent.principal_id=child.principal_id""",
+                    (owner, *identifiers),
+                ).fetchall()
+                owned = {
+                    row["id"] for row in db.execute(
+                        f"SELECT id FROM sofia_jobs WHERE principal_id=? AND id IN ({placeholders})",
+                        (owner, *identifiers),
+                    ).fetchall()
+                }
+            result = {
+                job_id: {"total": 0, "completed": 0, "failed": 0, "waiting": 0, "ready": True}
+                for job_id in owned
+            }
+            for row in rows:
+                item = result[row["job_id"]]
+                item["total"] += 1
+                state = row["dependency_status"]
+                if state == "completed":
+                    item["completed"] += 1
+                elif state in ("failed", "cancelled"):
+                    item["failed"] += 1
+                else:
+                    item["waiting"] += 1
+            for item in result.values():
+                item["ready"] = item["waiting"] == 0 and item["failed"] == 0
+            return result
+        return await asyncio.to_thread(read)
+
     async def active_loads(self, *, principal_id: str) -> dict[str, int]:
         """Return exact queued/running job counts by trusted execution principal."""
         owner = principal_id.strip()
