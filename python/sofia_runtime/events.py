@@ -79,11 +79,9 @@ class SQLiteRunEventStore:
                     PRIMARY KEY(run_id, principal_id)
                 )
             """)
-            # A process restart invalidates in-memory execution state. Preserve the
-            # last durable checkpoint as interrupted; never imply resumability.
-            db.execute(
-                "UPDATE sofia_run_checkpoints SET status='interrupted' WHERE status='running'"
-            )
+            # Store construction is not proof of process death: API handlers and
+            # multiple workers may open the same database while a run is active.
+            # Job leases own crash detection; never mutate live checkpoints here.
 
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.database, timeout=15, isolation_level=None)
