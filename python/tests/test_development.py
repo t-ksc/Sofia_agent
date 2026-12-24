@@ -84,6 +84,12 @@ async def test_expired_worker_lease_is_reclaimed(tmp_path):
     import time
     time.sleep(0.01)
 
+    assert await store.heartbeat(
+        task["id"], worker_id="worker-a", lease_seconds=1,
+    ) is False
+    with pytest.raises(DevelopmentTaskError):
+        await store.finish(task["id"], worker_id="worker-a", result={"stale": True})
+
     second = await store.claim_next(worker_id="worker-b")
     assert second is not None
     assert second["id"] == task["id"]
