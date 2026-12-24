@@ -59,6 +59,14 @@ class SQLiteJobStore:
                 db.execute("ALTER TABLE sofia_jobs ADD COLUMN reconciled_by TEXT")
             if "reconciliation_note" not in columns:
                 db.execute("ALTER TABLE sofia_jobs ADD COLUMN reconciliation_note TEXT")
+            if "retry_safe" not in columns:
+                db.execute("ALTER TABLE sofia_jobs ADD COLUMN retry_safe INTEGER NOT NULL DEFAULT 0")
+            if "max_attempts" not in columns:
+                db.execute("ALTER TABLE sofia_jobs ADD COLUMN max_attempts INTEGER NOT NULL DEFAULT 1")
+            if "attempt_count" not in columns:
+                db.execute("ALTER TABLE sofia_jobs ADD COLUMN attempt_count INTEGER NOT NULL DEFAULT 0")
+            if "next_attempt_at" not in columns:
+                db.execute("ALTER TABLE sofia_jobs ADD COLUMN next_attempt_at REAL")
             db.execute("CREATE INDEX IF NOT EXISTS sofia_jobs_status_created ON sofia_jobs(status, created_at)")
             db.execute("""
                 CREATE TABLE IF NOT EXISTS sofia_job_dependencies (
@@ -71,7 +79,14 @@ class SQLiteJobStore:
             db.execute("CREATE INDEX IF NOT EXISTS sofia_job_dependencies_parent ON sofia_job_dependencies(depends_on_job_id)")
 
     async def submit(self, task: str, *, principal_id: str | None = None,
-                     payload: dict[str, Any] | None = None) -> dict[str, Any]:
+                     payload: dict[str, Any] | None = None, retry_safe: bool = False,
+                     max_attempts: int = 1) -> dict[str, Any]:
+        if not isinstance(retry_safe, bool):
+            raise ValueError("retry_safe must be a boolean")
+        if not isinstance(max_attempts, int) or isinstance(max_attempts, bool) or not 1 <= max_attempts <= 10:
+            raise ValueError("max_attempts must be between 1 and 10")
+        if max_attempts > 1 and not retry_safe:
+            raise ValueError("automatic retries require explicit retry_safe=True")
         if not task.strip():
             raise ValueError("Task must not be empty")
         now, job_id = time.time(), str(uuid.uuid4())
@@ -79,8 +94,8 @@ class SQLiteJobStore:
             with self._connect() as db:
                 db.execute("BEGIN IMMEDIATE")
                 db.execute(
-                    "INSERT INTO sofia_jobs(id,status,task,principal_id,created_at,updated_at,payload_json) VALUES(?,?,?,?,?,?,?)",
-                    (job_id, "queued", task, principal_id, now, now, json.dumps(payload or {})),
+                    "INSERT INTO sofia_jobs(id,status,task,principal_id,created_at,updated_at,payload_json,retry_safe,max_attempts) VALUES(?,?,?,?,?,?,?,?,?)",
+                    (job_id, "queued", task, principal_id, now, now, json.dumps(payload or {}), int(retry_safe), max_attempts),
                 )
                 db.commit()
             return self.get_sync(job_id)
@@ -120,9 +135,16 @@ class SQLiteJobStore:
             prepared.append((
                 task, item.get("principal_id"), execution_principal_id, capability_scope,
                 json.dumps(payload, separators=(",", ":"), default=str), task_key, tuple(dependencies),
+                item.get("retry_safe", False), item.get("max_attempts", 1),
             ))
 
-        for _task, _principal, _execution, _scope, _payload, task_key, dependencies in prepared:
+        for _task, _principal, _execution, _scope, _payload, task_key, dependencies, retry_safe, max_attempts in prepared:
+            if not isinstance(retry_safe, bool):
+                raise ValueError("retry_safe must be a boolean")
+            if not isinstance(max_attempts, int) or isinstance(max_attempts, bool) or not 1 <= max_attempts <= 10:
+                raise ValueError("max_attempts must be between 1 and 10")
+            if max_attempts > 1 and not retry_safe:
+                raise ValueError("automatic retries require explicit retry_safe=True")
             if dependencies and task_key is None:
                 raise ValueError("tasks with dependencies must define task_key")
             if len(dependencies) != len(set(dependencies)) or (task_key and task_key in dependencies):
@@ -163,9 +185,10 @@ class SQLiteJobStore:
                        VALUES(?,'queued',?,?,?,?,?,?,?)""",
                     [
                         (job_id, task, principal_id, execution_principal_id,
-                         capability_scope, now, now, payload_json)
+                         capability_scope, now, now, payload_json, int(retry_safe), max_attempts)
                         for job_id, (task, principal_id, execution_principal_id,
-                                     capability_scope, payload_json, _task_key, _dependencies)
+                                     capability_scope, payload_json, _task_key, _dependencies,
+                                     retry_safe, max_attempts)
                         in zip(identifiers, prepared, strict=True)
                     ],
                 )
@@ -232,11 +255,11 @@ class SQLiteJobStore:
                         break
                 row = db.execute(
                     """SELECT j.id FROM sofia_jobs j
-                       WHERE j.status='queued' AND NOT EXISTS (
+                       WHERE j.status='queued' AND (j.next_attempt_at IS NULL OR j.next_attempt_at<=?) AND NOT EXISTS (
                          SELECT 1 FROM sofia_job_dependencies d
                          JOIN sofia_jobs p ON p.id=d.depends_on_job_id
                          WHERE d.job_id=j.id AND p.status<>'completed'
-                       ) ORDER BY j.created_at,j.id LIMIT 1"""
+                       ) ORDER BY j.created_at,j.id LIMIT 1""", (now,)
                 ).fetchone()
                 if row is None:
                     # Persist expired-lease transitions and dependency failure propagation
@@ -245,7 +268,7 @@ class SQLiteJobStore:
                     return None
                 cursor = db.execute(
                     """UPDATE sofia_jobs SET status='running',lease_owner=?,lease_expires_at=?,
-                       updated_at=?,error=NULL WHERE id=? AND status='queued'""",
+                       updated_at=?,error=NULL,attempt_count=attempt_count+1 WHERE id=? AND status='queued'""",
                     (worker_id, now + lease_seconds, now, row["id"]),
                 )
                 if cursor.rowcount != 1:
@@ -328,22 +351,45 @@ class SQLiteJobStore:
         return await asyncio.to_thread(write)
 
     async def finish(self, job_id: str, *, worker_id: str, result: Any = None,
-                     error: str | None = None) -> bool:
+                     error: str | None = None, retryable: bool = False) -> bool:
         now = time.time()
         status = "failed" if error else "completed"
         def write() -> bool:
             with self._connect() as db:
                 db.execute("BEGIN IMMEDIATE")
-                cursor = db.execute(
-                    """UPDATE sofia_jobs SET
-                       status=CASE WHEN cancel_requested_at IS NOT NULL THEN 'cancelled' ELSE ? END,
-                       result_json=?,error=CASE WHEN cancel_requested_at IS NOT NULL
-                         THEN 'Cancellation requested; worker stopped' ELSE ? END,updated_at=?,
-                       lease_owner=NULL,lease_expires_at=NULL
-                       WHERE id=? AND status='running' AND lease_owner=? AND lease_expires_at>?""",
-                    (status, json.dumps(result, default=str) if result is not None else None,
-                     error, now, job_id, worker_id, now),
+                row = db.execute(
+                    """SELECT retry_safe,max_attempts,attempt_count,cancel_requested_at
+                       FROM sofia_jobs WHERE id=? AND status='running'
+                       AND lease_owner=? AND lease_expires_at>?""",
+                    (job_id, worker_id, now),
+                ).fetchone()
+                if row is None:
+                    db.rollback()
+                    return False
+                should_retry = bool(
+                    error and retryable and row["retry_safe"]
+                    and row["attempt_count"] < row["max_attempts"]
+                    and row["cancel_requested_at"] is None
                 )
+                if should_retry:
+                    delay = min(60.0, 2.0 ** max(0, row["attempt_count"] - 1))
+                    cursor = db.execute(
+                        """UPDATE sofia_jobs SET status='queued',updated_at=?,error=?,
+                           lease_owner=NULL,lease_expires_at=NULL,next_attempt_at=?
+                           WHERE id=? AND status='running' AND lease_owner=?""",
+                        (now, error, now + delay, job_id, worker_id),
+                    )
+                else:
+                    cursor = db.execute(
+                        """UPDATE sofia_jobs SET
+                           status=CASE WHEN cancel_requested_at IS NOT NULL THEN 'cancelled' ELSE ? END,
+                           result_json=?,error=CASE WHEN cancel_requested_at IS NOT NULL
+                             THEN 'Cancellation requested; worker stopped' ELSE ? END,updated_at=?,
+                           lease_owner=NULL,lease_expires_at=NULL,next_attempt_at=NULL
+                           WHERE id=? AND status='running' AND lease_owner=? AND lease_expires_at>?""",
+                        (status, json.dumps(result, default=str) if result is not None else None,
+                         error, now, job_id, worker_id, now),
+                    )
                 db.commit()
                 return cursor.rowcount == 1
         return await asyncio.to_thread(write)
