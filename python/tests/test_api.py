@@ -744,9 +744,11 @@ def test_army_execute_endpoint_passes_bounded_allocation_request_to_job(tmp_path
 
     army_store = SQLiteArmyStore(str(tmp_path / "armies.sqlite3"))
     jobs = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+
     class WorkerStub:
         def __init__(self):
             self.army_store = army_store
+
     client = TestClient(create_app(
         settings(state_dir=str(tmp_path)), army_store=army_store,
         job_store=jobs, worker=WorkerStub(), gateway=object(),
@@ -763,7 +765,6 @@ def test_army_execute_endpoint_passes_bounded_allocation_request_to_job(tmp_path
     assert stored["payload"]["allocation"] == {
         "task_type": "research", "max_agents": 2,
     }
-
 
 
 def test_worker_executes_only_allocated_capability_agents(tmp_path):
@@ -809,6 +810,47 @@ def test_worker_executes_only_allocated_capability_agents(tmp_path):
     assert stored["result"]["plan"]["allocation"]["omitted_specialist_count"] == 1
 
 
+
+def test_rework_targets_require_army_identity_when_agent_ids_are_ambiguous():
+    from sofia_runtime.worker import _select_rework_targets
+
+    steps = [
+        {"army_id": "root", "agent_id": "analyst", "role": "researcher"},
+        {"army_id": "child", "agent_id": "analyst", "role": "writer"},
+    ]
+    assert _select_rework_targets(
+        steps, {"status": "partial", "rework_agent_ids": ["analyst"]},
+    ) == []
+    selected = _select_rework_targets(steps, {
+        "status": "partial",
+        "rework_targets": [{"army_id": "child", "agent_id": "analyst"}],
+    })
+    assert selected == [steps[1]]
+
+
+def test_rework_target_selection_deduplicates_and_caps_requests():
+    import pytest
+    from sofia_runtime.worker import _select_rework_targets
+
+    steps = [
+        {"army_id": "root", "agent_id": "one"},
+        {"army_id": "child", "agent_id": "two"},
+        {"army_id": "child", "agent_id": "three"},
+    ]
+    selected = _select_rework_targets(steps, {
+        "status": "blocked",
+        "rework_targets": [
+            {"army_id": "child", "agent_id": "two"},
+            {"army_id": "child", "agent_id": "two"},
+            {"army_id": "child", "agent_id": "three"},
+        ],
+    })
+    assert selected == steps[1:3]
+    with pytest.raises(ValueError, match="between 1 and 2"):
+        _select_rework_targets(steps, {"status": "partial"}, limit=3)
+
+
+
 def test_army_api_accepts_agent_workflow_dependencies(tmp_path):
     client = TestClient(create_app(settings(state_dir=str(tmp_path))))
     payload = _army_payload()
@@ -816,3 +858,40 @@ def test_army_api_accepts_agent_workflow_dependencies(tmp_path):
     response = client.post("/v1/armies", headers=auth(), json=payload)
     assert response.status_code == 201
     assert response.json()["definition"]["agents"][1]["depends_on_agent_ids"] == ["lead"]
+
+
+
+def test_failed_prerequisite_prevents_dependent_agent_execution(tmp_path):
+    import asyncio
+
+    from sofia_runtime.army import SQLiteArmyStore
+    from sofia_runtime.worker import DurableWorker
+
+    class FailingBrain:
+        def __init__(self):
+            self.calls = []
+
+        async def run(self, task, *, principal_id=None, run_id=None, cancelled=None):
+            self.calls.append(run_id)
+            return {"completed": False, "summary": "prerequisite failed"}
+
+    jobs = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+    armies = SQLiteArmyStore(str(tmp_path / "armies.sqlite3"))
+    brain = FailingBrain()
+    worker = DurableWorker(jobs, brain, army_store=armies, lease_seconds=9)
+    client = TestClient(create_app(
+        settings(state_dir=str(tmp_path)), job_store=jobs,
+        army_store=armies, worker=worker, gateway=object(),
+    ))
+    payload = _army_payload()
+    payload["agents"][1]["depends_on_agent_ids"] = ["lead"]
+    assert client.post("/v1/armies", headers=auth(), json=payload).status_code == 201
+    queued = client.post(
+        "/v1/armies/army-one/execute", headers=auth(),
+        json={"task": "Analyze the evidence"},
+    )
+    assert queued.status_code == 202
+    result = asyncio.run(worker.run_once())
+    assert result["state"] == "failed"
+    assert len(brain.calls) == 1
+    assert brain.calls[0].endswith(":army:0")

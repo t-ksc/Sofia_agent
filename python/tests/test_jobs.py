@@ -250,6 +250,7 @@ def test_get_owned_hides_jobs_from_other_principals(tmp_path) -> None:
 
 
 
+
 def test_job_checkpoint_is_durable_owner_scoped_and_requires_live_lease(tmp_path):
     async def scenario():
         store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
@@ -289,6 +290,7 @@ def test_army_worker_skips_checkpointed_agents_and_continues_remaining_steps(tmp
     class Brain:
         def __init__(self):
             self.calls = []
+
         async def run(self, task, *, principal_id=None, run_id=None, cancelled=None):
             self.calls.append(run_id)
             return {"completed": True, "summary": "review complete"}
@@ -312,12 +314,16 @@ def test_army_worker_skips_checkpointed_agents_and_continues_remaining_steps(tmp
         checkpoint = {
             "version": 1,
             "plan_identity": [
-                {"army_id": "root", "agent_id": "lead", "role": "commander",
-                 "objective": "Coordinate", "depends_on_agent_ids": [],
-                 "capability_labels": [], "model_profile": "default"},
-                {"army_id": "root", "agent_id": "analyst", "role": "analyst",
-                 "objective": "Analyze", "depends_on_agent_ids": [],
-                 "capability_labels": [], "model_profile": "default"},
+                {
+                    "army_id": "root", "agent_id": "lead", "role": "commander",
+                    "objective": "Coordinate", "capability_labels": [],
+                    "depends_on_agent_ids": [], "model_profile": "default",
+                },
+                {
+                    "army_id": "root", "agent_id": "analyst", "role": "analyst",
+                    "objective": "Analyze", "capability_labels": [],
+                    "depends_on_agent_ids": [], "model_profile": "default",
+                },
             ],
             "completed_agents": [{"army_id": "root", "agent_id": "lead"}],
             "reports": [{"army_id": "root", "agent_id": "lead", "summary": "lead done"}],

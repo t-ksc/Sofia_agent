@@ -14,6 +14,7 @@ from .army import ArmyConflictError, ArmyDefinition, ArmyNotFoundError, SQLiteAr
 from .army_metrics import (
     SQLiteArmyMetricsStore, build_agent_recommendations, build_capability_matches,
 )
+from .agent_message_bus import SQLiteAgentMessageBus, keyring_from_json
 from .audit import SQLiteHMACAuditSink
 from .approvals import SQLiteApprovalStore
 from .brain import PlanVerifier
@@ -137,6 +138,15 @@ def create_app(
             application.state.run_events = run_events
         return run_events
 
+    agent_message_bus = None
+    message_keyring_secret = runtime_settings.agent_message_keyring_json.get_secret_value()
+    if message_keyring_secret:
+        message_keyring = keyring_from_json(message_keyring_secret)
+        agent_message_bus = SQLiteAgentMessageBus(
+            str(Path(runtime_settings.state_dir) / "agent-messages.sqlite3"),
+            message_keyring,
+        )
+
     async def persist_brain_event(event: dict[str, Any]) -> None:
         run_id = event.get("run_id")
         if not isinstance(run_id, str) or not run_id:
@@ -188,11 +198,14 @@ def create_app(
                 store, composed_brain,
                 lease_seconds=runtime_settings.worker_lease_seconds,
                 army_store=get_army_store(),
+                message_bus=agent_message_bus,
             )
     if active_worker is not None and active_worker.store is not store:
         raise ValueError("API and DurableWorker must share the same SQLiteJobStore instance")
     if active_worker is not None and getattr(active_worker, "army_store", None) is None:
         active_worker.army_store = get_army_store()
+    if active_worker is not None and agent_message_bus is not None:
+        active_worker.message_bus = agent_message_bus
     if active_worker is not None:
         active_worker.army_metrics_store = get_army_metrics_store()
     application = FastAPI(title="Sofia Agent", version="0.5.0")
@@ -205,6 +218,7 @@ def create_app(
     application.state.brain = composed_brain
     application.state.job_store = store
     application.state.worker = active_worker
+    application.state.agent_message_bus = agent_message_bus
     application.state.run_events = run_events
     worker_stop = asyncio.Event()
     worker_task: asyncio.Task | None = None

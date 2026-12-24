@@ -10,6 +10,7 @@ from sofia_runtime.army import (
     ArmyNotFoundError,
     SQLiteArmyStore,
     build_execution_plan,
+    build_agent_allocation,
 )
 
 
@@ -165,8 +166,6 @@ def test_capability_matching_is_exact_and_handles_no_match():
 
 
 def test_dynamic_agent_allocation_keeps_commander_and_selects_only_matching_capabilities():
-    from sofia_runtime.army import build_agent_allocation
-
     steps = [
         {"army_id": "root", "agent_id": "lead", "capability_labels": ["planning"]},
         {"army_id": "root", "agent_id": "analyst", "capability_labels": ["research"]},
@@ -183,8 +182,6 @@ def test_dynamic_agent_allocation_keeps_commander_and_selects_only_matching_capa
 
 
 def test_dynamic_agent_allocation_rejects_no_match_and_invalid_limits():
-    from sofia_runtime.army import build_agent_allocation
-
     with pytest.raises(ValueError, match="no agent declares"):
         build_agent_allocation([
             {"agent_id": "lead", "capability_labels": []},
@@ -199,8 +196,6 @@ def test_dynamic_agent_allocation_rejects_no_match_and_invalid_limits():
 
 
 def test_dynamic_agent_allocation_uses_observed_performance_only_after_minimum_evidence():
-    from sofia_runtime.army import build_agent_allocation
-
     steps = [
         {"army_id": "root", "agent_id": "lead", "capability_labels": ["planning"]},
         {"army_id": "root", "agent_id": "first", "capability_labels": ["research"]},
@@ -220,8 +215,6 @@ def test_dynamic_agent_allocation_uses_observed_performance_only_after_minimum_e
 
 
 def test_dynamic_agent_allocation_is_stable_without_metrics_and_scopes_duplicate_ids_by_army():
-    from sofia_runtime.army import build_agent_allocation
-
     steps = [
         {"army_id": "root", "agent_id": "lead", "capability_labels": ["planning"]},
         {"army_id": "root", "agent_id": "same", "capability_labels": ["research"]},
@@ -230,6 +223,7 @@ def test_dynamic_agent_allocation_is_stable_without_metrics_and_scopes_duplicate
     result = build_agent_allocation(steps, "research", max_agents=3)
     assert result["selected_agent_ids"] == ["lead", "same", "same"]
     assert [item["performance_used"] for item in result["selected_specialists"]] == [False, False]
+
 
 
 def test_agent_dependencies_validate_and_order_topologically():
@@ -270,8 +264,6 @@ def test_agent_dependencies_reject_missing_self_and_cyclic_references():
 
 
 def test_agent_allocation_keeps_dependency_closure_and_execution_order():
-    from sofia_runtime.army import build_agent_allocation
-
     steps = [
         {"army_id": "root", "agent_id": "lead", "capability_labels": ["planning"]},
         {"army_id": "root", "agent_id": "analyst", "capability_labels": ["analysis"]},
