@@ -5,6 +5,11 @@ import pytest
 from sofia_runtime.sandbox import BubblewrapProcessRunner, SandboxUnavailableError
 
 
+@pytest.fixture(autouse=True)
+def _sandbox_test_non_root(monkeypatch):
+    monkeypatch.setattr("sofia_runtime.sandbox.os.geteuid", lambda: 1000)
+
+
 def _runner(tmp_path: Path) -> BubblewrapProcessRunner:
     bwrap = tmp_path / "bwrap"
     prlimit = tmp_path / "prlimit"
