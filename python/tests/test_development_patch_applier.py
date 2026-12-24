@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 from pathlib import Path
 
 import pytest
@@ -220,10 +219,7 @@ async def test_apply_from_ledger_uses_owner_approval_and_workspace_validator(tmp
         "operation": "update", "path": "module.py",
         "expected_sha256": expected, "content": "VALUE = 2\\n",
     }]}
-    normalized = PatchProposalValidator().validate(artifact)
-    artifact_digest = hashlib.sha256(json.dumps(
-        normalized, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
-    ).encode("utf-8")).hexdigest()
+    artifact_digest = PatchProposalValidator().digest(artifact)
     task = await store.propose(
         owner_id="owner-1",
         source="patch-proposal",
