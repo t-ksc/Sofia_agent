@@ -54,3 +54,26 @@ cargo test --manifest-path rust/sofia_core/Cargo.toml
 ```
 
 Do not switch Railway or remove TypeScript until all current capabilities have equivalent tests and the staging deployment passes.
+
+### Job supervision and safe recovery
+
+Use `JobSupervisor` to inspect owner-scoped jobs whose worker lease expired.
+An expired running job is marked failed with an uncertain-outcome reason and is
+never replayed automatically. Before calling `recover`, an authorized owner
+must inspect the target system, confirm that no side effect occurred, and record
+a meaningful reconciliation note. This is intentionally conservative: the
+supervisor does not infer that a timeout means an operation did not happen.
+
+```python
+from sofia_runtime.supervisor import JobSupervisor
+
+supervisor = JobSupervisor(job_store)
+report = await supervisor.inspect(owner_principal_id=owner_id)
+# After independently verifying no external side effect:
+await supervisor.recover(
+    job_id,
+    owner_principal_id=owner_id,
+    confirmed_no_side_effect=True,
+    reconciliation_note="Verified deployment provider shows no deployment created.",
+)
+```
