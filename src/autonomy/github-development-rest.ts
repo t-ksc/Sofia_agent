@@ -173,11 +173,12 @@ export function createGitHubDevelopmentRestAdapters(
             signal,
           );
         } catch (error) {
-          // Only a 404 may mean a new file. request() intentionally hides status,
-          // so use a separate explicit metadata lookup below rather than treating
-          // arbitrary API failures as absence.
+          // A 404 is the only response that permits creating a new file.
           const message = error instanceof Error ? error.message : "";
           if (!message.includes("HTTP 404")) throw error;
+        }
+        if (existing && (!existing.sha || !/^[a-f0-9]{40}$/i.test(existing.sha))) {
+          throw new Error("GitHub returned an invalid existing-file SHA.");
         }
         await request("/contents/" + encodedPath, {
           method: "PUT",
