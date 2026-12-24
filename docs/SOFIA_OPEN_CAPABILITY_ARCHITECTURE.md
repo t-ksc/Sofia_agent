@@ -35,15 +35,24 @@ capability boundary.
 capability names, exact principal/scope/effect matching, explicit approval
 decisions, and strict parent-to-child delegation intersection.
 
-The policy is intentionally a primitive. It must be composed into the existing
-Python Tool Gateway and Brain host; it does not bypass those components or
-silently enable browser, shell, desktop, network, or account integrations.
+The policy is now an optional authorization mode in the existing Python Tool
+Gateway. Pass `capability_policy=...` when constructing `RegistryToolGateway`;
+then each `ToolContext` must carry an authenticated `principal_id` and matching
+`capability_scope`. `SofiaBrain.run` accepts `principal_id` and
+`capability_scope` and propagates them to every tool call. When no capability
+policy is supplied, the existing `ExecutionPolicy` behavior is unchanged.
+
+In capability mode, explicit grants replace the global allow/deny switches for
+capability availability; explicit per-tool denies still apply. Input validation,
+approval handling, cancellation, timeouts, audit events, and tool-specific
+sandbox/network controls remain in force. This does not silently enable any
+integration: a tool must still be registered and its host adapter configured.
 
 ## Integration sequence
 
-- Integrate the policy into the Python Tool Gateway as the single authorization
-  decision point, preserving input validation, audit events, cancellation,
-  timeouts, and tool-specific sandboxing.
+- Add owner-facing grant management API with authenticated principal binding,
+  revocation, expiry, and audit history; the gateway integration is implemented
+  but grants are currently supplied by the host composition.
 - Add an owner-facing grant management API with authenticated principal
   binding, revocation, expiry, and audit history.
 - Carry the same principal and delegated grant set through Agent Army creation,
