@@ -17,6 +17,7 @@ from .events import SQLiteRunEventStore
 from .jobs import SQLiteJobStore
 from .model import create_brain
 from .tools import RegistryToolGateway
+from .worker import DurableWorker
 
 
 class RunRequest(BaseModel):
@@ -107,14 +108,24 @@ def create_app(
     if worker_poll_interval <= 0:
         raise ValueError("worker_poll_interval must be positive")
     store = job_store or (worker.store if worker is not None else None)
-    if worker is not None and worker.store is not store:
+    active_worker = worker
+    if active_worker is None and runtime_settings.worker_enabled:
+        if composed_brain is not None and gateway is not None:
+            store = store or SQLiteJobStore(
+                str(Path(runtime_settings.state_dir) / "jobs.sqlite3")
+            )
+            active_worker = DurableWorker(
+                store, composed_brain,
+                lease_seconds=runtime_settings.worker_lease_seconds,
+            )
+    if active_worker is not None and active_worker.store is not store:
         raise ValueError("API and DurableWorker must share the same SQLiteJobStore instance")
     application = FastAPI(title="Sofia Agent", version="0.5.0")
     application.state.settings = runtime_settings
     application.state.gateway = gateway
     application.state.brain = composed_brain
     application.state.job_store = store
-    application.state.worker = worker
+    application.state.worker = active_worker
     application.state.run_events = run_events
     worker_stop = asyncio.Event()
     worker_task: asyncio.Task | None = None
@@ -122,10 +133,10 @@ def create_app(
     @application.on_event("startup")
     async def start_durable_worker() -> None:
         nonlocal worker_task
-        if worker is not None:
+        if active_worker is not None:
             worker_stop.clear()
             worker_task = asyncio.create_task(
-                worker.serve(poll_interval=worker_poll_interval, stop=worker_stop),
+                active_worker.serve(poll_interval=runtime_settings.worker_poll_interval if runtime_settings.worker_enabled else worker_poll_interval, stop=worker_stop),
                 name="sofia-durable-worker",
             )
 
@@ -186,6 +197,8 @@ def create_app(
             missing.append("model_provider")
         if gateway is None:
             missing.append("tool_gateway")
+        if runtime_settings.worker_enabled and active_worker is None:
+            missing.append("durable_worker_requires_brain_and_tool_gateway")
         if composed_brain is None:
             missing.append("brain")
         return {"ready": not missing, "runtime": "python", "missing": missing}
