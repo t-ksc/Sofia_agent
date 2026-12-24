@@ -17,6 +17,7 @@ def test_gateway_blocks_unknown_tool() -> None:
     gateway = RegistryToolGateway(registry=ToolRegistry([]), policy=ExecutionPolicy())
     result = asyncio.run(gateway.execute("missing.tool", {}, ToolContext(runtime=None)))
     assert result.ok is False
+    assert result.outcome == "not_started"
     assert result.error and result.error["category"] == "tool_error"
 
 
@@ -27,6 +28,7 @@ def test_gateway_enforces_network_policy() -> None:
     gateway = RegistryToolGateway(registry=ToolRegistry([tool]), policy=ExecutionPolicy())
     result = asyncio.run(gateway.execute("browser.goto", {}, ToolContext(runtime=None)))
     assert result.ok is False
+    assert result.outcome == "not_started"
     assert result.error and result.error["category"] == "permission_error"
 
 
@@ -61,6 +63,7 @@ def test_gateway_times_out_pending_approval_without_running_tool() -> None:
     )
     result = asyncio.run(gateway.execute("workspace.write_file", {}, ToolContext(runtime=None)))
     assert not result.ok
+    assert result.outcome == "not_started"
     assert result.error and result.error["category"] == "approval_timeout"
     assert not run.called
 
@@ -129,3 +132,35 @@ def test_gateway_cancels_running_tool_when_run_is_cancelled() -> None:
         assert run.stopped.is_set()
 
     asyncio.run(scenario())
+
+
+def test_gateway_marks_read_only_failure_safe_to_retry() -> None:
+    async def fail(_input, _context):
+        raise RuntimeError("read transport failed")
+
+    tool = SofiaTool("workspace.read_file", "Read", {
+        "type": "object", "properties": {"path": {"type": "string"}},
+        "required": ["path"], "additionalProperties": False,
+    }, fail)
+    gateway = RegistryToolGateway(registry=ToolRegistry([tool]), policy=ExecutionPolicy())
+    result = asyncio.run(gateway.execute("workspace.read_file", {"path": "README.md"}, ToolContext(runtime=None)))
+    assert not result.ok
+    assert result.outcome == "safe_to_retry"
+
+
+def test_gateway_marks_failed_write_uncertain() -> None:
+    class Approve:
+        async def request(self, **_kwargs):
+            return True
+
+    async def fail(_input, _context):
+        raise RuntimeError("connection lost after write")
+
+    tool = SofiaTool("workspace.write_file", "Write", {
+        "type": "object", "properties": {"path": {"type": "string"}},
+        "required": ["path"], "additionalProperties": False,
+    }, fail, (ToolEffect.WRITE,))
+    gateway = RegistryToolGateway(registry=ToolRegistry([tool]), policy=ExecutionPolicy(), approval=Approve())
+    result = asyncio.run(gateway.execute("workspace.write_file", {"path": "output.txt"}, ToolContext(runtime=None)))
+    assert not result.ok
+    assert result.outcome == "uncertain"
