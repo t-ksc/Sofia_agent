@@ -5,6 +5,7 @@ import type { VerifiedDiscordMessage } from "./discord.js";
 import { buildDiscordSessionContext, waitForDiscordTask } from "./discord-durable-job.js";
 import type { InboundMessage } from "./types.js";
 import { messagingSessionKey } from "./session-key.js";
+import { normalizeSofiaThai } from "../../persona/sofia-persona.js";
 
 export interface DiscordChatSender {
   sendMessage(channelId: string, text: string, replyToMessageId?: string, interactionId?: string): Promise<{ messageId: string }>;
@@ -75,7 +76,7 @@ export function createDiscordSharedChatHandler(options: DiscordSharedChatHandler
             const label = result.status === "completed"
               ? "Sofia completed the task."
               : "Sofia job " + result.status + ".";
-            const response = label + "\nJob ID: " + result.id + "\n" + result.summary;
+            const response = normalizeSofiaThai(label + "\nJob ID: " + result.id + "\n" + result.summary);
             await options.sender.sendMessage(channelId, response.length > 1_700 ? response.slice(0, 1_690) + "… (truncated)" : response);
             await options.runtime.markNotificationDelivered?.(result.id);
           })
