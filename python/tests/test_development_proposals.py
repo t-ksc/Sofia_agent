@@ -125,8 +125,11 @@ def test_proposal_api_requires_authentication_and_owner_for_decisions(tmp_path):
                           headers={**headers, "X-Sofia-Owner-Token": "owner-secret"})
     assert created.status_code == 201
     proposal_id = created.json()["proposal_id"]
-    assert client.get("/v1/development/proposals", headers=headers).status_code == 200
-    assert client.get(f"/v1/development/proposals/{proposal_id}", headers=headers).status_code == 200
+    assert client.get("/v1/development/proposals", headers=headers).status_code == 403
+    owner_headers = {**headers, "X-Sofia-Owner-Token": "owner-secret"}
+    assert client.get("/v1/development/proposals", headers=owner_headers).status_code == 200
+    assert client.get(f"/v1/development/proposals/{proposal_id}", headers=headers).status_code == 403
+    assert client.get(f"/v1/development/proposals/{proposal_id}", headers=owner_headers).status_code == 200
     decision = client.post(
         f"/v1/development/proposals/{proposal_id}/decision",
         json={"decision": "approve"}, headers={**headers, "X-Sofia-Owner-Token": "owner-secret"},
