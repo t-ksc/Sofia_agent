@@ -234,3 +234,20 @@ coordinate this limit; separate local databases do not provide cluster-wide
 fairness. A single owner's sustained backlog can still wait behind other
 owners while they have fewer running jobs. Weighted service classes, aging,
 and dynamic per-owner quota APIs remain future work.
+
+## Side-effect-aware failure recovery
+
+`sofia_runtime.recovery.RecoveryAdvisor` classifies explicit failure evidence
+into a conservative recovery proposal. It distinguishes confirmed absence of
+side effects, confirmed effects, and unknown outcomes. Unknown outcomes require
+external reconciliation; confirmed effects can continue only from a verified
+checkpoint; permanent permission/validation failures are not retried. A
+transient failure can propose a bounded retry only when the job was explicitly
+declared retry-safe. An unavailable agent can be proposed for reassignment only
+when no side effect is confirmed and the task is retry-safe.
+
+`JobSupervisor.advise_recovery` exposes this advice only to the owning
+principal and only for failed jobs. It is read-only: it does not requeue,
+reassign, compensate, or execute work. Every proposal requires owner approval.
+The existing durable queue remains responsible for bounded retry rules and
+explicit reconciliation before uncertain jobs can be replayed.
