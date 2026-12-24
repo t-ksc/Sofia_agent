@@ -147,8 +147,21 @@ class RegistryToolGateway:
             input_hash = hashlib.sha256(json.dumps(
                 frozen_input, sort_keys=True, separators=(",", ":"), default=str
             ).encode()).hexdigest()
+            # Safe workspace-scoped writes are the core coding-agent operation.
+            # They may run autonomously only when their effects are strictly WRITE;
+            # shell, network, browser, and destructive capabilities remain approval-gated.
+            scoped_workspace_write = (
+                name in {"workspace.write_file", "workspace.apply_patch", "desktop.workspace.write_file"}
+                and ToolEffect.WRITE in effects
+                and not any(e in effects for e in (
+                    ToolEffect.SHELL, ToolEffect.NETWORK, ToolEffect.BROWSER, ToolEffect.DESTRUCTIVE,
+                ))
+            )
             requires_approval = permission.require_approval or any(
-                e in effects for e in (ToolEffect.WRITE, ToolEffect.SHELL, ToolEffect.DESTRUCTIVE)
+                e in effects
+                for e in (ToolEffect.SHELL, ToolEffect.DESTRUCTIVE)
+            ) or (
+                ToolEffect.WRITE in effects and not scoped_workspace_write
             )
             if requires_approval:
                 if self.approval is None:
