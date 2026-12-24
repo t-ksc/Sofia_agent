@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createSubagentRuntime, roleForTask, runSubagentTeam } from "./subagents.js";
+import { createSubagentRuntime, roleForTask, runSubagentTeam, type SubagentRuntime } from "./subagents.js";
 
 test("subagent routing", async (t) => {
   await t.test("routes coding failures to debugger", () => {
@@ -42,7 +42,7 @@ test("subagent team runs independent specialists within the configured concurren
   let active = 0;
   let maximum = 0;
   const seen: string[] = [];
-  const runtime = {
+  const runtime: SubagentRuntime = {
     async run(request) {
       active += 1;
       maximum = Math.max(maximum, active);
@@ -83,7 +83,7 @@ test("subagent team aborts sibling work when one specialist fails", async () => 
 });
 
 test("subagent team rejects unsafe or unbounded concurrency settings", async () => {
-  const runtime = { async run(request) {
+  const runtime: SubagentRuntime = { async run(request) {
     return { role: request.role, summary: "ok", output: null };
   } };
   await assert.rejects(runSubagentTeam(runtime, {
