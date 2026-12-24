@@ -89,21 +89,23 @@ export class FileArmyRepository implements ArmyRepository {
       const directory = await this.ensureDirectory(ownerId);
       const target = this.file(ownerId, army.id);
       const temporary = path.join(directory, "." + randomUUID() + ".tmp");
-      const handle = await open(temporary, "wx", 0o600);
       try {
-        await handle.writeFile(JSON.stringify(army), "utf8");
-        await handle.sync();
-      } finally {
-        await handle.close();
-      }
-      try {
-        // link() publishes the fully-written file atomically and fails if target exists.
-        await link(temporary, target);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "EEXIST") {
-          throw new Error("Army ID already exists for this owner.");
+        const handle = await open(temporary, "wx", 0o600);
+        try {
+          await handle.writeFile(JSON.stringify(army), "utf8");
+          await handle.sync();
+        } finally {
+          await handle.close();
         }
-        throw error;
+        try {
+          // link() publishes the fully-written file atomically and fails if target exists.
+          await link(temporary, target);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+            throw new Error("Army ID already exists for this owner.");
+          }
+          throw error;
+        }
       } finally {
         await rm(temporary, { force: true });
       }
