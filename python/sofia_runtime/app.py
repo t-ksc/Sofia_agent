@@ -330,6 +330,31 @@ def create_app(
             "agents": list(submission.delegated_policies),
         }
 
+    @application.get("/v1/supervisor/jobs", tags=["agent-army"])
+    async def inspect_supervised_jobs(
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        """Inspect owner-scoped interrupted jobs; never trigger recovery."""
+        authenticate(authorization)
+        if job_supervisor is None:
+            raise HTTPException(status_code=503, detail="Durable AgentArmy job store is not configured")
+        return await job_supervisor.inspect(owner_principal_id=runtime_settings.api_principal_id)
+
+    @application.get("/v1/supervisor/agents", tags=["agent-army"])
+    async def inspect_supervised_agents(
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        """Inspect owner-scoped agent heartbeat health without lifecycle changes."""
+        authenticate(authorization)
+        if job_supervisor is None:
+            raise HTTPException(status_code=503, detail="Durable AgentArmy supervisor is not configured")
+        try:
+            return await job_supervisor.inspect_agents(
+                owner_principal_id=runtime_settings.api_principal_id,
+            )
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
     @application.post("/v1/jobs/{job_id}/recovery-advice", tags=["agent-army"])
     async def advise_job_recovery(
         job_id: str,
