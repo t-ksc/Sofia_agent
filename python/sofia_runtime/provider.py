@@ -95,12 +95,18 @@ class OpenAICompatibleProvider:
                     raise ProviderError("Model provider response exceeded size limit")
                 try:
                     data = json.loads(response.content, parse_float=str)
+                except ValueError as exc:
+                    raise ProviderError("Model provider returned an invalid chat-completion response") from exc
+                if not isinstance(data, dict):
+                    raise ProviderError("Model provider returned an invalid chat-completion response")
+                # Capture billable usage even if the completion payload is malformed or empty.
+                await self._report_usage(response, data)
+                try:
                     content = data["choices"][0]["message"]["content"]
-                except (ValueError, KeyError, IndexError, TypeError) as exc:
+                except (KeyError, IndexError, TypeError) as exc:
                     raise ProviderError("Model provider returned an invalid chat-completion response") from exc
                 if not isinstance(content, str) or not content.strip():
                     raise ProviderError("Model provider returned empty content")
-                await self._report_usage(response, data)
                 return content
             raise ProviderError("Model provider retries exhausted", retryable=True)
         finally:
