@@ -100,6 +100,12 @@ interrupted step performed an external action. It is still not an exactly-once
 guarantee: external systems may have changed before a worker lost its lease,
 and the owner must verify that state before authorizing continuation.
 
+The API exposes this operation as `POST /v1/jobs/{job_id}/reconcile`.
+It requires the normal bearer-authenticated owner identity, an explicit
+`confirmed_no_side_effect: true`, and a 12–2,000 character reconciliation
+note. A different principal receives the same not-found behavior as other
+owner-scoped job reads.
+
 Each successful reconciliation also appends a bounded audit receipt to the job
 checkpoint: the authenticated principal ID, timestamp, explicit no-side-effect
 confirmation, and operator note. Receipts are append-only (up to 64 per job);
