@@ -50,3 +50,29 @@ async def test_agent_directory_lists_only_authenticated_owner(tmp_path):
     await directory.register(owner_principal_id="owner-a", agent_id="a1", role="builder")
     await directory.register(owner_principal_id="owner-b", agent_id="b1", role="analyst")
     assert [item["agent_id"] for item in await directory.list(owner_principal_id="owner-a")] == ["a1"]
+
+
+@pytest.mark.asyncio
+async def test_register_many_persists_hierarchy_atomically(tmp_path):
+    directory = SQLiteAgentDirectory(str(tmp_path / "agents.sqlite3"))
+    members = await directory.register_many(
+        owner_principal_id="owner",
+        agents=[
+            {"agent_id": "lead", "role": "Coordinator", "team_id": "team-1", "parent_agent_id": None},
+            {"agent_id": "worker", "role": "Builder", "team_id": "team-1", "parent_agent_id": "lead"},
+        ],
+    )
+    assert len(members) == 2
+    assert (await directory.get(
+        owner_principal_id="owner", agent_id="worker",
+    ))["parent_agent_id"] == "lead"
+
+    with pytest.raises(Exception):
+        await directory.register_many(
+            owner_principal_id="owner",
+            agents=[
+                {"agent_id": "new-one", "role": "Worker", "team_id": "team-2", "parent_agent_id": None},
+                {"agent_id": "lead", "role": "Duplicate", "team_id": "team-2", "parent_agent_id": None},
+            ],
+        )
+    assert await directory.get(owner_principal_id="owner", agent_id="new-one") is None
