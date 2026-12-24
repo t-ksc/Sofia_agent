@@ -152,3 +152,38 @@ def test_proposal_decision_fails_closed_without_owner_configuration(tmp_path):
         headers={"Authorization": "Bearer test-secret"},
     )
     assert response.status_code == 403
+
+
+
+@pytest.mark.asyncio
+async def test_engine_rejects_malformed_or_oversized_provider_output():
+    class RawProvider:
+        def __init__(self, value):
+            self.value = value
+        async def complete(self, messages, *, temperature=0.0, max_tokens=4096):
+            return self.value
+
+    with pytest.raises(ProposalError):
+        await DevelopmentProposalEngine(RawProvider("not-json")).propose("Improve", [item()])
+    with pytest.raises(ProposalError):
+        await DevelopmentProposalEngine(RawProvider("x" * 128_001)).propose("Improve", [item()])
+
+
+@pytest.mark.asyncio
+async def test_engine_rejects_non_string_risk_level():
+    payload = valid_payload()
+    payload["risk_level"] = []
+    with pytest.raises(ProposalError):
+        await DevelopmentProposalEngine(Provider(payload)).propose("Improve", [item()])
+
+
+def test_store_isolates_proposals_by_owner_principal(tmp_path):
+    store = SQLiteDevelopmentProposalStore(tmp_path / "proposals.sqlite3")
+    store.create({
+        "proposal_id": "private-proposal", "created_at": "2026-12-24T00:00:00+00:00",
+        "status": "proposed", "applied": False,
+    }, "owner-a")
+    assert store.get("private-proposal", "owner-b") is None
+    assert store.list("owner-b") == []
+    assert store.decide("private-proposal", "owner-b", "approve") is None
+    assert store.get("private-proposal", "owner-a")["status"] == "proposed"
