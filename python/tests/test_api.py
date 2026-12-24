@@ -950,3 +950,43 @@ def test_army_api_accepts_agent_workflow_dependencies(tmp_path):
     response = client.post("/v1/armies", headers=auth(), json=payload)
     assert response.status_code == 201
     assert response.json()["definition"]["agents"][1]["depends_on_agent_ids"] == ["lead"]
+
+
+
+def test_job_reconciliation_resume_api_is_authenticated_owner_scoped_and_explicit(tmp_path):
+    import asyncio
+
+    jobs = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+
+    async def prepare():
+        job = await jobs.submit("interrupted", principal_id="test-owner")
+        assert await jobs.claim(job["id"], worker_id="worker", lease_seconds=0.2)
+        await asyncio.sleep(0.25)
+        assert await jobs.claim_next(worker_id="sweeper", lease_seconds=60) is None
+        assert (await jobs.get(job["id"]))["status"] == "failed"
+        return job
+
+    job = asyncio.run(prepare())
+    client = TestClient(create_app(
+        settings(state_dir=str(tmp_path)), job_store=jobs,
+    ))
+    path = f"/v1/jobs/{job['id']}/requeue-after-reconciliation"
+    payload = {
+        "confirmed_no_side_effect": True,
+        "reconciliation_note": "Reviewed external systems; no side effects occurred",
+    }
+    assert client.post(path, json=payload).status_code == 401
+    denied = client.post(
+        path, headers=auth(),
+        json={**payload, "confirmed_no_side_effect": False},
+    )
+    assert denied.status_code == 422
+    resumed = client.post(path, headers=auth(), json=payload)
+    assert resumed.status_code == 202
+    assert resumed.json()["status"] == "queued"
+    assert resumed.json()["reconciled_by"] == "test-owner"
+
+    other = TestClient(create_app(settings(
+        api_principal_id="other-owner", state_dir=str(tmp_path / "other"),
+    ), job_store=jobs))
+    assert other.post(path, headers=auth(), json=payload).status_code == 404
