@@ -1120,6 +1120,10 @@ export class SofiaBrain {
       // A process restart can leave a durable intent even though the external
       // tool completed. Never blindly replay a stateful action.
       if (inFlightStepIds.size > 0) {
+        const previousCompleted = new Set(completedStepIds);
+        const previousInFlight = new Set(inFlightStepIds);
+        const previousObservationsLength = this.observations.length;
+        const previousEvidenceLength = this.evidenceIndex.length;
         const stepsById = new Map(currentPlan.steps.map((step) => [step.id, step]));
         for (const stepId of inFlightStepIds) {
           const step = stepsById.get(stepId);
@@ -1186,6 +1190,10 @@ export class SofiaBrain {
         try {
           await checkpointState(currentPlan);
         } catch {
+          completedStepIds = previousCompleted;
+          inFlightStepIds = previousInFlight;
+          this.observations.length = previousObservationsLength;
+          this.evidenceIndex.length = previousEvidenceLength;
           throw new Stop("Reconciliation could not be durably checkpointed; the previous in-flight guard is retained.");
         }
       }
