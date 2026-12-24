@@ -50,8 +50,8 @@ class ExecutionPlan:
 
 @dataclass(frozen=True, slots=True)
 class BrainLimits:
-    max_steps: int = 12
-    max_tool_calls: int = 48
+    max_steps: int = 40
+    max_tool_calls: int = 100
     timeout_seconds: float = 900.0
     tool_timeout_seconds: float = 120.0
     max_replans: int = 2
