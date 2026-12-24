@@ -49,6 +49,7 @@ export class ArmyRunService {
       id: randomUUID(),
       ownerId,
       armyId,
+      armySnapshot: structuredClone(army),
       task: task.trim(),
       status: "queued",
       currentAgentIndex: 0,
@@ -163,11 +164,7 @@ export class ArmyRunService {
     try {
       let run = await this.repository.get(ownerId, runId);
       if (!run || terminal(run.status)) return;
-      const army = await this.armies.get(ownerId, run.armyId);
-      if (!army) {
-        await this.save(run, { status: "failed", error: "Army definition no longer exists." });
-        return;
-      }
+      const army = run.armySnapshot;
       const agents = this.orderedAgents(army);
       if (run.currentAgentIndex >= agents.length) {
         await this.save(run, { status: "completed", currentJobId: undefined });
