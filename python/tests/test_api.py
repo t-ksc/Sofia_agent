@@ -909,3 +909,29 @@ def test_job_usage_api_aggregates_agent_and_provider_breakdowns_owner_scoped(tmp
     assert other.get(
         f"/v1/jobs/{job['id']}/usage", headers=auth(),
     ).status_code == 404
+
+
+def test_budget_api_is_authenticated_and_owner_scoped(tmp_path):
+    client = TestClient(create_app(settings(state_dir=str(tmp_path))))
+    assert client.get("/v1/budget").status_code == 401
+    initial = client.get("/v1/budget", headers=auth())
+    assert initial.status_code == 200
+    assert initial.json()["configured"] is False
+
+    configured = client.put(
+        "/v1/budget", headers=auth(),
+        json={"window_seconds": 3600, "max_requests": 5, "max_tokens": 1000},
+    )
+    assert configured.status_code == 200
+    assert configured.json()["max_requests"] == 5
+    assert configured.json()["max_tokens"] == 1000
+    assert client.get("/v1/budget", headers=auth()).json()["remaining_tokens"] == 1000
+
+    other = TestClient(create_app(settings(
+        api_principal_id="different-owner", state_dir=str(tmp_path),
+    )))
+    assert other.get("/v1/budget", headers=auth()).json()["configured"] is False
+    assert other.put(
+        "/v1/budget", headers=auth(),
+        json={"window_seconds": 60, "max_requests": -1, "max_tokens": 10},
+    ).status_code == 422
