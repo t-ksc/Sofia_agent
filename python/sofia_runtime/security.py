@@ -55,6 +55,8 @@ class ExecutionPolicy:
 
 
 def classify_tool_effects(name: str) -> tuple[ToolEffect, ...]:
+    if name in {"browser.click", "browser.fill", "browser.submit"}:
+        return (ToolEffect.BROWSER, ToolEffect.NETWORK, ToolEffect.DESTRUCTIVE)
     if name in {"browser.goto", "browser.navigate"}:
         return (ToolEffect.NETWORK, ToolEffect.READ)
     if name in {"browser.open", "browser.observe", "browser.screenshot", "browser.close"}:
