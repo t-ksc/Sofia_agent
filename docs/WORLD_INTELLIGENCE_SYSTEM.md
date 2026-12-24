@@ -71,8 +71,8 @@ Feed ingestion, parsing, provenance, deduplication, deterministic ranking, SQLit
 ### Phase 2 — Source catalogue and health tracking (partially implemented)
 A curated candidate catalogue and last-success health tracking are implemented. Candidates are intentionally disabled by default. Production verification still requires a live HTTPS probe, response-format validation, freshness checks, and operator review for each endpoint. No candidate is described as live-verified merely because it appears in the catalogue.
 
-### Phase 3 — Research synthesis (service and API implemented; Brain workflow pending)
-The authenticated synthesis endpoint uses the existing configured provider to produce Thai claim-level outputs. Facts, inferences, and forecasts are distinct; every claim and disagreement must cite evidence IDs from the supplied records. Unknown citations or provider failures degrade to a deterministic evidence listing. The synthesis API is not yet an automatic Brain planning tool.
+### Phase 3 — Research synthesis (service, API, and read-only Brain planning implemented)
+The authenticated synthesis endpoint uses the existing configured provider to produce Thai claim-level outputs. Facts, inferences, and forecasts are distinct; every claim and disagreement must cite evidence IDs from the supplied records. Unknown citations or provider failures degrade to a deterministic evidence listing. The separate planning endpoint now uses the existing Brain planner to draft read-only research steps. It does not enter the Brain execution loop; human review and a separately authorized workflow are still required.
 
 ### Phase 4 — Development intelligence
 Map verified findings to Sofia capabilities and create GitHub issues or draft proposals. No automatic merge, deployment, permission change, or destructive action.
@@ -97,7 +97,7 @@ Measure source coverage, freshness, citation precision, duplicate rate, false-po
 - [ ] Scheduled collection through existing durable jobs.
 - [x] LLM synthesis service with claim-level citation validation and deterministic fallback.
 - [x] Authenticated synthesis API using the existing configured provider; provider injection is supported for tests.
-- [ ] Human-approved GitHub proposal workflow.
+- [x] Read-only Brain research proposal endpoint with tool allowlisting and no execution.\n- [ ] Human-approved GitHub proposal workflow.
 - [ ] Private Telegram reporting smoke test.
 - [ ] Operational metrics and evaluation baseline.
 
@@ -110,5 +110,6 @@ The existing FastAPI application exposes the collector without creating a second
 - `GET /v1/intelligence/digest` returns the stored evidence digest with bounded `limit` and `min_relevance` parameters.
 - `GET /v1/intelligence/search?q=...` performs authenticated, bounded keyword search over the 500 most recent stored records and returns source provenance plus evidence hashes.
 - `POST /v1/intelligence/synthesize?q=...` uses the existing configured model provider to produce Thai claim-level synthesis from bounded search results. Each claim and disagreement must cite supplied evidence IDs; kinds are `fact`, `inference`, or `forecast`; conflicting claims are preserved. Unknown citations or provider failures fall back to a deterministic evidence listing, and the stored evidence is never modified. The endpoint requires an authenticated owner request and an existing model provider; it does not create a new agent, tool permission, scheduler, or automatic action.
+- `POST /v1/intelligence/plan?q=...` passes the evidence-grounded synthesis to the existing Brain planner and returns a draft research plan only. The planner receives read-only tools only; returned steps are checked against that allowlist and bounded step/dependency rules. The endpoint never calls `SofiaBrain.run`, never executes a tool, and marks the proposal as requiring human review.
 
 All endpoints use the existing bearer-token authentication. The store defaults to `SOFIA_STATE_DIR/world-intelligence.sqlite3` and can be injected by the host for tests or custom composition. Source activation is deliberately host-controlled through the `world_intelligence_sources` argument to `create_app`; catalogue candidates are never enabled implicitly. Collection is request-driven in this phase; no new background scheduler or automatic Brain tool is introduced. Synthesis runs only through its authenticated endpoint. Search is a bounded retrieval primitive, not semantic search, and results remain untrusted evidence rather than executable instructions.
