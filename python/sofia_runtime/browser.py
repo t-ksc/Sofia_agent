@@ -39,6 +39,7 @@ class BrowserPage(Protocol):
 
 class BrowserSession(Protocol):
     async def new_page(self) -> BrowserPage: ...
+    async def list_pages(self) -> list[BrowserPage]: ...
     async def close(self) -> None: ...
 
 
@@ -148,6 +149,11 @@ def create_browser_tools(runtime: BrowserRuntime) -> list[SofiaTool]:
     async def list_pages(_input: dict[str, Any], context: ToolContext) -> Any:
         state = state_for(context)
         assert state.pages is not None
+        if state.session is not None:
+            known = {id(page._page) for page in state.pages.values() if isinstance(page, PlaywrightPage)}
+            for page in await state.session.list_pages():
+                if isinstance(page, PlaywrightPage) and id(page._page) not in known:
+                    state.pages[str(uuid.uuid4())] = page
         pages = []
         for page_id, page in list(state.pages.items()):
             pages.append({"page_id": page_id, "url": await page.url(),
@@ -454,6 +460,9 @@ class PlaywrightSession:
 
     async def new_page(self) -> BrowserPage:
         return PlaywrightPage(await self._context.new_page())
+
+    async def list_pages(self) -> list[BrowserPage]:
+        return [PlaywrightPage(page) for page in self._context.pages if not page.is_closed()]
 
     async def close(self) -> None:
         try:
