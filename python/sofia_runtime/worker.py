@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import json
+import inspect
 import uuid
 import time
 from dataclasses import asdict
@@ -48,6 +49,26 @@ class DurableWorker:
         self.brain_resolver = brain_resolver
         self.army_metrics_store: SQLiteArmyMetricsStore | None = None
 
+
+    async def _run_agent_brain(
+        self, brain: Any, task: str, *, principal_id: str, run_id: str,
+        cancelled: asyncio.Event, agent_id: str,
+    ) -> Any:
+        """Pass attribution to native SofiaBrain while preserving injected adapters."""
+        kwargs: dict[str, Any] = {
+            "principal_id": principal_id, "run_id": run_id, "cancelled": cancelled,
+        }
+        try:
+            parameters = inspect.signature(brain.run).parameters.values()
+            if any(
+                item.name == "agent_id" or item.kind == inspect.Parameter.VAR_KEYWORD
+                for item in parameters
+            ):
+                kwargs["agent_id"] = agent_id
+        except (TypeError, ValueError):
+            # Unknown callable signatures keep the pre-existing Brain adapter contract.
+            pass
+        return await brain.run(task, **kwargs)
 
     def _brain_for_profile(self, profile_id: str) -> Any:
         """Resolve a server-allowlisted Brain without changing tool authority."""
@@ -137,8 +158,8 @@ class DurableWorker:
             )
             started = time.monotonic()
             agent_brain = self._brain_for_profile(step.get("model_profile", "default"))
-            result = await agent_brain.run(
-                agent_task, principal_id=principal_id,
+            result = await self._run_agent_brain(
+                agent_brain, agent_task, principal_id=principal_id,
                 run_id=f"{job['id']}:army:{index}", cancelled=cancelled,
                 agent_id=step["agent_id"],
             )
@@ -194,8 +215,8 @@ class DurableWorker:
             f"Team reports (bounded summaries only): {review_context}"
         )
         commander_brain = self._brain_for_profile(commander.get("model_profile", "default"))
-        review = await commander_brain.run(
-            review_task, principal_id=principal_id,
+        review = await self._run_agent_brain(
+            commander_brain, review_task, principal_id=principal_id,
             run_id=f"{job['id']}:army:supervision", cancelled=cancelled,
             agent_id=commander["agent_id"],
         )
