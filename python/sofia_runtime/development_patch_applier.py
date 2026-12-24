@@ -108,6 +108,13 @@ class IsolatedPatchApplier:
         parent = Path(workspace_parent).resolve(strict=True) if workspace_parent else None
         if parent is not None and not parent.is_dir():
             raise IsolatedPatchApplyError("Workspace parent must be a directory")
+        if parent is not None:
+            try:
+                parent.relative_to(source)
+            except ValueError:
+                pass
+            else:
+                raise IsolatedPatchApplyError("Workspace parent cannot be inside source root")
         workspace = Path(tempfile.mkdtemp(prefix="sofia-patch-", dir=str(parent) if parent else None))
         try:
             snapshot_files, snapshot_bytes = self._copy_source(source, workspace)
