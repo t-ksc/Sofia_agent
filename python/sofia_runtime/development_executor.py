@@ -33,7 +33,6 @@ class SandboxedValidationExecutor:
         ".pytest_cache", ".mypy_cache", ".ruff_cache", ".sofia", ".ssh",
         ".aws", ".kube", ".docker", ".config",
     })
-    _SENSITIVE_FILE_PREFIXES = (".env", "credentials", "secret")
     _SENSITIVE_FILE_NAMES = frozenset({
         ".npmrc", ".pypirc", ".netrc", "id_rsa", "id_ed25519",
     })
