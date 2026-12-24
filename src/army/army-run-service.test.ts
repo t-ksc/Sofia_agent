@@ -172,3 +172,38 @@ test("cancelling a parent while a child is being submitted cancels the orphan ch
   assert.equal(cancelledChild, true);
   assert.equal((await service.get("owner-1", accepted.id))?.status, "cancelled");
 });
+
+test("Army recovery re-dispatches an existing queued child job", async () => {
+  const armies = new ArmyService(new MemoryArmies());
+  const created = await armies.create("owner-1", {
+    id: "queued-recovery", name: "Queued recovery", commanderAgentId: "lead",
+    agents: [{ id: "lead", role: "commander", name: "Lead", objective: "Continue", capabilityLabels: [] }],
+  });
+  const repository = new MemoryRuns();
+  const now = new Date().toISOString();
+  const parent: ArmyRunRecord = {
+    id: "parent-queued", ownerId: "owner-1", armyId: created.id,
+    armySnapshot: structuredClone(created), task: "Continue after restart",
+    status: "running", currentAgentIndex: 0, currentJobId: "queued-child",
+    reports: [], version: 1, createdAt: now, updatedAt: now,
+  };
+  await repository.create(parent);
+  const queued: JobRecord = {
+    id: "queued-child", status: "queued", task: "persisted task", ownerKeyId: "owner-1",
+    sessionKey: "army:parent-queued:lead", createdAt: now, updatedAt: now,
+  };
+  let resumeCalls = 0;
+  const completed: JobRecord = { ...queued, status: "completed", result: report() };
+  const runtime = {
+    get: async () => queued,
+    list: async () => [queued],
+    submit: async () => { throw new Error("recovery should reuse the queued child"); },
+    cancel: async () => true,
+    resume: async () => { resumeCalls += 1; return completed; },
+  } as unknown as JobRuntime;
+  const service = new ArmyRunService(armies, repository, runtime);
+  await service.recover();
+  const finished = await waitFor(service, "owner-1", parent.id, "completed");
+  assert.equal(resumeCalls, 1);
+  assert.equal(finished.reports[0]?.jobId, "queued-child");
+});
