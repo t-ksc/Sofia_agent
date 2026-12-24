@@ -52,7 +52,7 @@ credentials.
    request IDs or billing exports.
 3. Add transactional budget reservations before calls, then settle actual
    provider usage and handle unknown-cost policies explicitly.
-4. Add owner-scoped army-level aggregation across child runs and per-provider
-   / per-model breakdowns, without combining unlike currencies.
+4. Add cross-job and long-term usage analytics with retention and pagination,
+   without combining unlike currencies.
 5. Add operational alerts for missing usage, failed ledger writes, and
    reconciliation differences.
