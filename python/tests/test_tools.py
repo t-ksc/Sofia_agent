@@ -215,3 +215,39 @@ def test_gateway_capability_mode_requires_principal() -> None:
     ))
     assert result.ok is False
     assert result.error and result.error["category"] == "permission_error"
+
+
+def test_gateway_refreshes_dynamic_capability_policy_for_each_tool_call() -> None:
+    async def run(_input, _context):
+        return "allowed"
+
+    async def scenario():
+        tool = SofiaTool("workspace.read_file", "Read", {
+            "type": "object", "properties": {}, "additionalProperties": False,
+        }, run)
+        allowed = CapabilityPolicy((CapabilityGrant(
+            "agent-1", "workspace.read_file", frozenset({"repo-a"}),
+            frozenset({Effect.READ}),
+        ),))
+        current = {"policy": allowed, "loads": 0}
+
+        async def load_policy():
+            current["loads"] += 1
+            return current["policy"]
+
+        gateway = RegistryToolGateway(
+            registry=ToolRegistry([tool]), policy=ExecutionPolicy(),
+            capability_policy_provider=load_policy,
+        )
+        context = ToolContext(
+            runtime=None, principal_id="agent-1", capability_scope="repo-a",
+        )
+        first = await gateway.execute("workspace.read_file", {}, context)
+        assert first.ok
+        current["policy"] = CapabilityPolicy()
+        second = await gateway.execute("workspace.read_file", {}, context)
+        assert not second.ok
+        assert second.error and second.error["category"] == "permission_error"
+        assert current["loads"] == 2
+
+    asyncio.run(scenario())
