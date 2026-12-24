@@ -117,6 +117,7 @@ class DurableWorker:
                 if index > 0:
                     received = self.message_bus.receive(
                         tenant_id=principal_id, army_id=army_id, run_id=army_run_id,
+                        sender_id=plan["steps"][index - 1]["agent_id"],
                         recipient_id=step["agent_id"],
                     )
                     if not received:
