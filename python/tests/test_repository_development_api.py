@@ -52,7 +52,9 @@ def test_repository_analysis_creates_owner_approved_idempotent_proposals(tmp_pat
     first = client.post("/v1/development/analyze", headers=headers())
     assert first.status_code == 200
     body = first.json()
-    assert body["scanned_files"] == 2
+    assert body["scanned_files"] == 3
+    assert body["test_files"] == 1
+    assert body["test_coverage_signal"] == "tests_present"
     assert body["finding_count"] == 1
     assert body["proposal_count"] == 1
     assert body["execution_started"] is False
@@ -89,5 +91,5 @@ def test_repository_analysis_is_owner_scoped_and_limits_proposals(tmp_path):
     )))
     assert other.get("/v1/development/tasks", headers=headers()).json()["tasks"] == []
     assert other.post("/v1/development/analyze", headers=headers()).status_code == 200
-    assert len(other.get("/v1/development/tasks", headers=headers()).json()["tasks"]) == 2
+    assert len(other.get("/v1/development/tasks", headers=headers()).json()["tasks"]) == 4
     assert len(owner.get("/v1/development/tasks", headers=headers()).json()["tasks"]) == 2
