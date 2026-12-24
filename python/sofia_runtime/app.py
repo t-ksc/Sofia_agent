@@ -295,6 +295,19 @@ def create_app(
         )
         return {"run_id": run_id, "events": events}
 
+    @application.get("/v1/runs/{run_id}/checkpoint", tags=["agent"])
+    async def get_run_checkpoint(
+        run_id: str,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal_id = authenticated_principal(authorization)
+        checkpoint = await get_event_store().get_checkpoint(
+            run_id, principal_id=principal_id,
+        )
+        if checkpoint is None:
+            raise HTTPException(status_code=404, detail="Run checkpoint not found")
+        return checkpoint
+
 
     @application.get("/v1/armies", tags=["armies"])
     async def list_armies(
