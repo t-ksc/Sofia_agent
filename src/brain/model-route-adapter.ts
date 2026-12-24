@@ -38,54 +38,65 @@ function parsePhase(prompt: PackedPrompt): string {
   return "implement";
 }
 
-function extractJsonDocument(text: string): string | undefined {
-  const start = text.search(/[\[{]/);
-  if (start < 0) return undefined;
-  const stack: string[] = [];
-  let inString = false;
-  let escaped = false;
-  for (let index = start; index < text.length; index += 1) {
-    const char = text[index]!;
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (char === "\\") escaped = true;
-      else if (char === '"') inString = false;
-      continue;
-    }
-    if (char === '"') inString = true;
-    else if (char === "{" || char === "[") stack.push(char);
-    else if (char === "}" || char === "]") {
-      const opening = stack.pop();
-      if ((char === "}" && opening !== "{") || (char === "]" && opening !== "[")) return undefined;
-      if (stack.length === 0) return text.slice(start, index + 1);
+function extractJsonObject(text: string): Record<string, unknown> | undefined {
+  // Ignore malformed JSON examples in provider reasoning and scan later objects.
+  for (let start = 0; start < text.length; start += 1) {
+    if (text[start] !== "{") continue;
+    const stack: string[] = [];
+    let inString = false;
+    let escaped = false;
+    for (let index = start; index < text.length; index += 1) {
+      const char = text[index]!;
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (char === "\\") escaped = true;
+        else if (char === '"') inString = false;
+        continue;
+      }
+      if (char === '"') inString = true;
+      else if (char === "{") stack.push(char);
+      else if (char === "}") {
+        stack.pop();
+        if (stack.length === 0) {
+          try {
+            const parsed: unknown = JSON.parse(text.slice(start, index + 1));
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+          } catch {
+            // Keep scanning for a later complete object.
+          }
+          break;
+        }
+      }
     }
   }
   return undefined;
 }
 
 function parseStructured(value: unknown): unknown {
-  if (typeof value !== "string") return value;
-  let text = value.replace(/^\uFEFF/, "").trim();
-  if (text.startsWith("```") && text.endsWith("```")) {
-    text = text.slice(3, -3).replace(/^json\s*/i, "").trim();
-  }
+  if (value && typeof value === "object" && !Array.isArray(value)) return value;
+  if (typeof value !== "string") throw new Error("Brain response must be a JSON object");
+  const text = value.replace(/^\uFEFF/, "").trim();
   try {
     let parsed: unknown;
-    try { parsed = JSON.parse(text); }
-    catch {
-      const document = extractJsonDocument(text);
-      if (!document) throw new Error("No complete JSON document");
-      parsed = JSON.parse(document);
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      const fence = String.fromCharCode(96).repeat(3);
+      const unwrapped = text.replace(new RegExp("^" + fence + "(?:json)?\\s*", "i"), "").replace(new RegExp("\\s*" + fence + "$"), "").trim();
+      try {
+        parsed = JSON.parse(unwrapped);
+      } catch {
+        const document = extractJsonObject(unwrapped);
+        if (!document) throw new Error("No complete JSON object");
+        parsed = document;
+      }
     }
-    if (typeof parsed === "string") {
-      const inner = parsed.trim();
-      if (inner.startsWith("{") || inner.startsWith("[")) parsed = JSON.parse(inner);
-    }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new Error("Brain response must be a JSON object");
-    }
+    for (let depth = 0; typeof parsed === "string" && depth < 2; depth += 1) parsed = JSON.parse(parsed.trim());
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Brain response must be a JSON object");
     return parsed;
-  } catch { throw new Error("Model returned non-JSON Brain output"); }
+  } catch {
+    throw new Error("Model returned non-JSON Brain output");
+  }
 }
 
 export interface InternalRouteAdapterOptions {
