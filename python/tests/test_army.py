@@ -161,3 +161,37 @@ def test_capability_matching_is_exact_and_handles_no_match():
     ], "analysis")
     assert result["matches"] == []
     assert result["no_match"] is True
+
+
+
+def test_dynamic_agent_allocation_keeps_commander_and_selects_only_matching_capabilities():
+    from sofia_runtime.army import build_agent_allocation
+
+    steps = [
+        {"army_id": "root", "agent_id": "lead", "capability_labels": ["planning"]},
+        {"army_id": "root", "agent_id": "analyst", "capability_labels": ["research"]},
+        {"army_id": "child", "agent_id": "writer", "capability_labels": ["writing"]},
+        {"army_id": "child", "agent_id": "researcher", "capability_labels": [" Research "]},
+    ]
+    result = build_agent_allocation(steps, "research", max_agents=2)
+    assert result["selected_agent_ids"] == ["lead", "analyst"]
+    assert result["matched_agent_count"] == 2
+    assert result["selected_specialist_count"] == 1
+    assert result["omitted_specialist_count"] == 1
+    assert result["commander_retained"] is True
+    assert result["automatic_permission_changes"] is False
+
+
+def test_dynamic_agent_allocation_rejects_no_match_and_invalid_limits():
+    from sofia_runtime.army import build_agent_allocation
+
+    with pytest.raises(ValueError, match="no agent declares"):
+        build_agent_allocation([
+            {"agent_id": "lead", "capability_labels": []},
+            {"agent_id": "writer", "capability_labels": ["writing"]},
+        ], "research")
+    with pytest.raises(ValueError, match="max_agents"):
+        build_agent_allocation([
+            {"agent_id": "lead", "capability_labels": []},
+            {"agent_id": "analyst", "capability_labels": ["research"]},
+        ], "research", max_agents=0)

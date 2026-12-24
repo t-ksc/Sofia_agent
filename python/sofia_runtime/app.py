@@ -11,7 +11,9 @@ from fastapi import FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from .army import ArmyConflictError, ArmyDefinition, ArmyNotFoundError, SQLiteArmyStore
-from .army_metrics import (\n    SQLiteArmyMetricsStore, build_agent_recommendations, build_capability_matches,\n)
+from .army_metrics import (
+    SQLiteArmyMetricsStore, build_agent_recommendations, build_capability_matches,
+)
 from .audit import SQLiteHMACAuditSink
 from .approvals import SQLiteApprovalStore
 from .brain import PlanVerifier
@@ -43,8 +45,10 @@ class ApprovalDecisionRequest(BaseModel):
 
 
 class ArmyExecuteRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     task: str = Field(min_length=1, max_length=20_000)
+    task_type: str | None = Field(default=None, min_length=1, max_length=100, pattern=r"^[\w][\w .-]*$")
+    max_agents: int = Field(default=16, ge=2, le=64)
 
 
 class ArmyMatchRequest(BaseModel):
@@ -460,7 +464,13 @@ def create_app(
             raise HTTPException(status_code=404, detail="Army not found") from None
         return await get_store().submit(
             request.task, principal_id=principal_id,
-            payload={"kind": "army_execution", "army_id": army_id},
+            payload={
+                "kind": "army_execution", "army_id": army_id,
+                **({"allocation": {
+                    "task_type": request.task_type,
+                    "max_agents": request.max_agents,
+                }} if request.task_type is not None else {}),
+            },
         )
 
     @application.post("/v1/jobs", status_code=202, tags=["jobs"])

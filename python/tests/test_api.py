@@ -733,3 +733,76 @@ def test_army_capability_match_endpoint_is_authenticated_and_owner_scoped(tmp_pa
         "/v1/armies/army-one/match", headers=auth(),
         json={"task_type": "research"},
     ).status_code == 404
+
+
+
+def test_army_execute_endpoint_passes_bounded_allocation_request_to_job(tmp_path):
+    import asyncio
+
+    from sofia_runtime.army import SQLiteArmyStore
+
+    army_store = SQLiteArmyStore(str(tmp_path / "armies.sqlite3"))
+    jobs = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+    class WorkerStub:
+        def __init__(self):
+            self.army_store = army_store
+    client = TestClient(create_app(
+        settings(state_dir=str(tmp_path)), army_store=army_store,
+        job_store=jobs, worker=WorkerStub(), gateway=object(),
+    ))
+    payload = _army_payload()
+    payload["agents"][0]["capability_labels"] = ["research"]
+    assert client.post("/v1/armies", headers=auth(), json=payload).status_code == 201
+    queued = client.post(
+        "/v1/armies/army-one/execute", headers=auth(),
+        json={"task": "Find evidence", "task_type": "research", "max_agents": 2},
+    )
+    assert queued.status_code == 202
+    stored = asyncio.run(jobs.get_owned(queued.json()["id"], principal_id="test-owner"))
+    assert stored["payload"]["allocation"] == {
+        "task_type": "research", "max_agents": 2,
+    }
+
+
+
+def test_worker_executes_only_allocated_capability_agents(tmp_path):
+    import asyncio
+
+    from sofia_runtime.army import SQLiteArmyStore
+    from sofia_runtime.worker import DurableWorker
+
+    class RecordingBrain:
+        def __init__(self):
+            self.calls = []
+
+        async def run(self, task, *, principal_id=None, run_id=None, cancelled=None):
+            self.calls.append((run_id, task))
+            return {"completed": True, "summary": "work completed"}
+
+    jobs = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+    armies = SQLiteArmyStore(str(tmp_path / "armies.sqlite3"))
+    brain = RecordingBrain()
+    worker = DurableWorker(jobs, brain, army_store=armies, lease_seconds=9)
+    client = TestClient(create_app(
+        settings(state_dir=str(tmp_path)), job_store=jobs,
+        army_store=armies, worker=worker, gateway=object(),
+    ))
+    payload = _army_payload()
+    payload["agents"].append({
+        "id": "writer", "name": "Writer", "role": "writer",
+        "objective": "Draft the final report",
+        "capability_labels": ["writing"], "model_profile": "default",
+    })
+    assert client.post("/v1/armies", headers=auth(), json=payload).status_code == 201
+    queued = client.post(
+        "/v1/armies/army-one/execute", headers=auth(),
+        json={"task": "Analyze the evidence", "task_type": "analysis", "max_agents": 2},
+    )
+    assert queued.status_code == 202
+    result = asyncio.run(worker.run_once())
+    assert result["state"] == "finished"
+    assert [call[0].split(":army:")[-1] for call in brain.calls[:2]] == ["0", "1"]
+    assert len(brain.calls) == 3
+    stored = asyncio.run(jobs.get_owned(queued.json()["id"], principal_id="test-owner"))
+    assert stored["result"]["plan"]["allocation"]["selected_agent_ids"] == ["lead", "analyst"]
+    assert stored["result"]["plan"]["allocation"]["omitted_specialist_count"] == 1

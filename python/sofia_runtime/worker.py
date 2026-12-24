@@ -10,7 +10,7 @@ from dataclasses import asdict
 from typing import Any
 
 from .jobs import SQLiteJobStore
-from .army import ArmyDefinition, SQLiteArmyStore, build_execution_plan
+from .army import ArmyDefinition, SQLiteArmyStore, build_agent_allocation, build_execution_plan
 from .army_metrics import SQLiteArmyMetricsStore
 
 logger = logging.getLogger(__name__)
@@ -89,6 +89,19 @@ class DurableWorker:
             definitions[current] = definition
             pending.extend(child for child in definition.child_army_ids if child not in definitions)
         plan = build_execution_plan(army_id, definitions, max_agents=256)
+        allocation_request = payload.get("allocation")
+        if allocation_request is not None:
+            if not isinstance(allocation_request, dict):
+                raise ValueError("Army allocation payload must be an object")
+            allocation = build_agent_allocation(
+                plan["steps"],
+                allocation_request.get("task_type"),
+                max_agents=allocation_request.get("max_agents", 16),
+            )
+            plan["steps"] = allocation["steps"]
+            plan["allocation"] = {
+                key: value for key, value in allocation.items() if key != "steps"
+            }
         outcomes: list[dict[str, Any]] = []
         shared_context: list[dict[str, str]] = []
         for index, step in enumerate(plan["steps"]):
