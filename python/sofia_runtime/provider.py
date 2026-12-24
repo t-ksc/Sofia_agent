@@ -146,7 +146,7 @@ class OpenAICompatibleProvider:
             "model": data.get("model") if isinstance(data.get("model"), str) else self.config.model,
             "request_id": request_id,
             "idempotency_key": (
-                f"{self.config.name}:{request_id}" if request_id
+                f"{self.config.name}:{self.config.model}:{request_id}" if request_id
                 else f"{self.config.name}:unidentified:{uuid.uuid4()}"
             ),
             "input_tokens": input_tokens,
