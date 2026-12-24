@@ -32,3 +32,5 @@ export interface ArmyRunRepository {
   listPending(): Promise<ArmyRunRecord[]>;
   replace(record: ArmyRunRecord, expectedVersion: number): Promise<boolean>;
 }
+
+export type PublicArmyRunRecord = Omit<ArmyRunRecord, "ownerId">;
