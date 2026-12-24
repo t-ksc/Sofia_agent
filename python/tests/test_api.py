@@ -108,8 +108,13 @@ def test_run_fails_closed_without_gateway_even_if_brain_is_injected():
 def test_run_events_are_persisted_and_owner_scoped(tmp_path):
     store = SQLiteRunEventStore(str(tmp_path / "events.sqlite3"))
     jobs = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
-    import asyncio
-    asyncio.run(jobs.submit("seed run ownership", principal_id="test-owner", payload={"id": "run-test"}))
+    import time
+    with jobs._connect() as db:
+        now = time.time()
+        db.execute(
+            "INSERT INTO sofia_jobs(id,status,task,principal_id,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+            ("run-test", "completed", "seed ownership", "test-owner", now, now),
+        )
     brain = FakeBrain()
     app = create_app(settings(), gateway=object(), brain=brain, event_store=store, job_store=jobs)
     client = TestClient(app)
