@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { tmpdir } from "node:os";
 import { createGitHubDevelopmentWorktreeResolver } from "./github-development-worktree.js";
 
 test("rejects untrusted branch names before invoking git", async () => {
@@ -12,7 +13,7 @@ test("rejects untrusted branch names before invoking git", async () => {
 test("fetches exact issue branch and provides idempotent cleanup", async () => {
   const calls: string[][] = [];
   const resolve = createGitHubDevelopmentWorktreeResolver({
-    repoRoot: "/repo", tempRoot: "/tmp",
+    repoRoot: process.cwd(), tempRoot: tmpdir(),
     runGit: async args => {
       calls.push(args);
       if (args[0] === "rev-parse") return "a".repeat(40);
