@@ -7,6 +7,7 @@ import { createTelegramAdapter } from "./telegram.js";
 import { createTelegramHttpTransport } from "./telegram-http-transport.js";
 import type { OutboundMessage } from "./types.js";
 import { redactSecrets } from "../../security/guard.js";
+import { normalizeSofiaThai } from "../../persona/sofia-persona.js";
 
 export interface TelegramMessagingRuntime {
   start(): Promise<void>;
@@ -87,6 +88,7 @@ export async function reportTelegramRunCompletion(input: {
         : "");
   }
 
+  text = normalizeSofiaThai(text);
   try {
     const delivered = await input.send({ conversationId: input.conversationId, text });
     if (delivered) input.onEvent?.("telegram_run_result_delivered run_id=" + input.runId);
