@@ -82,3 +82,27 @@ retain the existing create-a-new-job behavior.
 This protects submission retries from creating duplicate queue entries. It does
 not make external side effects exactly-once: expired worker leases remain
 uncertain and require explicit owner reconciliation before requeue.
+
+
+## Durable task queue foundation
+
+`SQLiteArmyTaskStore` provides an owner-scoped durable queue in the same SQLite
+database as Army definitions:
+
+- Idempotent enqueue keyed by owner + idempotency key; reusing a key with a
+  different Army or payload is rejected.
+- Atomic worker claims with bounded leases and monotonically increasing attempt
+  counts.
+- Heartbeats extend only a live lease owned by the claiming worker.
+- Expired running leases can be reclaimed by another worker; stale workers
+  cannot heartbeat or finish after losing the lease.
+- Completion/failure is conditional on owner, task, worker, state, and an
+  unexpired lease. Task reads are owner-scoped.
+
+This is queue/persistence infrastructure, not yet a production scheduler
+integration. It does not launch Brain runs, dispatch tools, enforce nested
+Army concurrency at runtime, or guarantee exactly-once external side effects.
+Workers must use the existing Brain and RegistryToolGateway. Side-effecting
+operations need idempotency at the operation/tool boundary before retrying.
+The SQLite adapter is for a single API process/host; multi-replica scheduling
+requires a shared transactional database and distributed lease semantics.
