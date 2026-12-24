@@ -76,8 +76,7 @@ export class RegistryToolGateway implements ToolGateway {
     // Allow autonomous, read-only browser setup/navigation/inspection after the
     // network URL allowlist and public-address checks pass. Page mutations remain
     // approval-gated because clicks and form input can submit or alter remote data.
-    const scopedBrowserRead = ["browser.open", "browser.goto", "browser.observe", "browser.screenshot", "browser.close"].includes(call.tool)
-      && (call.tool !== "browser.goto" || descriptor.effects.includes("network"))
+    const scopedBrowserRead = ["browser.open", "browser.goto", "browser.navigate", "browser.observe", "browser.screenshot", "browser.close"].includes(call.tool)
       && !descriptor.effects.some((effect) => effect === "shell" || effect === "destructive");
     // project.verify accepts only the fixed typecheck/test/build enum and runs through
     // the configured WorkspaceRuntime. Keep the shell capability mandatory, but do not
