@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { createSofiaApi } from "./server.js";
+import { ApprovalBroker } from "../agent/approval-broker.js";
 import { MemorySessionStore } from "../session/store.js";
 import { ModelRouter } from "../models/router.js";
 import type { ModelRoute } from "../models/types.js";
@@ -143,6 +144,68 @@ test("API rejects unknown model routes before starting a run", async () => {
     });
     assert.equal(response.status, 400);
     assert.deepEqual(await response.json(), { error: "invalid_model_route" });
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});
+
+
+test("approval API lists and decides only the authenticated owner's exact pending action", async () => {
+  const approvalBroker = new ApprovalBroker(10_000);
+  const waiting = approvalBroker.handle({
+    runId: "approval-api-run",
+    principalId: "key-one",
+    toolName: "terminal.run",
+    input: { command: "npm", args: ["test"] },
+    actionHash: "c".repeat(64),
+    risk: "medium",
+  });
+  const server = createSofiaApi({
+    provider: { generate: async () => ({ text: "unused" }) },
+    router: { select: () => route, markUnhealthy: () => undefined },
+    reviewer: { review: async () => ({ approved: true, reason: "unused" }) },
+    approvalBroker,
+  }, {
+    apiKeys: {
+      "key-one": ["agent:read", "agent:approve"],
+      "key-two": ["agent:read", "agent:approve"],
+      "key-no-approval": ["agent:read"],
+    },
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+  const auth = (key: string) => ({ authorization: `Bearer ${key}` });
+
+  try {
+    const deniedScope = await fetch(`${baseUrl}/v1/approvals`, { headers: auth("key-no-approval") });
+    assert.equal(deniedScope.status, 403);
+
+    const hidden = await fetch(`${baseUrl}/v1/approvals`, { headers: auth("key-two") });
+    assert.equal(hidden.status, 200);
+    assert.deepEqual((await hidden.json() as { approvals: unknown[] }).approvals, []);
+
+    const listed = await fetch(`${baseUrl}/v1/approvals`, { headers: auth("key-one") });
+    assert.equal(listed.status, 200);
+    const [pending] = (await listed.json() as { approvals: Array<{ id: string; actionHash: string }> }).approvals;
+    assert.ok(pending);
+
+    const mismatch = await fetch(`${baseUrl}/v1/approvals/${pending.id}`, {
+      method: "POST",
+      headers: { ...auth("key-one"), "content-type": "application/json" },
+      body: JSON.stringify({ decision: "approve", actionHash: "d".repeat(64) }),
+    });
+    assert.equal(mismatch.status, 409);
+
+    const approved = await fetch(`${baseUrl}/v1/approvals/${pending.id}`, {
+      method: "POST",
+      headers: { ...auth("key-one"), "content-type": "application/json" },
+      body: JSON.stringify({ decision: "approve", actionHash: pending.actionHash }),
+    });
+    assert.equal(approved.status, 200);
+    assert.equal(await waiting, true);
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }
