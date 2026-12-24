@@ -35,14 +35,15 @@ jobs:
 
       - name: Verify liveness endpoint
         run: |
+          set -o pipefail
           for attempt in $(seq 1 30); do
-            if curl --fail --silent http://127.0.0.1:8080/health; then
+            if curl --fail --silent --show-error http://127.0.0.1:8080/health 2>&1 | tee -a image-health.log; then
               echo
               exit 0
             fi
             sleep 2
           done
-          docker logs sofia-runtime-smoke
+          docker logs sofia-runtime-smoke 2>&1 | tee image-container.log
           exit 1
 
       - name: Stop container
