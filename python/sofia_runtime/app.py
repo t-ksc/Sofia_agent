@@ -1,6 +1,7 @@
 """Authenticated FastAPI composition for the additive Sofia Python runtime."""
 from __future__ import annotations
 
+import asyncio
 import hmac
 from dataclasses import asdict
 from pathlib import Path
@@ -33,6 +34,8 @@ def create_app(
     brain: Any | None = None,
     verifier: PlanVerifier | None = None,
     job_store: SQLiteJobStore | None = None,
+    worker: Any | None = None,
+    worker_poll_interval: float = 1.0,
 ) -> FastAPI:
     """Build the authenticated API and durable owner-scoped job queue."""
     runtime_settings = settings or Settings()
@@ -40,12 +43,43 @@ def create_app(
     if composed_brain is None and gateway is not None and runtime_settings.model_is_configured:
         composed_brain = create_brain(runtime_settings, gateway, verifier=verifier)
 
-    store = job_store
-    application = FastAPI(title="Sofia Agent", version="0.4.0")
+    if worker_poll_interval <= 0:
+        raise ValueError("worker_poll_interval must be positive")
+    store = job_store or (worker.store if worker is not None else None)
+    if worker is not None and worker.store is not store:
+        raise ValueError("API and DurableWorker must share the same SQLiteJobStore instance")
+    application = FastAPI(title="Sofia Agent", version="0.5.0")
     application.state.settings = runtime_settings
     application.state.gateway = gateway
     application.state.brain = composed_brain
     application.state.job_store = store
+    application.state.worker = worker
+    worker_stop = asyncio.Event()
+    worker_task: asyncio.Task | None = None
+
+    @application.on_event("startup")
+    async def start_durable_worker() -> None:
+        nonlocal worker_task
+        if worker is not None:
+            worker_stop.clear()
+            worker_task = asyncio.create_task(
+                worker.serve(poll_interval=worker_poll_interval, stop=worker_stop),
+                name="sofia-durable-worker",
+            )
+
+    @application.on_event("shutdown")
+    async def stop_durable_worker() -> None:
+        nonlocal worker_task
+        if worker_task is None:
+            return
+        worker_stop.set()
+        try:
+            await asyncio.wait_for(worker_task, timeout=10.0)
+        except TimeoutError:
+            worker_task.cancel()
+            await asyncio.gather(worker_task, return_exceptions=True)
+        finally:
+            worker_task = None
 
     def get_store() -> SQLiteJobStore:
         nonlocal store
