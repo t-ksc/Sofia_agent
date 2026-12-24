@@ -184,6 +184,29 @@ class SQLiteCapabilityRegistry:
         import asyncio
         return CapabilityPolicy(await asyncio.to_thread(read))
 
+    def attach_policy_provider(
+        self,
+        gateway: Any,
+        *,
+        owner_principal_id: str,
+        base_policy: CapabilityPolicy,
+    ):
+        """Attach live grant resolution to an API or separately launched worker gateway.
+
+        The trusted base policy is supplied by host composition; persisted child
+        grants are refreshed before each tool authorization.
+        """
+        owner = owner_principal_id.strip()
+        if not owner:
+            raise ValueError("owner_principal_id is required")
+
+        async def load_current_policy() -> CapabilityPolicy:
+            persisted = await self.policy_for_owner(owner)
+            return CapabilityPolicy(tuple(base_policy.grants) + tuple(persisted.grants))
+
+        gateway.capability_policy_provider = load_current_policy
+        return load_current_policy
+
     async def audit_log(
         self, *, owner_principal_id: str, actor_principal_id: str, limit: int = 100,
     ) -> list[dict[str, object]]:
