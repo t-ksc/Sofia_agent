@@ -143,9 +143,14 @@ class DurableWorker:
             failed = getattr(result, "completed", None) is False or (
                 isinstance(result, dict) and result.get("completed") is False
             )
+            metric_status = (
+                "cancelled" if cancelled.is_set()
+                else "failed" if failed
+                else "completed"
+            )
             await self._record_army_metric(
                 owner_id=principal_id, army_id=step["army_id"], agent_id=step["agent_id"],
-                phase="execution", status="failed" if failed else "completed", started=started,
+                phase="execution", status=metric_status, started=started,
             )
             if failed:
                 return {
@@ -262,9 +267,14 @@ class DurableWorker:
             failed = getattr(result, "completed", None) is False or (
                 isinstance(result, dict) and result.get("completed") is False
             )
+            metric_status = (
+                "cancelled" if cancelled.is_set()
+                else "failed" if failed
+                else "completed"
+            )
             await self._record_army_metric(
                 owner_id=principal_id, army_id=step["army_id"], agent_id=agent_id,
-                phase="rework", status="failed" if failed else "completed", started=started,
+                phase="rework", status=metric_status, started=started,
             )
             if failed:
                 return {
