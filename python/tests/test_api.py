@@ -533,6 +533,7 @@ def test_army_supervision_requests_only_bounded_allowlisted_rework(tmp_path):
     stored = asyncio.run(jobs.get_owned(job_id, principal_id="test-owner"))
     assert stored["result"]["rework"] == {
         "max_agents": 2, "attempted": 1, "agent_ids": ["analyst"],
+        "targets": [{"army_id": "army-one", "agent_id": "analyst"}],
         "single_pass": True,
     }
     assert stored["result"]["supervision"]["run_id"].endswith(":supervision:final")
@@ -939,3 +940,13 @@ def test_budget_api_is_authenticated_and_owner_scoped(tmp_path):
         "/v1/budget", headers=auth(),
         json={"window_seconds": 60, "max_requests": -1, "max_tokens": 10},
     ).status_code == 422
+
+
+
+def test_army_api_accepts_agent_workflow_dependencies(tmp_path):
+    client = TestClient(create_app(settings(state_dir=str(tmp_path))))
+    payload = _army_payload()
+    payload["agents"][1]["depends_on_agent_ids"] = ["lead"]
+    response = client.post("/v1/armies", headers=auth(), json=payload)
+    assert response.status_code == 201
+    assert response.json()["definition"]["agents"][1]["depends_on_agent_ids"] == ["lead"]
