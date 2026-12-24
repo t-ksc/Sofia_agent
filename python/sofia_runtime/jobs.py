@@ -81,6 +81,23 @@ class SQLiteJobStore:
                 db.execute("ALTER TABLE sofia_jobs ADD COLUMN failure_class TEXT")
             db.execute("CREATE INDEX IF NOT EXISTS sofia_jobs_status_created ON sofia_jobs(status, created_at)")
             db.execute("""
+                CREATE TABLE IF NOT EXISTS sofia_job_attempts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    job_id TEXT NOT NULL,
+                    principal_id TEXT NOT NULL,
+                    attempt_number INTEGER NOT NULL,
+                    event TEXT NOT NULL,
+                    failure_class TEXT,
+                    detail TEXT,
+                    created_at REAL NOT NULL,
+                    FOREIGN KEY(job_id) REFERENCES sofia_jobs(id) ON DELETE CASCADE
+                )
+            """)
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS sofia_job_attempts_owner "
+                "ON sofia_job_attempts(job_id,principal_id,created_at)"
+            )
+            db.execute("""
                 CREATE TABLE IF NOT EXISTS sofia_job_checkpoints (
                     job_id TEXT PRIMARY KEY,
                     principal_id TEXT NOT NULL,
@@ -201,6 +218,11 @@ class SQLiteJobStore:
                 db.execute("BEGIN IMMEDIATE")
                 # A crashed worker may leave a running row forever. Mark expired leases
                 # as uncertain before polling, but never replay those jobs automatically.
+                expired_rows = db.execute(
+                    """SELECT id,principal_id,attempt_count FROM sofia_jobs
+                       WHERE status='running' AND (lease_expires_at IS NULL OR lease_expires_at<=?)""",
+                    (now,),
+                ).fetchall()
                 db.execute(
                     """UPDATE sofia_jobs SET status='failed',updated_at=?,lease_owner=NULL,
                        lease_expires_at=NULL,
@@ -209,6 +231,19 @@ class SQLiteJobStore:
                        WHERE status='running' AND (lease_expires_at IS NULL OR lease_expires_at<=?)""",
                     (now, now),
                 )
+                for expired in expired_rows:
+                    if expired["principal_id"]:
+                        db.execute(
+                            """INSERT INTO sofia_job_attempts
+                               (job_id,principal_id,attempt_number,event,failure_class,detail,created_at)
+                               VALUES(?,?,?,?,?,?,?)""",
+                            (
+                                expired["id"], expired["principal_id"],
+                                expired["attempt_count"], "lease_expired",
+                                "uncertain_side_effect",
+                                "Worker lease expired; outcome requires owner reconciliation.", now,
+                            ),
+                        )
                 row = db.execute(
                     """SELECT id FROM sofia_jobs WHERE status='queued'
                        AND (next_attempt_at IS NULL OR next_attempt_at<=?)
@@ -227,6 +262,17 @@ class SQLiteJobStore:
                          AND (next_attempt_at IS NULL OR next_attempt_at<=?)""",
                     (worker_id, now + lease_seconds, now, row["id"], now),
                 )
+                owner = db.execute(
+                    "SELECT principal_id,attempt_count FROM sofia_jobs WHERE id=?",
+                    (row["id"],),
+                ).fetchone()
+                if cursor.rowcount == 1 and owner and owner["principal_id"]:
+                    db.execute(
+                        """INSERT INTO sofia_job_attempts
+                           (job_id,principal_id,attempt_number,event,created_at)
+                           VALUES(?,?,?,?,?)""",
+                        (row["id"], owner["principal_id"], owner["attempt_count"], "started", now),
+                    )
                 if cursor.rowcount != 1:
                     db.rollback()
                     return None
