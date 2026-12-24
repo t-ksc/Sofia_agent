@@ -219,7 +219,8 @@ class SQLiteJobStore:
                     return None
                 cursor = db.execute(
                     """UPDATE sofia_jobs SET status='running',lease_owner=?,lease_expires_at=?,
-                       updated_at=?,error=NULL,attempt_count=attempt_count+1
+                       updated_at=?,error=NULL,failure_class=NULL,next_attempt_at=NULL,
+                       attempt_count=attempt_count+1
                        WHERE id=? AND status='queued'
                          AND (next_attempt_at IS NULL OR next_attempt_at<=?)""",
                     (worker_id, now + lease_seconds, now, row["id"], now),
@@ -388,7 +389,7 @@ class SQLiteJobStore:
             with self._connect() as db:
                 db.execute("BEGIN IMMEDIATE")
                 cursor = db.execute(
-                    """UPDATE sofia_jobs SET status='queued',updated_at=?,error=NULL,
+                    """UPDATE sofia_jobs SET status='queued',updated_at=?,error=NULL,failure_class=NULL,next_attempt_at=NULL,
                        lease_owner=NULL,lease_expires_at=NULL,cancel_requested_at=NULL,
                        reconciled_at=?,reconciled_by=?,reconciliation_note=?
                        WHERE id=? AND principal_id=? AND status='failed'
