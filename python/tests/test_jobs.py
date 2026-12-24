@@ -972,3 +972,29 @@ def test_worker_reports_retry_scheduled_only_for_explicit_safe_pre_dispatch_fail
         assert await worker.run_once() is None
 
     asyncio.run(scenario())
+
+
+
+def test_job_delete_cascades_attempts_and_checkpoints(tmp_path):
+    import sqlite3
+
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        job = await store.submit("cleanup", principal_id="owner")
+        assert await store.claim(job["id"], worker_id="worker", lease_seconds=60)
+        assert await store.save_checkpoint(
+            job["id"], worker_id="worker",
+            checkpoint={"version": 1, "completed_agents": [], "reports": []},
+        )
+        with sqlite3.connect(store.database) as db:
+            db.execute("DELETE FROM sofia_jobs WHERE id=?", (job["id"],))
+            attempts = db.execute(
+                "SELECT COUNT(*) FROM sofia_job_attempts WHERE job_id=?", (job["id"],)
+            ).fetchone()[0]
+            checkpoints = db.execute(
+                "SELECT COUNT(*) FROM sofia_job_checkpoints WHERE job_id=?", (job["id"],)
+            ).fetchone()[0]
+        assert attempts == 0
+        assert checkpoints == 0
+
+    asyncio.run(scenario())
