@@ -107,3 +107,8 @@ Use `EncryptedFileSecurityAuditSink` with a namespace and a keyring whose entrie
 ## Agent message identity
 
 `signAgentMessage` and `verifyAgentMessage` provide an HMAC-authenticated envelope for agent-to-agent messages. Provision each agent's key through a trusted secret manager; do not embed shared secrets in agent definitions or user-supplied task data. Verification binds sender, audience, payload, message ID, and timestamps, and rejects expired, wrong-audience, tampered, or replayed messages. The included replay guard is bounded and in-memory; production multi-process deployments must replace it with a shared durable atomic replay store before relying on replay protection across workers. These helpers do not grant tool permissions: the existing Brain Tool Gateway and authorization policy remain mandatory.
+
+
+## Runtime audit configuration
+
+For the stronger per-event encrypted audit sink, configure `SOFIA_AUDIT_KEYRING` as a JSON object mapping key IDs to canonical base64-encoded 32-byte keys and `SOFIA_AUDIT_ACTIVE_KEY_ID` as the active key ID. Keep old key IDs in the keyring while historical audit records need to remain readable. Sofia composes this sink with the existing in-memory audit sink. If these variables are absent, the previous optional `SOFIA_AUDIT_SECRET` compatibility sink remains available; migrate deliberately rather than changing or deleting the old secret before verifying retained audit history.
