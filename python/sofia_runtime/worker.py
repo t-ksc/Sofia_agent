@@ -40,7 +40,18 @@ class BrainJobWorker:
                         cancelled.set()
                         return
 
+        async def watch_cancellation() -> None:
+            while not heartbeat_stop.is_set():
+                if await self.jobs.is_cancel_requested(job["id"], worker_id=self.worker_id):
+                    cancelled.set()
+                    return
+                try:
+                    await asyncio.wait_for(heartbeat_stop.wait(), timeout=0.25)
+                except TimeoutError:
+                    continue
+
         heartbeat_task = asyncio.create_task(heartbeat())
+        cancellation_task = asyncio.create_task(watch_cancellation())
         try:
             result = await self.brain.run(
                 job["task"], principal_id=job["principal_id"],
@@ -59,7 +70,7 @@ class BrainJobWorker:
             return False
         finally:
             heartbeat_stop.set()
-            await asyncio.gather(heartbeat_task, return_exceptions=True)
+            await asyncio.gather(heartbeat_task, cancellation_task, return_exceptions=True)
 
     async def serve(self) -> None:
         while not self._stop.is_set():
