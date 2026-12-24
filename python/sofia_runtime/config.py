@@ -12,6 +12,11 @@ class Settings(BaseSettings):
     api_port: int = 8000
     log_level: str = "INFO"
 
+    # Background execution is opt-in; the host must explicitly compose a safe gateway.
+    worker_enabled: bool = False
+    worker_lease_seconds: float = 30.0
+    worker_poll_interval: float = 1.0
+
     api_bearer_token: SecretStr = SecretStr("")
     api_principal_id: str = "api-client"
 
