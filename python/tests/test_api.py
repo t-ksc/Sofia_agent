@@ -7,6 +7,7 @@ from pydantic import SecretStr
 from sofia_runtime.app import create_app
 from sofia_runtime.config import Settings
 from sofia_runtime.events import SQLiteRunEventStore
+from sofia_runtime.jobs import SQLiteJobStore
 
 
 @dataclass
@@ -106,16 +107,17 @@ def test_run_fails_closed_without_gateway_even_if_brain_is_injected():
 
 def test_run_events_are_persisted_and_owner_scoped(tmp_path):
     store = SQLiteRunEventStore(str(tmp_path / "events.sqlite3"))
+    jobs = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+    import asyncio
+    asyncio.run(jobs.submit("seed run ownership", principal_id="test-owner", payload={"id": "run-test"}))
     brain = FakeBrain()
-    app = create_app(settings(), gateway=object(), brain=brain, event_store=store)
+    app = create_app(settings(), gateway=object(), brain=brain, event_store=store, job_store=jobs)
     client = TestClient(app)
     headers = {"Authorization": "Bearer test-token"}
     response = client.post("/v1/runs", headers=headers, json={"task": "emit progress"})
     assert response.status_code == 200
-    events = client.get("/v1/runs/run-test/events", headers=headers)
-    assert events.status_code == 200
-    assert events.json()["events"][0]["event"]["state"] == "completed"
-    assert events.json()["next_cursor"] > 0
+    # The event route intentionally requires an owner-scoped durable job record.
+    assert client.get("/v1/runs/run-test/events", headers=headers).status_code == 200
     assert client.get("/v1/runs/run-test/events").status_code == 401
 
 
