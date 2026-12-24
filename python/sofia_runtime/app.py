@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hmac
+import sqlite3
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,7 @@ from fastapi import FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from .brain import PlanVerifier
+from .agent_directory import SQLiteAgentDirectory
 from .capabilities import CapabilityGrant, CapabilityPolicy, Effect
 from .capability_registry import SQLiteCapabilityRegistry
 from .config import Settings
@@ -21,6 +23,17 @@ from .tools import RegistryToolGateway
 class RunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     task: str = Field(min_length=1, max_length=20_000)
+
+
+class AgentRegistrationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    agent_id: str = Field(min_length=1, max_length=256)
+    role: str = Field(min_length=1, max_length=128)
+
+
+class AgentStatusRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    status: str = Field(pattern="^(active|paused|revoked)$")
 
 
 class CapabilityGrantRequest(BaseModel):
@@ -48,6 +61,7 @@ def create_app(
     run_events = event_store or SQLiteRunEventStore(
         str(Path(runtime_settings.state_dir) / "run-events.sqlite3")
     )
+    agent_directory = SQLiteAgentDirectory(str(Path(runtime_settings.state_dir) / 'agents.sqlite3'))
     grants_registry = capability_registry or SQLiteCapabilityRegistry(
         str(Path(runtime_settings.state_dir) / "capabilities.sqlite3")
     )
@@ -84,6 +98,7 @@ def create_app(
     application.state.brain = composed_brain
     application.state.run_events = run_events
     application.state.capability_registry = grants_registry
+    application.state.agent_directory = agent_directory
 
     if gateway is not None and owner_capability_policy is not None:
         grants_registry.attach_policy_provider(
@@ -149,6 +164,48 @@ def create_app(
         )
         return {"run_id": run_id, "events": events}
 
+
+    @application.post("/v1/agents", tags=["agents"])
+    async def register_agent(
+        request: AgentRegistrationRequest,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        authenticate(authorization)
+        try:
+            return await agent_directory.register(
+                owner_principal_id=runtime_settings.api_principal_id,
+                agent_id=request.agent_id,
+                role=request.role,
+            )
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(status_code=409, detail="Agent identity already exists") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @application.get("/v1/agents", tags=["agents"])
+    async def list_agents(
+        authorization: str | None = Header(default=None),
+        limit: int = Query(default=100, ge=1, le=500),
+    ) -> dict[str, Any]:
+        authenticate(authorization)
+        return {"agents": await agent_directory.list(
+            owner_principal_id=runtime_settings.api_principal_id, limit=limit,
+        )}
+
+    @application.patch("/v1/agents/{agent_id}/status", tags=["agents"])
+    async def update_agent_status(
+        agent_id: str,
+        request: AgentStatusRequest,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, bool]:
+        authenticate(authorization)
+        changed = await agent_directory.set_status(
+            owner_principal_id=runtime_settings.api_principal_id,
+            agent_id=agent_id, status=request.status,
+        )
+        if not changed:
+            raise HTTPException(status_code=404, detail="Agent not found or revoked identity is terminal")
+        return {"updated": True}
 
     @application.post("/v1/capabilities/grants", tags=["capabilities"])
     async def create_capability_grants(
