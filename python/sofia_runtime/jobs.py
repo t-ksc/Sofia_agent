@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .crypto import KeyRing
-from .encrypted_sqlite import decode_json, encode_json
+from .encrypted_sqlite import decode_json, encode_json, secure_sqlite_path
 
 
 class SQLiteJobStore:
@@ -22,7 +22,7 @@ class SQLiteJobStore:
     def __init__(self, database: str, *, keyring: KeyRing | None = None) -> None:
         self.database = database
         self.keyring = keyring
-        Path(database).parent.mkdir(parents=True, exist_ok=True)
+        secure_sqlite_path(database)
         self._initialize()
 
     def _purpose(self, job_id: str, principal_id: str | None, field: str) -> str:
@@ -47,11 +47,13 @@ class SQLiteJobStore:
         return decode_json(raw, keyring=self.keyring, purpose=self._purpose(job_id, principal_id, field))
 
     def _connect(self) -> sqlite3.Connection:
+        secure_sqlite_path(self.database)
         connection = sqlite3.connect(self.database, timeout=15, isolation_level=None)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA journal_mode=WAL")
         connection.execute("PRAGMA synchronous=FULL")
         connection.execute("PRAGMA busy_timeout=15000")
+        secure_sqlite_path(self.database)
         return connection
 
     def _initialize(self) -> None:
