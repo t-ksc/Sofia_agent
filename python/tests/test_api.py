@@ -995,8 +995,6 @@ def test_job_reconciliation_resume_api_is_authenticated_owner_scoped_and_explici
 
 def test_job_attempt_history_api_is_owner_scoped_and_reports_retries(tmp_path):
     import asyncio
-    from sofia_runtime.jobs import SafeRetryableJobError
-
     store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
     job = asyncio.run(store.submit("retry task", principal_id="test-owner"))
     claim = asyncio.run(store.claim(job["id"], worker_id="worker-1", lease_seconds=60))
