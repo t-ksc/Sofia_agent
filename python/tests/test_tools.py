@@ -129,3 +129,89 @@ def test_gateway_cancels_running_tool_when_run_is_cancelled() -> None:
         assert run.stopped.is_set()
 
     asyncio.run(scenario())
+
+from sofia_runtime.capabilities import CapabilityGrant, CapabilityPolicy, Decision, Effect
+
+
+def test_gateway_uses_explicit_capability_grant_instead_of_global_switches() -> None:
+    async def run(_input, _context):
+        return "read"
+    tool = SofiaTool("workspace.read_file", "Read", {
+        "type": "object", "properties": {}, "additionalProperties": False,
+    }, run)
+    policy = CapabilityPolicy((CapabilityGrant(
+        "owner", "workspace.read_file", frozenset({"project"}),
+        frozenset({Effect.READ}),
+    ),))
+    gateway = RegistryToolGateway(
+        registry=ToolRegistry([tool]), policy=ExecutionPolicy(allow_tools=False),
+        capability_policy=policy,
+    )
+    result = asyncio.run(gateway.execute(
+        "workspace.read_file", {},
+        ToolContext(runtime=None, principal_id="owner", capability_scope="project"),
+    ))
+    assert result.ok is True
+    assert result.data == "read"
+
+
+def test_gateway_capability_mode_denies_missing_grant() -> None:
+    async def run(_input, _context):
+        return "should not run"
+    tool = SofiaTool("workspace.read_file", "Read", {
+        "type": "object", "properties": {}, "additionalProperties": False,
+    }, run)
+    gateway = RegistryToolGateway(
+        registry=ToolRegistry([tool]), policy=ExecutionPolicy(),
+        capability_policy=CapabilityPolicy(),
+    )
+    result = asyncio.run(gateway.execute(
+        "workspace.read_file", {}, ToolContext(runtime=None, principal_id="owner"),
+    ))
+    assert result.ok is False
+    assert result.error and result.error["category"] == "permission_error"
+
+
+def test_gateway_capability_mode_requires_approval_for_external_effect() -> None:
+    class Approve:
+        async def request(self, **_kwargs):
+            return True
+    async def run(_input, _context):
+        return "submitted"
+    tool = SofiaTool("browser.submit", "Submit", {
+        "type": "object", "properties": {}, "additionalProperties": False,
+    }, run)
+    grants = CapabilityPolicy((CapabilityGrant(
+        "owner", "browser.submit", frozenset({"account"}),
+        frozenset({Effect.READ, Effect.EXTERNAL}),
+    ),))
+    gateway = RegistryToolGateway(
+        registry=ToolRegistry([tool]), policy=ExecutionPolicy(),
+        capability_policy=grants, approval=Approve(),
+    )
+    result = asyncio.run(gateway.execute(
+        "browser.submit", {},
+        ToolContext(runtime=None, principal_id="owner", capability_scope="account"),
+    ))
+    assert result.ok is True
+
+
+def test_gateway_capability_mode_requires_principal() -> None:
+    async def run(_input, _context):
+        return "should not run"
+    tool = SofiaTool("workspace.read_file", "Read", {
+        "type": "object", "properties": {}, "additionalProperties": False,
+    }, run)
+    grants = CapabilityPolicy((CapabilityGrant(
+        "owner", "workspace.read_file", frozenset({"default"}),
+        frozenset({Effect.READ}),
+    ),))
+    gateway = RegistryToolGateway(
+        registry=ToolRegistry([tool]), policy=ExecutionPolicy(),
+        capability_policy=grants,
+    )
+    result = asyncio.run(gateway.execute(
+        "workspace.read_file", {}, ToolContext(runtime=None),
+    ))
+    assert result.ok is False
+    assert result.error and result.error["category"] == "permission_error"

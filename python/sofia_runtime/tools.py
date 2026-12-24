@@ -10,12 +10,14 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Mapping, Protocol, Sequence
 
 from .security import ExecutionPolicy, ToolEffect, assert_tool_allowed, effective_tool_effects
+from .capabilities import CapabilityPolicy, Decision, Effect
 
 
 @dataclass(slots=True)
 class ToolContext:
     runtime: Any
     principal_id: str | None = None
+    capability_scope: str = "default"
     run_id: str = ""
     cancelled: asyncio.Event = field(default_factory=asyncio.Event)
 
@@ -119,11 +121,13 @@ class RegistryToolGateway:
     def __init__(self, *, registry: ToolRegistry, policy: ExecutionPolicy,
                  runtime: Any = None, approval: ApprovalHandler | None = None,
                  audit: AuditSink | None = None,
+                 capability_policy: CapabilityPolicy | None = None,
                  approval_timeout_seconds: float = 60.0) -> None:
         if approval_timeout_seconds <= 0:
             raise ValueError("approval_timeout_seconds must be positive")
         self.registry, self.policy, self.runtime = registry, policy, runtime
         self.approval, self.audit = approval, audit
+        self.capability_policy = capability_policy
         self.approval_timeout_seconds = approval_timeout_seconds
 
     def list_tools(self) -> list[dict[str, Any]]:
@@ -140,14 +144,54 @@ class RegistryToolGateway:
         try:
             if context.cancelled.is_set():
                 raise asyncio.CancelledError("Tool execution cancelled")
-            permission = assert_tool_allowed(self.policy, name, effects)
+            permission = self.policy.permissions.get(name)
+            capability_decision = None
+            if self.capability_policy is None:
+                permission = assert_tool_allowed(self.policy, name, effects)
+            else:
+                if permission is not None and permission.allow is False:
+                    raise PermissionError(f"Tool execution is explicitly denied: {name}")
+                if context.principal_id is None:
+                    raise PermissionError("A principal is required for capability-based execution")
+                capability_effects = set()
+                if ToolEffect.DESTRUCTIVE in effects:
+                    capability_effects.add(Effect.DESTRUCTIVE)
+                if ToolEffect.WRITE in effects or ToolEffect.SHELL in effects:
+                    capability_effects.add(Effect.WRITE)
+                if ToolEffect.BROWSER in effects or (
+                    ToolEffect.NETWORK in effects and name not in {"browser.goto", "browser.navigate"}
+                ):
+                    capability_effects.add(Effect.EXTERNAL)
+                if not capability_effects:
+                    capability_effects.add(Effect.READ)
+                decisions = [
+                    self.capability_policy.authorize(
+                        principal_id=context.principal_id, capability=name,
+                        scope=context.capability_scope, effect=effect,
+                    )
+                    for effect in capability_effects
+                ]
+                if any(item.decision is Decision.DENY for item in decisions):
+                    reason = next(item.reason for item in decisions if item.decision is Decision.DENY)
+                    raise PermissionError(f"Capability denied for {name}: {reason}")
+                capability_decision = (
+                    Decision.REQUIRE_APPROVAL
+                    if any(item.decision is Decision.REQUIRE_APPROVAL for item in decisions)
+                    else Decision.ALLOW
+                )
             frozen_input = copy.deepcopy(dict(raw_input))
             validate_tool_input(tool.input_schema, frozen_input)
             input_hash = hashlib.sha256(json.dumps(
                 frozen_input, sort_keys=True, separators=(",", ":"), default=str
             ).encode()).hexdigest()
-            requires_approval = permission.require_approval or any(
-                e in effects for e in (ToolEffect.WRITE, ToolEffect.SHELL, ToolEffect.DESTRUCTIVE)
+            requires_approval = (
+                capability_decision is Decision.REQUIRE_APPROVAL
+                or bool(permission and permission.require_approval)
+                or ToolEffect.SHELL in effects
+                if self.capability_policy is not None
+                else bool(permission and permission.require_approval) or any(
+                    e in effects for e in (ToolEffect.WRITE, ToolEffect.SHELL, ToolEffect.DESTRUCTIVE)
+                )
             )
             if requires_approval:
                 if self.approval is None:
@@ -162,7 +206,8 @@ class RegistryToolGateway:
                 raise asyncio.CancelledError("Tool execution cancelled")
             execution_task = asyncio.create_task(tool.execute(frozen_input, ToolContext(
                 runtime=self.runtime, principal_id=context.principal_id,
-                run_id=context.run_id, cancelled=context.cancelled,
+                run_id=context.run_id, capability_scope=context.capability_scope,
+                cancelled=context.cancelled,
             )))
             cancellation_task = asyncio.create_task(context.cancelled.wait())
             try:
@@ -179,7 +224,8 @@ class RegistryToolGateway:
                         task.cancel()
                 await asyncio.gather(execution_task, cancellation_task, return_exceptions=True)
             await self._audit({"event": "tool.completed", "tool": name, "principal_id": context.principal_id,
-                               "run_id": context.run_id, "evidence_id": evidence_id, "input_hash": input_hash})
+                               "run_id": context.run_id, "evidence_id": evidence_id, "input_hash": input_hash,
+                               "authorization": capability_decision.value if capability_decision else "legacy_policy"})
             return ToolResult(True, result, evidence_id)
         except asyncio.CancelledError:
             await self._audit({"event": "tool.cancelled", "tool": name, "principal_id": context.principal_id,
