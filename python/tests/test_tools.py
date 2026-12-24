@@ -1,6 +1,6 @@
 import asyncio
 
-from sofia_runtime.security import ExecutionPolicy, ToolEffect
+from sofia_runtime.security import ExecutionPolicy, RiskLevel, ToolEffect
 from sofia_runtime.tools import RegistryToolGateway, SofiaTool, ToolContext, ToolRegistry
 
 
@@ -225,7 +225,7 @@ def test_browser_page_mutations_require_approval() -> None:
     )
     policy = ExecutionPolicy(
         allow_network=True, allow_browser=True, allow_destructive=True,
-        allowed_hosts=("example.org",),
+        max_risk=RiskLevel.CRITICAL, allowed_hosts=("example.org",),
     )
     denied = RegistryToolGateway(registry=ToolRegistry([tool]), policy=policy)
     result = asyncio.run(denied.execute(
@@ -248,3 +248,26 @@ def test_browser_page_mutations_require_approval() -> None:
         ToolContext(runtime=None, run_id="click-approved"),
     ))
     assert approved.ok is True
+
+
+def test_gateway_enforces_maximum_risk_before_approval() -> None:
+    async def run(_input, _context):
+        return {"ran": True}
+
+    tool = SofiaTool(
+        "terminal.run", "Run a command in the configured sandbox.",
+        {"type": "object", "properties": {"argv": {"type": "array", "items": {"type": "string"}}},
+         "required": ["argv"], "additionalProperties": False},
+        run, (ToolEffect.SHELL,),
+    )
+    gateway = RegistryToolGateway(
+        registry=ToolRegistry([tool]),
+        policy=ExecutionPolicy(allow_shell=True, max_risk=RiskLevel.MEDIUM),
+    )
+    result = asyncio.run(gateway.execute(
+        "terminal.run", {"argv": ["python", "-V"]},
+        ToolContext(runtime=None, run_id="risk-ceiling"),
+    ))
+    assert result.ok is False
+    assert result.error and result.error["category"] == "permission_error"
+    assert "exceeds configured maximum" in result.error["message"]
