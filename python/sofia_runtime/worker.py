@@ -86,6 +86,10 @@ class DurableWorker:
             army_id, definitions, max_agents=self.army_max_agents,
             max_budget_units=self.army_max_budget_units,
         )
+        checkpoint = job.get("checkpoint") or {}
+        if checkpoint.get("army_id") not in (None, army_id):
+            raise ValueError("Persisted Army checkpoint does not match the requested Army")
+        completed_steps = checkpoint.get("completed") or {}
         outcomes: list[dict[str, Any]] = []
         shared_context: list[dict[str, str]] = []
         steps = plan["steps"]
@@ -127,6 +131,11 @@ class DurableWorker:
                     "authorization, policy, approval, and audit controls remain mandatory. "
                     "Do not claim another agent's work as your own."
                 )
+                step_id = f"{step['army_id']}:{step['agent_id']}"
+                if not await self.store.checkpoint_step_started(
+                    job["id"], worker_id=self.worker_id, army_id=army_id, step_id=step_id,
+                ):
+                    raise RuntimeError("Worker lease lost before Army step checkpoint")
                 result = await self.brain.run(
                     agent_task, principal_id=principal_id,
                     run_id=f"{job['id']}:army:{agent_index}", cancelled=cancelled,
@@ -140,6 +149,11 @@ class DurableWorker:
                 failed = getattr(result, "completed", None) is False or (
                     isinstance(result, dict) and result.get("completed") is False
                 )
+                if not await self.store.checkpoint_step_completed(
+                    job["id"], worker_id=self.worker_id, army_id=army_id,
+                    step_id=step_id, summary=summary, completed=not failed,
+                ):
+                    raise RuntimeError("Worker lease lost before Army step completion checkpoint")
                 outcome = {
                     "army_id": step["army_id"], "agent_id": step["agent_id"],
                     "result": serialized,
@@ -150,10 +164,28 @@ class DurableWorker:
                 }
                 return outcome, report, failed
 
+            def restored_agent(item: tuple[int, dict[str, Any]]):
+                agent_index, step = item
+                step_id = f"{step['army_id']}:{step['agent_id']}"
+                receipt = completed_steps.get(step_id)
+                if receipt is None:
+                    return None
+                summary = str(receipt.get("summary", "Previously completed agent step"))
+                failed = receipt.get("completed") is False
+                return (
+                    {"army_id": step["army_id"], "agent_id": step["agent_id"],
+                     "checkpointed": True, "summary": summary},
+                    {"army_id": step["army_id"], "agent_id": step["agent_id"],
+                     "summary": summary[:3000]},
+                    failed,
+                )
+
             # Commander remains sequential so the rest of its army can consume
             # its initial plan/report. Independent specialists then execute in
             # parallel, bounded by the configured concurrency of their own army.
-            commander = await run_agent(group[0])
+            commander = restored_agent(group[0])
+            if commander is None:
+                commander = await run_agent(group[0])
             outcomes.append(commander[0])
             shared_context.append(commander[1])
             if len(shared_context) > 16:
@@ -172,6 +204,9 @@ class DurableWorker:
                 semaphore = asyncio.Semaphore(concurrency)
 
                 async def bounded_run(item: tuple[int, dict[str, Any]]):
+                    restored = restored_agent(item)
+                    if restored is not None:
+                        return restored
                     async with semaphore:
                         return await run_agent(item)
 
