@@ -76,3 +76,13 @@ secrets. File count, per-file size, total bytes, and finding count are capped.
 The scanner does not execute repository code, modify files, create commits, or open
 pull requests. Its output is an input for a future planner; proposed changes still
 flow through the owner approval ledger.
+
+
+## Scan-to-proposal loop
+
+`POST /v1/development/scan/proposals` runs the same bounded scan and turns each TODO,
+FIXME, or HACK marker into an owner-scoped proposal. A deterministic SHA-256
+idempotency key prevents duplicate proposals when the same marker is scanned again.
+All generated proposals remain in `proposed` state and require explicit owner approval.
+This is an initial deterministic triage loop, not an LLM code reviewer or an automatic
+code modifier.
