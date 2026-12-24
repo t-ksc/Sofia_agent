@@ -173,3 +173,37 @@ def test_capability_api_fails_closed_without_trusted_owner_policy(tmp_path):
         },
     )
     assert response.status_code == 503
+
+
+def test_agent_identity_api_register_list_pause_and_revoke(tmp_path):
+    app = create_app(settings(state_dir=str(tmp_path)), brain=FakeBrain())
+    client = TestClient(app)
+    headers = {"Authorization": "Bearer test-token"}
+
+    created = client.post(
+        "/v1/agents", headers=headers,
+        json={"agent_id": "agent-research", "role": "researcher"},
+    )
+    assert created.status_code == 200
+    assert created.json()["status"] == "active"
+    assert client.post(
+        "/v1/agents", headers=headers,
+        json={"agent_id": "agent-research", "role": "researcher"},
+    ).status_code == 409
+    assert client.get("/v1/agents", headers=headers).json()["agents"][0]["agent_id"] == "agent-research"
+
+    paused = client.patch(
+        "/v1/agents/agent-research/status", headers=headers,
+        json={"status": "paused"},
+    )
+    assert paused.status_code == 200
+    revoked = client.patch(
+        "/v1/agents/agent-research/status", headers=headers,
+        json={"status": "revoked"},
+    )
+    assert revoked.status_code == 200
+    assert client.patch(
+        "/v1/agents/agent-research/status", headers=headers,
+        json={"status": "active"},
+    ).status_code == 404
+    assert client.get("/v1/agents").status_code == 401
