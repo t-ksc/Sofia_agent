@@ -56,7 +56,7 @@ test("bounded coordinator enforces parent cancellation and configured limits", a
   const coordinator = new BoundedSubagentCoordinator(() => ({ run: async () => ({ role: "explorer", summary: "", output: null }) }));
   const results = await coordinator.runMany([{ id: "cancelled", role: "explorer", task: "task" }], controller.signal);
   assert.match(results[0]?.error ?? "", /cancelled by parent/);
-  assert.throws(() => new BoundedSubagentCoordinator(() => ({ run: async () => ({ role: "explorer", summary: "", output: null }) }), { maxConcurrency: 99 }), /maxConcurrency/);
+  assert.throws(() => new BoundedSubagentCoordinator(() => ({ run: async () => ({ role: "explorer", summary: "", output: null }) }), { maxConcurrency: 65 }), /maxConcurrency/);
 });
 
 
@@ -116,4 +116,20 @@ test("coordinator removes cancelled tasks from the shared concurrency queue", as
   releaseFirst();
   await first;
   assert.deepEqual(executed, ["first"]);
+});
+
+
+test("bounded coordinator accepts expanded but finite army-scale orchestration", async () => {
+  const coordinator = new BoundedSubagentCoordinator(
+    () => ({ run: async (request) => ({ role: request.role, summary: request.task, output: null }) }),
+    { maxConcurrency: 64, maxTasks: 4096, timeoutMs: 1000 },
+  );
+  const results = await coordinator.runMany(
+    Array.from({ length: 64 }, (_, index) => ({
+      id: "agent-" + index, role: "explorer" as const, task: "inspect-" + index,
+    })),
+    new AbortController().signal,
+  );
+  assert.equal(results.length, 64);
+  assert.equal(results.every((item) => item.result?.summary.startsWith("inspect-")), true);
 });
