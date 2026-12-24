@@ -162,3 +162,28 @@ branches, push commits, or open pull requests. It is not wired into the producti
 worker automatically: an operator must explicitly construct and inject it after
 reviewing the source root, configured validation commands, and sandbox host setup.
 A dedicated isolated patch-application and Git-PR adapter remains a separate phase.
+
+
+## Structured patch proposal policy
+
+`python/sofia_runtime/development_patches.py` validates bounded, structured file-edit
+artifacts before any future patch application:
+
+- Supports explicit `create`, `update`, and `delete` operations; update/delete require
+  an expected SHA-256 of the existing file to prevent stale overwrites.
+- Rejects absolute paths, traversal components, platform-ambiguous separators, VCS and
+  credential directories, secret/key files, protected CI workflows, and core project
+  configuration/lock files.
+- Enforces per-proposal file-count, per-file byte, and total-content byte limits.
+- Computes SHA-256 for proposed new content and rejects duplicate paths and binary/NUL
+  content.
+- Returns a normalized artifact marked `validated: true` and `applied: false`.
+
+This is deliberately a validation-only policy layer. It does not read current repository
+files, verify the expected hashes against a checkout, follow or resolve symlinks on disk,
+write patches, or execute commands. A separate isolated applier must perform those
+filesystem checks again immediately before applying edits in a disposable copy, then run
+the validation adapter and produce a reviewable diff. No direct source-checkout writes,
+Git pushes, merges, or deployments are enabled by this module.
+
+Focused tests: `python/tests/test_development_patches.py`.
