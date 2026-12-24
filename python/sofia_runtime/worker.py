@@ -260,8 +260,15 @@ class DurableWorker:
                         "army_id": key[0], "agent_id": key[1],
                         "summary": summary[:3000],
                     }
-            if not set(report_by_key).issubset(completed_keys):
-                raise ValueError("Checkpoint contains a report for an incomplete agent")
+            ordered_keys = [
+                (item["army_id"], item["agent_id"]) for item in plan_identity
+            ]
+            ordered_completed = [key for key in ordered_keys if key in completed_keys]
+            if ordered_completed != ordered_keys[:len(ordered_completed)]:
+                raise ValueError("Checkpoint completed agents are not a sequential plan prefix")
+            expected_report_keys = set(ordered_completed[-16:])
+            if set(report_by_key) != expected_report_keys:
+                raise ValueError("Checkpoint report window does not match completed agents")
             for identity in plan_identity:
                 key = (identity["army_id"], identity["agent_id"])
                 if key not in completed_keys:
