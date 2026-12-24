@@ -65,3 +65,16 @@ def test_store_deduplicates_and_keeps_evidence(tmp_path) -> None:
     assert len(items) == 1
     assert len(items[0].evidence_hash) == 64
     assert items[0].source_id == "ai-news"
+
+
+@pytest.mark.asyncio
+async def test_collector_rejects_client_that_follows_redirects(tmp_path) -> None:
+    import httpx
+
+    from sofia_runtime.world_intelligence import WorldIntelligence
+
+    store = WorldIntelligenceStore(tmp_path / "world.sqlite3")
+    collector = WorldIntelligence(store, [make_source()])
+    async with httpx.AsyncClient(follow_redirects=True) as client:
+        with pytest.raises(ValueError, match="disable redirects"):
+            await collector.collect(client)
