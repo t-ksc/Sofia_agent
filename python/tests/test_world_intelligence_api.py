@@ -129,3 +129,89 @@ def test_intelligence_search_rejects_query_without_search_terms(tmp_path):
         headers={"Authorization": "Bearer test-secret"},
     )
     assert response.status_code == 422
+
+
+class FakeResearchProvider:
+    async def complete(self, messages, *, temperature=0.2, max_tokens=4096):
+        import json
+        return json.dumps({
+            "claims": [{
+                "statement": "มีการเผยแพร่ข่าวเกี่ยวกับ agent",
+                "kind": "fact",
+                "evidence_ids": ["evidence-api"],
+                "uncertainty": "เป็นข้อมูลจากผู้เผยแพร่ ยังไม่ได้ตรวจสอบอิสระ",
+            }],
+            "disagreements": [],
+        })
+
+
+def test_research_synthesis_api_is_authenticated_and_cites_stored_evidence(tmp_path):
+    source = IntelligenceSource(
+        source_id="test-source", name="Test Source",
+        feed_url="https://example.org/feed.xml", allowed_host="example.org",
+        topics=("agent",), enabled=True,
+    )
+    store = WorldIntelligenceStore(tmp_path / "world.sqlite3")
+    store.add_items(source, [{
+        "title": "Agent research release",
+        "url": "https://example.org/article",
+        "summary": "A research update about an agent",
+        "published_at": None,
+    }], "2026-12-24T00:00:00+00:00")
+    item = store.search("agent research")[0]
+    # Use the persisted evidence identifier in the model's structured response.
+    provider = FakeResearchProvider()
+    async def complete(messages, *, temperature=0.2, max_tokens=4096):
+        import json
+        payload = json.loads(messages[1]["content"])
+        evidence_id = payload["evidence"][0]["evidence_id"]
+        return json.dumps({
+            "claims": [{
+                "statement": "มีการเผยแพร่ข่าวเกี่ยวกับ agent",
+                "kind": "fact",
+                "evidence_ids": [evidence_id],
+                "uncertainty": "ยังไม่ได้ตรวจสอบอิสระ",
+            }],
+            "disagreements": [],
+        })
+    provider.complete = complete
+    client = TestClient(create_app(
+        make_settings(tmp_path), world_intelligence_sources=(source,),
+        world_intelligence_store=store, research_provider=provider,
+    ))
+    assert client.post(
+        "/v1/intelligence/synthesize", params={"q": "agent research"},
+    ).status_code == 401
+    response = client.post(
+        "/v1/intelligence/synthesize", params={"q": "agent research"},
+        headers={"Authorization": "Bearer test-secret"},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "complete"
+    assert body["claims"][0]["evidence_ids"] == [item.item_id]
+    assert body["evidence"][0]["source_id"] == "test-source"
+
+
+def test_research_synthesis_api_requires_existing_model_provider(tmp_path):
+    source = IntelligenceSource(
+        source_id="test-source", name="Test Source",
+        feed_url="https://example.org/feed.xml", allowed_host="example.org",
+        topics=("agent",), enabled=True,
+    )
+    store = WorldIntelligenceStore(tmp_path / "world.sqlite3")
+    store.add_items(source, [{
+        "title": "Agent research release",
+        "url": "https://example.org/article",
+        "summary": "A research update about an agent",
+        "published_at": None,
+    }], "2026-12-24T00:00:00+00:00")
+    client = TestClient(create_app(
+        make_settings(tmp_path), world_intelligence_sources=(source,),
+        world_intelligence_store=store,
+    ))
+    response = client.post(
+        "/v1/intelligence/synthesize", params={"q": "agent research"},
+        headers={"Authorization": "Bearer test-secret"},
+    )
+    assert response.status_code == 503
