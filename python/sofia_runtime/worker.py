@@ -159,7 +159,41 @@ class DurableWorker:
             }
         outcomes: list[dict[str, Any]] = []
         shared_context: list[dict[str, str]] = []
+        checkpoint = await self.store.get_checkpoint(job["id"], principal_id=principal_id)
+        plan_identity = [
+            {"army_id": step["army_id"], "agent_id": step["agent_id"]}
+            for step in plan["steps"]
+        ]
+        completed_keys: set[tuple[str, str]] = set()
+        if checkpoint is not None:
+            if checkpoint.get("version") != 1 or checkpoint.get("plan_identity") != plan_identity:
+                raise ValueError("Army definition changed since checkpoint; owner review required")
+            raw_completed = checkpoint.get("completed_agents", [])
+            if isinstance(raw_completed, list):
+                completed_keys = {
+                    (item["army_id"], item["agent_id"])
+                    for item in raw_completed
+                    if isinstance(item, dict)
+                    and isinstance(item.get("army_id"), str)
+                    and isinstance(item.get("agent_id"), str)
+                }
+            raw_reports = checkpoint.get("reports", [])
+            if isinstance(raw_reports, list):
+                shared_context = [
+                    item for item in raw_reports[-16:]
+                    if isinstance(item, dict)
+                    and isinstance(item.get("army_id"), str)
+                    and isinstance(item.get("agent_id"), str)
+                    and isinstance(item.get("summary"), str)
+                ]
+            known_keys = {(item["army_id"], item["agent_id"]) for item in plan_identity}
+            if not completed_keys.issubset(known_keys):
+                raise ValueError("Checkpoint contains agents outside the current plan")
         for index, step in enumerate(plan["steps"]):
+            step_key = (step["army_id"], step["agent_id"])
+            if step_key in completed_keys:
+                continue
+
             if cancelled.is_set():
                 return {
                     "completed": False, "state": "cancelled", "army_id": army_id,
@@ -218,6 +252,25 @@ class DurableWorker:
                 owner_id=principal_id, army_id=step["army_id"], agent_id=step["agent_id"],
                 phase="execution", status="failed" if failed else "completed", started=started,
             )
+            if not failed:
+                completed_keys.add(step_key)
+                saved = await self.store.save_checkpoint(
+                    job["id"], worker_id=self.worker_id,
+                    checkpoint={
+                        "version": 1,
+                        "plan_identity": plan_identity,
+                        "completed_agents": [
+                            {"army_id": army, "agent_id": agent}
+                            for army, agent in sorted(completed_keys)
+                        ],
+                        "reports": shared_context[-16:],
+                    },
+                )
+                if not saved:
+                    return {
+                        "completed": False, "state": "lease_lost",
+                        "army_id": army_id, "outcomes": outcomes,
+                    }
             if failed:
                 return {
                     "completed": False, "state": "failed", "army_id": army_id,

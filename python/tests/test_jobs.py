@@ -248,3 +248,82 @@ def test_get_owned_hides_jobs_from_other_principals(tmp_path) -> None:
             raise AssertionError("Missing jobs must remain indistinguishable from unowned jobs")
     asyncio.run(scenario())
 
+
+
+def test_job_checkpoint_is_durable_owner_scoped_and_requires_live_lease(tmp_path):
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        job = await store.submit("checkpoint work", principal_id="owner-a")
+        assert await store.get_checkpoint(job["id"], principal_id="owner-a") is None
+        assert not await store.save_checkpoint(
+            job["id"], worker_id="worker-a",
+            checkpoint={"completed_agents": [{"army_id": "root", "agent_id": "lead"}]},
+        )
+        assert await store.claim(job["id"], worker_id="worker-a", lease_seconds=60)
+        checkpoint = {
+            "version": 1,
+            "plan_identity": [{"army_id": "root", "agent_id": "lead"}],
+            "completed_agents": [{"army_id": "root", "agent_id": "lead"}],
+            "reports": [{"army_id": "root", "agent_id": "lead", "summary": "done"}],
+        }
+        assert await store.save_checkpoint(
+            job["id"], worker_id="worker-a", checkpoint=checkpoint,
+        )
+        assert await store.get_checkpoint(job["id"], principal_id="owner-a") == checkpoint
+        assert await store.get_checkpoint(job["id"], principal_id="owner-b") is None
+        try:
+            await store.save_checkpoint(
+                job["id"], worker_id="worker-a", checkpoint={"x": "z" * 300_000},
+            )
+        except ValueError as exc:
+            assert "256 KB" in str(exc)
+        else:
+            raise AssertionError("oversized checkpoint must be rejected")
+    asyncio.run(scenario())
+
+
+def test_army_worker_skips_checkpointed_agents_and_continues_remaining_steps(tmp_path):
+    from sofia_runtime.army import ArmyAgent, ArmyDefinition, SQLiteArmyStore
+    from sofia_runtime.worker import DurableWorker
+
+    class Brain:
+        def __init__(self):
+            self.calls = []
+        async def run(self, task, *, principal_id=None, run_id=None, cancelled=None):
+            self.calls.append(run_id)
+            return {"completed": True, "summary": "review complete"}
+
+    async def scenario():
+        jobs = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        armies = SQLiteArmyStore(str(tmp_path / "armies.sqlite3"))
+        definition = ArmyDefinition(
+            id="root", name="Root", commander_agent_id="lead",
+            agents=[
+                ArmyAgent(id="lead", name="Lead", role="commander", objective="Coordinate"),
+                ArmyAgent(id="analyst", name="Analyst", role="analyst", objective="Analyze"),
+            ],
+        )
+        await armies.create("owner", definition)
+        job = await jobs.submit(
+            "continue army", principal_id="owner",
+            payload={"kind": "army_execution", "army_id": "root"},
+        )
+        assert await jobs.claim(job["id"], worker_id="worker", lease_seconds=60)
+        checkpoint = {
+            "version": 1,
+            "plan_identity": [
+                {"army_id": "root", "agent_id": "lead"},
+                {"army_id": "root", "agent_id": "analyst"},
+            ],
+            "completed_agents": [{"army_id": "root", "agent_id": "lead"}],
+            "reports": [{"army_id": "root", "agent_id": "lead", "summary": "lead done"}],
+        }
+        assert await jobs.save_checkpoint(job["id"], worker_id="worker", checkpoint=checkpoint)
+        brain = Brain()
+        worker = DurableWorker(jobs, brain, worker_id="worker", army_store=armies, lease_seconds=60)
+        current = await jobs.get(job["id"])
+        result = await worker._run_army(current, asyncio.Event())
+        assert result["state"] == "completed"
+        assert brain.calls[0] == f"{job['id']}:army:1"
+        assert brain.calls[1] == f"{job['id']}:army:supervision"
+    asyncio.run(scenario())
