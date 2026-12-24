@@ -30,8 +30,14 @@ class SandboxedValidationExecutor:
     _ALLOWED_EXECUTABLES = frozenset({"python", "python3", "pytest", "ruff", "npm", "cargo"})
     _EXCLUDED_NAMES = frozenset({
         ".git", ".env", ".venv", "venv", "node_modules", "__pycache__",
-        ".pytest_cache", ".mypy_cache", ".ruff_cache", ".sofia", "secrets",
+        ".pytest_cache", ".mypy_cache", ".ruff_cache", ".sofia", ".ssh",
+        ".aws", ".kube", ".docker", ".config",
     })
+    _SENSITIVE_FILE_PREFIXES = (".env", "credentials", "secret")
+    _SENSITIVE_FILE_NAMES = frozenset({
+        ".npmrc", ".pypirc", ".netrc", "id_rsa", "id_ed25519",
+    })
+    _SENSITIVE_SUFFIXES = frozenset({".pem", ".key", ".p12", ".pfx"})
 
     def __init__(
         self,
@@ -74,6 +80,13 @@ class SandboxedValidationExecutor:
         for path in self.source_root.rglob("*"):
             relative = path.relative_to(self.source_root)
             if any(part in self._EXCLUDED_NAMES for part in relative.parts):
+                continue
+            filename = path.name.lower()
+            if (
+                filename in self._SENSITIVE_FILE_NAMES
+                or filename.endswith(tuple(self._SENSITIVE_SUFFIXES))
+                or filename.startswith(self._SENSITIVE_FILE_PREFIXES)
+            ):
                 continue
             if path.is_symlink():
                 continue
