@@ -344,3 +344,61 @@ def test_dependency_store_rejects_unknown_and_cyclic_task_keys(tmp_path):
                 raise AssertionError("Expected invalid dependency graph to fail")
         assert await store.list(principal_id="owner") == []
     asyncio.run(scenario())
+
+
+
+def test_retry_requires_explicit_safety_and_uses_bounded_backoff(tmp_path):
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        try:
+            await store.submit("unsafe", principal_id="owner", max_attempts=3)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Unsafe automatic retries must be rejected")
+
+        job = await store.submit(
+            "idempotent task", principal_id="owner",
+            retry_safe=True, max_attempts=2,
+        )
+        first = await store.claim_next(worker_id="worker-a", lease_seconds=60)
+        assert first["id"] == job["id"]
+        assert first["attempt_count"] == 1
+        assert await store.finish(
+            job["id"], worker_id="worker-a", error="temporary failure", retryable=True,
+        )
+        queued = await store.get(job["id"])
+        assert queued["status"] == "queued"
+        assert queued["attempt_count"] == 1
+        assert queued["next_attempt_at"] is not None
+        assert await store.claim_next(worker_id="worker-b", lease_seconds=60) is None
+
+        def release_backoff():
+            with store._connect() as db:
+                db.execute("UPDATE sofia_jobs SET next_attempt_at=0 WHERE id=?", (job["id"],))
+        await asyncio.to_thread(release_backoff)
+        second = await store.claim_next(worker_id="worker-b", lease_seconds=60)
+        assert second["attempt_count"] == 2
+        assert await store.finish(
+            job["id"], worker_id="worker-b", error="still failing", retryable=True,
+        )
+        terminal = await store.get(job["id"])
+        assert terminal["status"] == "failed"
+        assert terminal["attempt_count"] == 2
+        assert terminal["next_attempt_at"] is None
+    asyncio.run(scenario())
+
+
+def test_job_timeout_policy_is_validated_and_persisted(tmp_path):
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        for invalid in (0, 0.01, 86401, True):
+            try:
+                await store.submit("invalid timeout", timeout_seconds=invalid)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Invalid timeout must be rejected")
+        job = await store.submit("bounded task", timeout_seconds=12.5)
+        assert job["timeout_seconds"] == 12.5
+    asyncio.run(scenario())
