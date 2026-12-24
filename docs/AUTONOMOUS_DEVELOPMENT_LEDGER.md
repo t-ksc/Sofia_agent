@@ -224,3 +224,24 @@ and sandbox callback must be supplied by trusted application wiring. It does not
 commits, create PRs, merge, deploy, or modify the source checkout. A successful isolated
 validation is not permission to promote a patch; a separate review and owner-approved
 Git adapter remains necessary.
+
+
+## Ledger-to-patch validation integration
+
+The patch applier now exposes `apply_from_ledger()`. It verifies the exact task against
+`DevelopmentTaskStore.verify_patch_approval()`, requiring the task to remain queued or
+running, to have a recorded approval timestamp, and to have been approved by the owner
+principal. It then applies the structured artifact in a disposable copy and calls
+`SandboxedValidationExecutor.validate_workspace()` to run only operator-configured
+Bubblewrap commands with networking disabled. The temporary copy is removed after the
+validation callback returns or raises.
+
+The ledger approval check is owner-scoped and is not a caller-provided boolean. The
+validation executor now supports an existing patched workspace so it does not silently
+validate a fresh copy of the unmodified source tree. This integration remains an explicit
+library call; it is not wired into the production worker or API automatically. A passing
+result still only produces a report and diff; it does not persist changes, create commits,
+push branches, open PRs, merge, or deploy.
+
+Focused tests cover approval state, owner mismatch, successful patched-workspace
+validation, and rejection before validation when approval is absent.
