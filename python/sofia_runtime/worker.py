@@ -73,6 +73,9 @@ class DurableWorker:
         if job is None:
             return None
 
+        execution_principal = job.get("execution_principal_id") or job.get("principal_id")
+        job_owner = job.get("principal_id") or ""
+        is_agent_job = execution_principal != job_owner
         cancelled = asyncio.Event()
         lease_lost = asyncio.Event()
         stop_monitor = asyncio.Event()
@@ -93,15 +96,25 @@ class DurableWorker:
                     lease_lost.set()
                     cancelled.set()
                     return
+                if (
+                    is_agent_job
+                    and self.agent_directory is not None
+                    and not await self.agent_directory.heartbeat(
+                        owner_principal_id=job_owner,
+                        agent_id=execution_principal or "",
+                    )
+                ):
+                    logger.warning("Agent identity became inactive during job %s", job["id"])
+                    cancelled.set()
+                    return
 
         monitor_task = asyncio.create_task(monitor())
         try:
-            execution_principal = job.get("execution_principal_id") or job.get("principal_id")
             if (
                 self.agent_directory is not None
-                and execution_principal != job.get("principal_id")
+                and is_agent_job
                 and not await self.agent_directory.is_active(
-                    owner_principal_id=job.get("principal_id") or "",
+                    owner_principal_id=job_owner,
                     agent_id=execution_principal or "",
                 )
             ):
@@ -110,6 +123,15 @@ class DurableWorker:
                     error="Agent identity is missing, paused, or revoked; execution denied.",
                 )
                 return {"job_id": job["id"], "state": "failed" if finished else "lease_lost"}
+            if is_agent_job and self.agent_directory is not None:
+                if not await self.agent_directory.heartbeat(
+                    owner_principal_id=job_owner, agent_id=execution_principal or "",
+                ):
+                    finished = await self.store.finish(
+                        job["id"], worker_id=self.worker_id,
+                        error="Agent identity became inactive before execution; execution denied.",
+                    )
+                    return {"job_id": job["id"], "state": "failed" if finished else "lease_lost"}
             result = await self.brain.run(
                 job["task"],
                 # Durable job ownership remains the authenticated owner so
