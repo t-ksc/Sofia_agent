@@ -89,7 +89,7 @@ export class ArmyRunService {
   async recover(): Promise<void> {
     const pending = await this.repository.listPending();
     for (const record of pending) {
-      void this.drive(record.id, record.ownerId).catch(() => undefined);
+      void this.drive(record.id, record.ownerId, true).catch(() => undefined);
     }
   }
 
@@ -144,21 +144,22 @@ export class ArmyRunService {
     army: ArmyDefinition,
     agent: ArmyDefinition["agents"][number],
     agentIndex: number,
-  ): Promise<JobRecord> {
+  ): Promise<{ job: JobRecord; existing: boolean }> {
     const sessionKey = "army:" + run.id + ":" + agent.id;
     const existing = (await this.jobs.list()).find((job) => job.ownerKeyId === ownerId && job.sessionKey === sessionKey);
-    if (existing) return existing;
+    if (existing) return { job: existing, existing: true };
     const input = this.buildMemberTask(army, agentIndex, agent, run.task, run.reports);
-    return this.jobs.submit({
+    const job = await this.jobs.submit({
       task: input.task,
       ...(agent.modelRouteId ? { modelRouteId: agent.modelRouteId } : {}),
       ownerKeyId: ownerId,
       sessionKey,
       sessionTask: run.task,
     });
+    return { job, existing: false };
   }
 
-  private async drive(runId: string, ownerId: string): Promise<void> {
+  private async drive(runId: string, ownerId: string, recovering = false): Promise<void> {
     if (this.active.has(runId)) return;
     this.active.add(runId);
     let childToCancel: string | undefined;
@@ -183,8 +184,11 @@ export class ArmyRunService {
         let child = run.currentJobId
           ? await this.jobs.get(run.currentJobId)
           : undefined;
+        let foundExistingChild = Boolean(child);
         if (!child) {
-          child = await this.findOrSubmitChild(ownerId, run, army, agent, agentIndex);
+          const located = await this.findOrSubmitChild(ownerId, run, army, agent, agentIndex);
+          child = located.job;
+          foundExistingChild = located.existing;
           childToCancel = child.id;
           const beforeAttach = await this.repository.get(ownerId, runId);
           if (!beforeAttach || terminal(beforeAttach.status)) {
@@ -194,6 +198,12 @@ export class ArmyRunService {
           run = await this.save(beforeAttach, { currentJobId: child.id, status: "running" });
         } else {
           childToCancel = child.id;
+        }
+        // A persisted queued child after process restart may never have reached
+        // JobRuntime's worker claim. Re-dispatch it; freshly submitted jobs are
+        // already dispatched by submit() and are left to the normal poll loop.
+        if (recovering && foundExistingChild && child.status === "queued") {
+          child = await this.jobs.resume(child.id);
         }
 
         while (child.status === "queued" || child.status === "running") {
