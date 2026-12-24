@@ -303,6 +303,20 @@ class SQLiteJobStore:
                 return cursor.rowcount == 1
         return await asyncio.to_thread(write)
 
+
+    async def list_team(self, *, principal_id: str, team_id: str) -> list[dict[str, Any]]:
+        """Return every job belonging to one owner-scoped team."""
+        def read() -> list[dict[str, Any]]:
+            with self._connect() as db:
+                rows = db.execute(
+                    """SELECT id FROM sofia_jobs
+                       WHERE principal_id=? AND json_extract(payload_json, '$.team_id')=?
+                       ORDER BY created_at,id""",
+                    (principal_id, team_id),
+                ).fetchall()
+            return [self.get_sync(row["id"]) for row in rows]
+        return await asyncio.to_thread(read)
+
     async def list(self, *, principal_id: str, limit: int = 100) -> list[dict[str, Any]]:
         bounded = max(1, min(limit, 500))
         def read() -> list[dict[str, Any]]:
