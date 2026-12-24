@@ -76,7 +76,12 @@ const TERMINAL = new Set<BrainState>(["completed", "failed", "cancelled"]);
 class Stop extends Error {}
 
 class RecoverableFailure extends Error {
-  constructor(readonly category: FailureCategory, message: string) {
+  constructor(
+    readonly category: FailureCategory,
+    message: string,
+    /** True only when the gateway proves the tool was rejected before execution. */
+    readonly confirmedNoEffect = false,
+  ) {
     super(message);
     this.name = "RecoverableFailure";
   }
@@ -868,6 +873,7 @@ export class SofiaBrain {
       throw new RecoverableFailure(
         result.error?.category ?? "tool_error",
         result.error?.message ?? "Tool execution failed",
+        result.outcome === "not_started",
       );
     }
 
@@ -1169,7 +1175,24 @@ export class SofiaBrain {
             },
             execute: async (step) => {
               // All side effects remain inside Brain.executeStep -> ToolGateway.
-              await this.executeStep(step, input.principalId);
+              try {
+                await this.executeStep(step, input.principalId);
+              } catch (error) {
+                if (error instanceof RecoverableFailure && error.confirmedNoEffect) {
+                  // Clear the durable intent only when the gateway proves the
+                  // adapter was rejected before it could start. If this checkpoint
+                  // fails, restore the guard and stop rather than risk a replay.
+                  const previousInFlight = inFlightStepIds;
+                  inFlightStepIds = new Set([...inFlightStepIds].filter((id) => id !== step.id));
+                  try {
+                    await checkpointState(currentPlan);
+                  } catch {
+                    inFlightStepIds = previousInFlight;
+                    throw new Stop("Could not durably clear a confirmed pre-execution tool rejection.");
+                  }
+                }
+                throw error;
+              }
             },
             checkpoint: async (_step, completedIds, inFlight) => {
               const previousCompleted = completedStepIds;
