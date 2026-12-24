@@ -858,3 +858,40 @@ def test_army_api_accepts_agent_workflow_dependencies(tmp_path):
     response = client.post("/v1/armies", headers=auth(), json=payload)
     assert response.status_code == 201
     assert response.json()["definition"]["agents"][1]["depends_on_agent_ids"] == ["lead"]
+
+
+
+def test_failed_prerequisite_prevents_dependent_agent_execution(tmp_path):
+    import asyncio
+
+    from sofia_runtime.army import SQLiteArmyStore
+    from sofia_runtime.worker import DurableWorker
+
+    class FailingBrain:
+        def __init__(self):
+            self.calls = []
+
+        async def run(self, task, *, principal_id=None, run_id=None, cancelled=None):
+            self.calls.append(run_id)
+            return {"completed": False, "summary": "prerequisite failed"}
+
+    jobs = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+    armies = SQLiteArmyStore(str(tmp_path / "armies.sqlite3"))
+    brain = FailingBrain()
+    worker = DurableWorker(jobs, brain, army_store=armies, lease_seconds=9)
+    client = TestClient(create_app(
+        settings(state_dir=str(tmp_path)), job_store=jobs,
+        army_store=armies, worker=worker, gateway=object(),
+    ))
+    payload = _army_payload()
+    payload["agents"][1]["depends_on_agent_ids"] = ["lead"]
+    assert client.post("/v1/armies", headers=auth(), json=payload).status_code == 201
+    queued = client.post(
+        "/v1/armies/army-one/execute", headers=auth(),
+        json={"task": "Analyze the evidence"},
+    )
+    assert queued.status_code == 202
+    result = asyncio.run(worker.run_once())
+    assert result["state"] == "failed"
+    assert len(brain.calls) == 1
+    assert brain.calls[0].endswith(":army:0")
