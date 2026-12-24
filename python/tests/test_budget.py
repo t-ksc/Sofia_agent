@@ -158,3 +158,18 @@ def test_budget_schema_migrates_existing_reservation_table(tmp_path):
     ))
     assert row["run_id"] == "run-migrated"
     assert row["provider"] == "provider"
+
+
+
+def test_terminal_reservation_id_cannot_authorize_a_second_dispatch(tmp_path):
+    ledger = SQLiteBudgetLedger(str(tmp_path / "budget.sqlite3"))
+    run(ledger.configure(BudgetPolicy("owner", 3600, max_requests=5, max_tokens=1000)))
+    run(ledger.reserve(owner_id="owner", reservation_id="stable-id", reserved_tokens=100, now=100))
+    assert run(ledger.release(owner_id="owner", reservation_id="stable-id")) is True
+    with pytest.raises(ValueError, match="already terminal"):
+        run(ledger.reserve(owner_id="owner", reservation_id="stable-id", reserved_tokens=100, now=101))
+
+    run(ledger.reserve(owner_id="owner", reservation_id="settled-id", reserved_tokens=100, now=102))
+    run(ledger.settle(owner_id="owner", reservation_id="settled-id", actual_tokens=80, now=103))
+    with pytest.raises(ValueError, match="already terminal"):
+        run(ledger.reserve(owner_id="owner", reservation_id="settled-id", reserved_tokens=100, now=104))
