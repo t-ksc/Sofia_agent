@@ -133,7 +133,9 @@ class IsolatedPatchApplier:
                 pass
             else:
                 raise IsolatedPatchApplyError("Workspace parent cannot be inside source root")
-        workspace = Path(tempfile.mkdtemp(prefix="sofia-patch-", dir=str(parent) if parent else None))
+        workspace = Path(tempfile.mkdtemp(
+            prefix="sofia-patch-", dir=str(parent) if parent else None,
+        ))
         try:
             snapshot_files, snapshot_bytes = self._copy_source(source, workspace)
             diff_parts: list[str] = []
@@ -143,18 +145,24 @@ class IsolatedPatchApplier:
                 exists = target.exists()
                 if operation == "create":
                     if exists:
-                        raise IsolatedPatchApplyError(f"Create target already exists: {edit['path']}")
+                        raise IsolatedPatchApplyError(
+                            f"Create target already exists: {edit['path']}"
+                        )
                     old_text = ""
                 else:
                     if not exists or not target.is_file():
-                        raise IsolatedPatchApplyError(f"Expected existing regular file: {edit['path']}")
+                        raise IsolatedPatchApplyError(
+                            f"Expected existing regular file: {edit['path']}"
+                        )
                     old_bytes = target.read_bytes()
                     if hashlib.sha256(old_bytes).hexdigest() != edit["expected_sha256"]:
                         raise IsolatedPatchApplyError(f"Stale file hash: {edit['path']}")
                     try:
                         old_text = old_bytes.decode("utf-8")
                     except UnicodeDecodeError as exc:
-                        raise IsolatedPatchApplyError("Binary source files cannot be patched") from exc
+                        raise IsolatedPatchApplyError(
+                            "Binary source files cannot be patched"
+                        ) from exc
 
                 if operation == "delete":
                     target.unlink()
