@@ -43,7 +43,8 @@ class SQLiteJobStore:
                     lease_expires_at REAL,
                     payload_json TEXT NOT NULL DEFAULT '{}',
                     result_json TEXT,
-                    error TEXT
+                    error TEXT,
+                    checkpoint_json TEXT NOT NULL DEFAULT '{}'
                 )
             """)
             columns = {row["name"] for row in db.execute("PRAGMA table_info(sofia_jobs)")}
@@ -55,6 +56,8 @@ class SQLiteJobStore:
                 db.execute("ALTER TABLE sofia_jobs ADD COLUMN reconciled_by TEXT")
             if "reconciliation_note" not in columns:
                 db.execute("ALTER TABLE sofia_jobs ADD COLUMN reconciliation_note TEXT")
+            if "checkpoint_json" not in columns:
+                db.execute("ALTER TABLE sofia_jobs ADD COLUMN checkpoint_json TEXT NOT NULL DEFAULT '{}'")
             db.execute("CREATE INDEX IF NOT EXISTS sofia_jobs_status_created ON sofia_jobs(status, created_at)")
 
     async def submit(self, task: str, *, principal_id: str | None = None,
@@ -82,6 +85,7 @@ class SQLiteJobStore:
         value["payload"] = json.loads(value.pop("payload_json"))
         value["result"] = json.loads(value.pop("result_json")) if value["result_json"] else None
         value.pop("result_json")
+        value["checkpoint"] = json.loads(value.pop("checkpoint_json") or "{}")
         return value
 
     def get_owned_sync(self, job_id: str, *, principal_id: str) -> dict[str, Any]:
@@ -97,6 +101,7 @@ class SQLiteJobStore:
         value["payload"] = json.loads(value.pop("payload_json"))
         value["result"] = json.loads(value.pop("result_json")) if value["result_json"] else None
         value.pop("result_json")
+        value["checkpoint"] = json.loads(value.pop("checkpoint_json") or "{}")
         return value
 
     async def get_owned(self, job_id: str, *, principal_id: str) -> dict[str, Any]:
