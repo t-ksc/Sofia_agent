@@ -94,7 +94,7 @@ class OpenAICompatibleProvider:
                 if len(response.content) > self.config.max_response_bytes:
                     raise ProviderError("Model provider response exceeded size limit")
                 try:
-                    data = response.json()
+                    data = json.loads(response.content, parse_float=str)
                     content = data["choices"][0]["message"]["content"]
                 except (ValueError, KeyError, IndexError, TypeError) as exc:
                     raise ProviderError("Model provider returned an invalid chat-completion response") from exc
