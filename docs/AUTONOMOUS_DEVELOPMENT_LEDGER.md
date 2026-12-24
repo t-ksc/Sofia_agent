@@ -89,3 +89,16 @@ truncated. Each generated proposal remains in `proposed` state and requires expl
 owner approval. The response explicitly confirms that execution has not started.
 This is an initial deterministic triage loop, not an LLM code reviewer or an automatic
 code modifier.
+
+
+## Repository inventory signals
+
+The bounded scanner also reports language counts, common project manifests, source-file counts,
+and conventional test-file counts. Marker summaries redact common API-key, token, secret,
+password, and authorization assignments. Sensitive directories and files remain excluded.
+
+The scan-to-proposal endpoint adds a medium-risk, owner-approved review proposal when source
+files are present but no conventional test files are detected. This is explicitly a heuristic:
+projects may use nonstandard test discovery, so the proposal asks for verification rather than
+asserting that tests do not exist. The scan response includes the inventory signals to support
+future planner prioritization. Analysis remains read-only and does not start execution.
