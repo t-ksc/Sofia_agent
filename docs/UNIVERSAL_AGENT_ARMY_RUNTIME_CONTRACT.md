@@ -22,6 +22,12 @@ so callers do not mistake declarative fields for active runtime controls.
   authorized `RegistryToolGateway` instance as the worker's default Brain.
 - Cancellation and durable-job lease monitoring are checked between agent
   runs. Team reports are bounded before being passed to later agents.
+- Successful agent steps persist owner-scoped checkpoints only while the worker
+  holds a live lease. Resume validates a task fingerprint, a fingerprint of the
+  complete allocated plan, the sequential completed-agent prefix, dependency
+  closure, and the bounded report window. Checkpoints are capped at 256 KB;
+  completed reports are not replayed as instructions. Recovery still requires
+  explicit owner reconciliation before a lease-expired job can be requeued.
 - A root commander performs a bounded final supervision pass; limited rework
   and final supervision are also bounded. The durable job lifecycle completion
   is reported separately from the supervisor's `task_status` (`complete`,
