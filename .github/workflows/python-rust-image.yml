@@ -6,6 +6,7 @@ on:
   pull_request:
     paths:
       - "Dockerfile"
+      - ".dockerignore"
       - "railway.toml"
       - "pyproject.toml"
       - "python/**"
