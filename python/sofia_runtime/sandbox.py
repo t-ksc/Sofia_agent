@@ -87,11 +87,13 @@ class BubblewrapProcessRunner:
             blocked = Path(relative)
             if blocked.is_absolute() or not blocked.parts or blocked.as_posix() in {"", "."} or ".." in blocked.parts:
                 raise ValueError(f"Invalid blocked path in sandbox policy: {relative}")
-            host_target = root / blocked
-            if not host_target.exists() and not host_target.is_symlink():
+            host_target = root
+            for part in blocked.parts:
+                host_target = host_target / part
+                if host_target.is_symlink():
+                    raise PermissionError(f"Sandbox refuses blocked-path symlinks: {relative}")
+            if not host_target.exists():
                 continue
-            if host_target.is_symlink():
-                raise PermissionError(f"Sandbox refuses blocked-path symlinks: {relative}")
             destination = "/workspace/" + blocked.as_posix()
             if host_target.is_dir():
                 sandbox.extend(["--tmpfs", destination])
