@@ -95,7 +95,10 @@ class BubblewrapProcessRunner:
             if not host_target.exists():
                 continue
             destination = "/workspace/" + blocked.as_posix()
-            if host_target.is_dir():
+            if relative == "node_modules" and host_target.is_dir():
+                # Keep preinstalled dependencies readable for builds, never writable.
+                sandbox.extend(["--ro-bind", str(host_target), destination])
+            elif host_target.is_dir():
                 sandbox.extend(["--tmpfs", destination])
             else:
                 sandbox.extend(["--ro-bind", "/dev/null", destination])
