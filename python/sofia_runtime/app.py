@@ -10,6 +10,7 @@ from typing import Any
 from fastapi import FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
+from .army import ArmyConflictError, ArmyDefinition, ArmyNotFoundError, SQLiteArmyStore
 from .brain import PlanVerifier
 from .config import Settings
 from .events import SQLiteRunEventStore
@@ -21,6 +22,12 @@ from .tools import RegistryToolGateway
 class RunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     task: str = Field(min_length=1, max_length=20_000)
+
+
+class ArmyUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_version: int = Field(ge=1)
+    definition: ArmyDefinition
 
 
 class JobSubmitRequest(BaseModel):
@@ -38,10 +45,19 @@ def create_app(
     worker: Any | None = None,
     worker_poll_interval: float = 1.0,
     event_store: SQLiteRunEventStore | None = None,
+    army_store: SQLiteArmyStore | None = None,
 ) -> FastAPI:
     """Build the authenticated API and durable owner-scoped job queue."""
     runtime_settings = settings or Settings()
     run_events = event_store
+    armies = army_store
+
+    def get_army_store() -> SQLiteArmyStore:
+        nonlocal armies
+        if armies is None:
+            armies = SQLiteArmyStore(str(Path(runtime_settings.state_dir) / "armies.sqlite3"))
+            application.state.army_store = armies
+        return armies
 
     def get_event_store() -> SQLiteRunEventStore:
         nonlocal run_events
@@ -50,6 +66,7 @@ def create_app(
                 str(Path(runtime_settings.state_dir) / "run-events.sqlite3")
             )
             application.state.run_events = run_events
+    application.state.army_store = armies
         return run_events
 
     async def persist_brain_event(event: dict[str, Any]) -> None:
@@ -197,6 +214,102 @@ def create_app(
             run_id, principal_id=principal_id, after=after, limit=limit,
         )
         return {"run_id": run_id, "events": events}
+
+
+    @application.get("/v1/armies", tags=["armies"])
+    async def list_armies(
+        authorization: str | None = Header(default=None),
+        limit: int = Query(default=100, ge=1, le=200),
+    ) -> dict[str, Any]:
+        principal_id = authenticated_principal(authorization)
+        rows = await get_army_store().list(principal_id, limit=limit)
+        return {
+            "armies": [
+                {
+                    "id": row["id"], "version": row["version"],
+                    "created_at": row["created_at"], "updated_at": row["updated_at"],
+                    "definition": row["definition"].model_dump(mode="json"),
+                }
+                for row in rows
+            ]
+        }
+
+    @application.post("/v1/armies", status_code=201, tags=["armies"])
+    async def create_army(
+        definition: ArmyDefinition,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal_id = authenticated_principal(authorization)
+        try:
+            row = await get_army_store().create(principal_id, definition)
+        except ArmyConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {
+            "id": row["id"], "version": row["version"],
+            "created_at": row["created_at"], "updated_at": row["updated_at"],
+            "definition": row["definition"].model_dump(mode="json"),
+        }
+
+    @application.get("/v1/armies/{army_id}", tags=["armies"])
+    async def get_army(
+        army_id: str,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal_id = authenticated_principal(authorization)
+        try:
+            row = await get_army_store().get(principal_id, army_id)
+        except ArmyNotFoundError:
+            raise HTTPException(status_code=404, detail="Army not found") from None
+        return {
+            "id": row["id"], "version": row["version"],
+            "created_at": row["created_at"], "updated_at": row["updated_at"],
+            "definition": row["definition"].model_dump(mode="json"),
+        }
+
+    @application.put("/v1/armies/{army_id}", tags=["armies"])
+    async def update_army(
+        army_id: str,
+        body: "ArmyUpdateRequest",
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal_id = authenticated_principal(authorization)
+        try:
+            row = await get_army_store().update(
+                principal_id, army_id, expected_version=body.expected_version,
+                definition=body.definition,
+            )
+        except ArmyNotFoundError:
+            raise HTTPException(status_code=404, detail="Army not found") from None
+        except ArmyConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {
+            "id": row["id"], "version": row["version"],
+            "created_at": row["created_at"], "updated_at": row["updated_at"],
+            "definition": row["definition"].model_dump(mode="json"),
+        }
+
+    @application.delete("/v1/armies/{army_id}", tags=["armies"])
+    async def archive_army(
+        army_id: str,
+        expected_version: int = Query(ge=1),
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal_id = authenticated_principal(authorization)
+        try:
+            await get_army_store().archive(
+                principal_id, army_id, expected_version=expected_version,
+            )
+        except ArmyNotFoundError:
+            raise HTTPException(status_code=404, detail="Army not found") from None
+        except ArmyConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {"id": army_id, "archived": True}
 
     @application.post("/v1/jobs", status_code=202, tags=["jobs"])
     async def submit_job(

@@ -190,3 +190,91 @@ def test_api_rejects_worker_with_different_job_store(tmp_path):
         assert "same SQLiteJobStore" in str(exc)
     else:
         raise AssertionError("API and worker must share the same job store")
+
+
+def _army_payload(army_id="army-one", *, children=None):
+    return {
+        "id": army_id,
+        "name": "Research Army",
+        "description": "User-defined specialists",
+        "commander_agent_id": "lead",
+        "agents": [
+            {
+                "id": "lead", "name": "Research Lead", "role": "commander",
+                "objective": "Coordinate the team",
+                "capability_labels": ["planning", "research"],
+                "model_profile": "default",
+            },
+            {
+                "id": "analyst", "name": "Evidence Analyst", "role": "custom-analyst",
+                "objective": "Analyze supplied evidence",
+                "capability_labels": ["analysis"],
+                "model_profile": "default",
+            },
+        ],
+        "child_army_ids": children or [],
+        "max_concurrency": 4,
+        "budget_units": 1000,
+    }
+
+
+def test_army_api_creates_lists_and_scopes_definitions_to_owner(tmp_path):
+    from sofia_runtime.army import SQLiteArmyStore
+
+    store = SQLiteArmyStore(str(tmp_path / "armies.sqlite3"))
+    client = TestClient(create_app(settings(state_dir=str(tmp_path)), army_store=store))
+    created = client.post("/v1/armies", headers=auth(), json=_army_payload())
+    assert created.status_code == 201
+    assert created.json()["version"] == 1
+    assert created.json()["definition"]["agents"][1]["role"] == "custom-analyst"
+    assert client.get("/v1/armies", headers=auth()).json()["armies"][0]["id"] == "army-one"
+    assert client.get("/v1/armies/army-one", headers=auth()).status_code == 200
+
+    other = TestClient(create_app(
+        settings(api_principal_id="other-owner", state_dir=str(tmp_path / "other")),
+        army_store=store,
+    ))
+    assert other.get("/v1/armies/army-one", headers=auth()).status_code == 404
+    assert other.get("/v1/armies", headers=auth()).json()["armies"] == []
+
+
+def test_army_api_requires_auth_and_rejects_forged_owner(tmp_path):
+    client = TestClient(create_app(settings(state_dir=str(tmp_path))))
+    assert client.post("/v1/armies", json=_army_payload()).status_code == 401
+    forged = _army_payload()
+    forged["owner_id"] = "attacker"
+    assert client.post("/v1/armies", headers=auth(), json=forged).status_code == 422
+
+
+def test_army_api_uses_optimistic_versions_and_soft_archive(tmp_path):
+    client = TestClient(create_app(settings(state_dir=str(tmp_path))))
+    created = client.post("/v1/armies", headers=auth(), json=_army_payload())
+    assert created.status_code == 201
+    updated_payload = _army_payload()
+    updated_payload["name"] = "Updated Research Army"
+    updated = client.put(
+        "/v1/armies/army-one", headers=auth(),
+        json={"expected_version": 1, "definition": updated_payload},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["version"] == 2
+    stale = client.put(
+        "/v1/armies/army-one", headers=auth(),
+        json={"expected_version": 1, "definition": updated_payload},
+    )
+    assert stale.status_code == 409
+    archived = client.delete(
+        "/v1/armies/army-one?expected_version=2", headers=auth(),
+    )
+    assert archived.status_code == 200
+    assert archived.json()["archived"] is True
+    assert client.get("/v1/armies/army-one", headers=auth()).status_code == 404
+
+
+def test_army_api_rejects_unknown_nested_army_reference(tmp_path):
+    client = TestClient(create_app(settings(state_dir=str(tmp_path))))
+    response = client.post(
+        "/v1/armies", headers=auth(),
+        json=_army_payload("parent", children=["missing-child"]),
+    )
+    assert response.status_code == 422
