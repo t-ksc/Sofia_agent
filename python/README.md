@@ -61,3 +61,5 @@ cargo test --manifest-path rust/sofia_core/Cargo.toml
 ```
 
 Do not remove TypeScript compatibility code or switch Railway production until Python/Rust behavior parity is demonstrated by tests and staging smoke tests.
+
+Tool execution history also records redacted `tool.call` lifecycle events (`prepared`, `started`, `succeeded`, `failed`, or `unknown`) with a SHA-256 action fingerprint and deterministic per-run idempotency key. Raw tool inputs are not copied into these lifecycle records. These events improve crash diagnosis; they do not make a run resumable or prove an external side effect did or did not happen.
