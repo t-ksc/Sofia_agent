@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .crypto import KeyRing
-from .encrypted_sqlite import decode_json, encode_json
+from .encrypted_sqlite import decode_json, encode_json, secure_sqlite_path
 
 _REDACTED = "[REDACTED]"
 _SENSITIVE_KEYS = {
@@ -55,7 +55,7 @@ class SQLiteRunEventStore:
         self.database = database
         self.max_events_per_run = max_events_per_run
         self.keyring = keyring
-        Path(database).parent.mkdir(parents=True, exist_ok=True)
+        secure_sqlite_path(database)
         with self._connect() as db:
             db.execute("""
                 CREATE TABLE IF NOT EXISTS sofia_run_events (
@@ -75,11 +75,13 @@ class SQLiteRunEventStore:
         return "sqlite:events:v1:" + run_id + ":" + principal_id + ":" + str(sequence)
 
     def _connect(self) -> sqlite3.Connection:
+        secure_sqlite_path(self.database)
         db = sqlite3.connect(self.database, timeout=15, isolation_level=None)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("PRAGMA synchronous=FULL")
         db.execute("PRAGMA busy_timeout=15000")
+        secure_sqlite_path(self.database)
         return db
 
     async def append(
