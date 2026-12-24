@@ -186,7 +186,7 @@ class SQLiteAgentMessageBus:
                            WHERE message_id=? AND delivered_at IS NULL AND rejected_at IS NULL""",
                         (int(time.time()), str(exc)[:300], message_id),
                     )
-                raise
+                continue
             with self._connect() as db:
                 changed = db.execute(
                     """UPDATE sofia_agent_messages SET delivered_at=?
