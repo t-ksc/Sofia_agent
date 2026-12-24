@@ -23,7 +23,7 @@ class SQLiteArmyMetricsStore:
                 owner_id TEXT NOT NULL,
                 army_id TEXT NOT NULL,
                 agent_id TEXT NOT NULL,
-                phase TEXT NOT NULL CHECK(phase IN ('execution','rework')),
+                phase TEXT NOT NULL CHECK(phase IN ('execution','rework','supervision')),
                 status TEXT NOT NULL CHECK(status IN ('completed','failed','cancelled')),
                 duration_ms INTEGER NOT NULL CHECK(duration_ms >= 0),
                 created_at REAL NOT NULL
@@ -47,7 +47,7 @@ class SQLiteArmyMetricsStore:
     ) -> None:
         if not owner_id.strip() or not army_id.strip() or not agent_id.strip():
             raise ValueError("owner_id, army_id, and agent_id are required")
-        if phase not in {"execution", "rework"}:
+        if phase not in {"execution", "rework", "supervision"}:
             raise ValueError("unsupported metric phase")
         if status not in {"completed", "failed", "cancelled"}:
             raise ValueError("unsupported metric status")
