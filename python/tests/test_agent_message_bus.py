@@ -33,14 +33,14 @@ class AgentMessageBusTests(unittest.TestCase):
         second_process = SQLiteAgentMessageBus(self.database, self.keyring)
         messages = second_process.receive(
             tenant_id="tenant-1", army_id="army-1", run_id="run-1",
-            recipient_id="agent-b",
+            sender_id="agent-a", recipient_id="agent-b",
         )
         self.assertEqual(messages, [{
             "message_id": message_id, "payload": {"summary": "finished"},
         }])
         self.assertEqual(second_process.receive(
             tenant_id="tenant-1", army_id="army-1", run_id="run-1",
-            recipient_id="agent-b",
+            sender_id="agent-a", recipient_id="agent-b",
         ), [])
 
     def test_send_is_idempotent_for_same_handoff(self):
@@ -49,7 +49,7 @@ class AgentMessageBusTests(unittest.TestCase):
         self.assertEqual(first, second)
         received = self.bus.receive(
             tenant_id="tenant-1", army_id="army-1", run_id="run-1",
-            recipient_id="agent-b",
+            sender_id="agent-a", recipient_id="agent-b",
         )
         self.assertEqual(len(received), 1)
 
@@ -91,7 +91,7 @@ class AgentMessageBusTests(unittest.TestCase):
             )
         self.assertEqual(self.bus.receive(
             tenant_id="tenant-1", army_id="army-1", run_id="run-1",
-            recipient_id="agent-b",
+            sender_id="agent-a", recipient_id="agent-b",
         ), [])
 
     def test_quarantined_message_does_not_block_later_valid_handoff(self):
@@ -109,7 +109,7 @@ class AgentMessageBusTests(unittest.TestCase):
         )
         messages = self.bus.receive(
             tenant_id="tenant-1", army_id="army-1", run_id="run-1",
-            recipient_id="agent-b",
+            sender_id="agent-a", recipient_id="agent-b",
         )
         self.assertEqual(len(messages), 1)
         self.assertEqual(messages[0]["payload"]["summary"], "valid later report")
