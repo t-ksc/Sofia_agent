@@ -27,6 +27,9 @@ class AgentTask:
     capability_scope: str = "default"
     task_key: str | None = None
     depends_on: tuple[str, ...] = ()
+    retry_safe: bool = False
+    max_attempts: int = 1
+    timeout_seconds: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,6 +202,9 @@ class AgentArmy:
                     "capability_scope": task.capability_scope,
                     "task_key": task.task_key,
                     "depends_on": list(task.depends_on),
+                    "retry_safe": task.retry_safe,
+                    "max_attempts": task.max_attempts,
+                    "timeout_seconds": task.timeout_seconds,
                     "payload": {
                         **(task.payload or {}),
                         "team_id": team_id,
