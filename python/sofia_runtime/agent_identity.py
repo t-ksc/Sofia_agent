@@ -80,25 +80,32 @@ class SQLiteReplayGuard:
     def consume_once(
         self, *, tenant_id: str, sender_id: str, message_id: str,
         expires_at: int, now: int,
+        connection: sqlite3.Connection | None = None,
     ) -> None:
-        """Atomically record a message exactly once across local worker processes."""
-        with self._connect() as db:
-            db.execute("BEGIN IMMEDIATE")
+        """Record a message once; optionally join the caller's SQLite transaction."""
+        if connection is not None:
             try:
-                db.execute(
+                connection.execute(
                     "DELETE FROM sofia_agent_message_replays WHERE expires_at < ?",
                     (now,),
                 )
-                db.execute(
+                connection.execute(
                     """INSERT INTO sofia_agent_message_replays
                        (tenant_id, sender_id, message_id, expires_at, consumed_at)
                        VALUES (?, ?, ?, ?, ?)""",
                     (tenant_id, sender_id, message_id, expires_at, now),
                 )
-                db.execute("COMMIT")
             except sqlite3.IntegrityError as exc:
-                db.execute("ROLLBACK")
                 raise AgentMessageError("Agent message replay detected") from exc
+            return
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                self.consume_once(
+                    tenant_id=tenant_id, sender_id=sender_id, message_id=message_id,
+                    expires_at=expires_at, now=now, connection=db,
+                )
+                db.execute("COMMIT")
             except Exception:
                 db.execute("ROLLBACK")
                 raise
@@ -187,6 +194,7 @@ def verify_and_consume_agent_message(
     replay_guard: SQLiteReplayGuard, expected_tenant_id: str,
     expected_army_id: str, expected_run_id: str, recipient_id: str,
     now: int | None = None, max_clock_skew_seconds: int = 30,
+    replay_connection: sqlite3.Connection | None = None,
 ) -> Any:
     """Verify identity, audience, scope, expiry and signature before consuming nonce."""
     current = int(time.time()) if now is None else int(now)
@@ -236,6 +244,6 @@ def verify_and_consume_agent_message(
         raise AgentMessageError("Agent message signature verification failed")
     replay_guard.consume_once(
         tenant_id=tenant_id, sender_id=sender_id, message_id=message_id,
-        expires_at=expires_at, now=current,
+        expires_at=expires_at, now=current, connection=replay_connection,
     )
     return envelope["payload"]
