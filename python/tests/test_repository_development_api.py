@@ -45,6 +45,7 @@ def test_repository_analysis_creates_owner_approved_idempotent_proposals(tmp_pat
     (root / "src" / "worker.py").write_text(
         "# FIXME: recover expired worker leases\n", encoding="utf-8",
     )
+    (root / "test_worker.py").write_text("def test_worker(): pass\n", encoding="utf-8")
     (root / "README.md").write_text("# Sofia\n", encoding="utf-8")
 
     app = create_app(make_settings(str(root), str(tmp_path / "state")))
