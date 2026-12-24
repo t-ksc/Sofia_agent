@@ -273,3 +273,24 @@ must be verified by a trusted server-side checkpoint store before resume advice
 can be offered. Cross-owner and nonexistent jobs both return 404. This endpoint
 only returns a proposal; every proposal requires owner approval and no job state
 is changed, retried, reassigned, or executed.
+
+
+## Resource accounting and worker-pool planning foundation
+
+`sofia_runtime.resource_pool` defines integer resource units:
+`cpu_millicores`, `memory_mib`, `gpu_count`, and `gpu_memory_mib`.
+`ResourceVector` validates quantities and checks capacity without floating-point
+rounding. `SQLiteResourceLedger` provides transactional reservations per
+worker, completion release, and an `uncertain` state that retains capacity
+until an owner-approved reconciliation with a written note.
+
+`WorkerPoolPlanner` estimates desired worker counts from queued job resource
+requests, worker pool capacities, labels, current worker counts, and configured
+minimum/maximum bounds. It is a planning component only: it does not spawn,
+terminate, or resize Railway processes. A deployment-specific scaling adapter
+must review and apply a plan.
+
+Important integration boundary: this increment adds the durable ledger and
+planner primitives, but does not yet atomically couple a reservation to
+`SQLiteJobStore.claim_next/claim`. Hosts must not treat the ledger as enforced
+job admission control until that integration and its concurrency tests land.
