@@ -295,3 +295,107 @@ def test_idempotency_key_validation(tmp_path):
             with pytest.raises(ValueError, match="idempotency_key"):
                 await store.submit("task", principal_id="owner", idempotency_key=key)
     asyncio.run(scenario())
+
+
+
+def test_army_checkpoint_is_lease_fenced_bounded_and_owner_reconciled(tmp_path):
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        job = await store.submit(
+            "execute army", principal_id="owner",
+            payload={"kind": "army_execution", "army_id": "army-a"},
+        )
+        assert await store.claim(job["id"], worker_id="worker-a", lease_seconds=0.02)
+        assert await store.checkpoint_step_started(
+            job["id"], worker_id="worker-a", army_id="army-a", step_id="army-a:lead",
+        )
+        assert await store.checkpoint_step_completed(
+            job["id"], worker_id="worker-a", army_id="army-a",
+            step_id="army-a:lead", summary="Lead finished", completed=True,
+        )
+        assert await store.checkpoint_step_started(
+            job["id"], worker_id="worker-a", army_id="army-a", step_id="army-a:worker",
+        )
+        await asyncio.sleep(0.04)
+        assert not await store.checkpoint_step_completed(
+            job["id"], worker_id="worker-a", army_id="army-a",
+            step_id="army-a:worker", summary="stale write", completed=True,
+        )
+        assert await store.claim_next(worker_id="worker-b", lease_seconds=30) is None
+        assert not await store.requeue_after_reconciliation(
+            job["id"], principal_id="other-owner", confirmed_no_side_effect=True,
+            reconciliation_note="Reviewed interrupted step; safe to continue",
+        )
+        assert await store.requeue_after_reconciliation(
+            job["id"], principal_id="owner", confirmed_no_side_effect=True,
+            reconciliation_note="Reviewed interrupted step; safe to continue",
+        )
+        queued = await store.get_owned(job["id"], principal_id="owner")
+        assert queued["checkpoint"]["completed"]["army-a:lead"] == {
+            "summary": "Lead finished", "completed": True,
+        }
+        assert queued["checkpoint"]["in_progress"] == []
+        assert not await store.checkpoint_step_started(
+            job["id"], worker_id="worker-a", army_id="army-a", step_id="stale",
+        )
+    asyncio.run(scenario())
+
+
+def test_durable_worker_resumes_army_after_owner_reconciliation(tmp_path):
+    from sofia_runtime.army import ArmyAgent, ArmyDefinition, SQLiteArmyStore
+    from sofia_runtime.worker import DurableWorker
+
+    class RecordingBrain:
+        def __init__(self):
+            self.calls = []
+
+        async def run(self, task, *, principal_id=None, run_id=None, cancelled=None):
+            self.calls.append((task, principal_id, run_id))
+            return _FakeBrainResult()
+
+    async def scenario():
+        jobs = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        armies = SQLiteArmyStore(str(tmp_path / "armies.sqlite3"))
+        definition = ArmyDefinition(
+            id="army-a", name="Army A", commander_agent_id="lead",
+            agents=[
+                ArmyAgent(id="lead", name="Lead", role="commander", objective="Plan"),
+                ArmyAgent(id="worker", name="Worker", role="builder", objective="Build"),
+            ],
+        )
+        await armies.create("owner", definition)
+        job = await jobs.submit(
+            "complete a task", principal_id="owner",
+            payload={"kind": "army_execution", "army_id": "army-a"},
+        )
+        assert await jobs.claim(job["id"], worker_id="worker-old", lease_seconds=0.02)
+        assert await jobs.checkpoint_step_started(
+            job["id"], worker_id="worker-old", army_id="army-a", step_id="army-a:lead",
+        )
+        assert await jobs.checkpoint_step_completed(
+            job["id"], worker_id="worker-old", army_id="army-a",
+            step_id="army-a:lead", summary="Plan prepared", completed=True,
+        )
+        assert await jobs.checkpoint_step_started(
+            job["id"], worker_id="worker-old", army_id="army-a", step_id="army-a:worker",
+        )
+        await asyncio.sleep(0.04)
+        assert await jobs.claim_next(worker_id="reaper", lease_seconds=30) is None
+        assert await jobs.requeue_after_reconciliation(
+            job["id"], principal_id="owner", confirmed_no_side_effect=True,
+            reconciliation_note="Verified interrupted build did not change external state",
+        )
+
+        brain = RecordingBrain()
+        worker = DurableWorker(
+            jobs, brain, worker_id="worker-new", lease_seconds=3,
+            heartbeat_interval=0.5, army_store=armies,
+        )
+        result = await worker.run_once()
+        persisted = await jobs.get(job["id"])
+        assert result and result["state"] == "finished"
+        assert persisted["status"] == "completed"
+        assert len(brain.calls) == 1
+        assert ":army:1" in brain.calls[0][2]
+        assert len(persisted["checkpoint"]["completed"]) == 2
+    asyncio.run(scenario())
