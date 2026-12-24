@@ -9,6 +9,7 @@ on:
       - "src/api/**"
       - "package.json"
       - "package-lock.json"
+      - "docs/UNIVERSAL_AGENT_ARMY_API.md"
       - ".github/workflows/agent-army-rust.yml"
   push:
     branches: [feat/universal-agent-army-hybrid]
