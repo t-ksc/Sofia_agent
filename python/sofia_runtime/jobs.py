@@ -73,6 +73,44 @@ class SQLiteJobStore:
             return self.get_sync(job_id)
         return await asyncio.to_thread(write)
 
+    async def submit_many(self, jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Insert a batch atomically so a team is never half-enqueued."""
+        if not jobs:
+            return []
+        prepared: list[tuple[str, str | None, str]] = []
+        for item in jobs:
+            task = item.get("task")
+            if not isinstance(task, str) or not task.strip():
+                raise ValueError("Every job must have a non-empty task")
+            payload = item.get("payload") or {}
+            if not isinstance(payload, dict):
+                raise ValueError("Job payload must be an object")
+            prepared.append((
+                task, item.get("principal_id"),
+                json.dumps(payload, separators=(",", ":"), default=str),
+            ))
+
+        now = time.time()
+        identifiers = [str(uuid.uuid4()) for _ in prepared]
+
+        def write() -> list[dict[str, Any]]:
+            with self._connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                db.executemany(
+                    """INSERT INTO sofia_jobs
+                       (id,status,task,principal_id,created_at,updated_at,payload_json)
+                       VALUES(?,'queued',?,?,?,?,?)""",
+                    [
+                        (job_id, task, principal_id, now, now, payload_json)
+                        for job_id, (task, principal_id, payload_json)
+                        in zip(identifiers, prepared, strict=True)
+                    ],
+                )
+                db.commit()
+            return [self.get_sync(job_id) for job_id in identifiers]
+
+        return await asyncio.to_thread(write)
+
     def get_sync(self, job_id: str) -> dict[str, Any]:
         with self._connect() as db:
             row = db.execute("SELECT * FROM sofia_jobs WHERE id=?", (job_id,)).fetchone()
