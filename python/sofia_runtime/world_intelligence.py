@@ -201,6 +201,24 @@ class WorldIntelligenceStore:
             tuple(json.loads(row["topics"])), float(row["relevance"]), row["evidence_hash"]
         ) for row in rows]
 
+    def search(self, query: str, limit: int = 20) -> list[IntelligenceItem]:
+        """Search a bounded recent evidence window; every result retains provenance."""
+        normalized = query.casefold().strip()
+        terms = tuple(dict.fromkeys(re.findall(r"[\\w-]{2,}", normalized)))
+        if not terms:
+            raise ValueError("query must contain at least one term of two or more characters")
+        if len(normalized) > 200:
+            raise ValueError("query must not exceed 200 characters")
+        if not 1 <= limit <= 100:
+            raise ValueError("limit must be between 1 and 100")
+        candidates = self.latest(limit=500, min_relevance=0.0)
+        matches = [
+            item for item in candidates
+            if all(term in f"{item.title} {item.summary} {' '.join(item.topics)}".casefold()
+                   for term in terms)
+        ]
+        return matches[:limit]
+
     def source_status(self) -> list[dict[str, str | None]]:
         with self._connect() as db:
             return [dict(row) for row in db.execute(
