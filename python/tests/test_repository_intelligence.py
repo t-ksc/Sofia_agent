@@ -17,8 +17,12 @@ def test_scanner_reports_markers_and_language_counts_without_executing_code(tmp_
 
     result = RepositoryScanner().scan(tmp_path)
 
-    assert result["scanned_files"] == 2
-    assert result["language_counts"] == {"py": 1, "ts": 1}
+    assert result["scanned_files"] == 4
+    assert result["language_counts"] == {"py": 2, "toml": 1, "ts": 1}
+    assert result["source_files"] == 2
+    assert result["test_files"] == 1
+    assert result["test_coverage_signal"] == "tests_present"
+    assert result["project_manifests"] == ["pyproject.toml"]
     assert [(item["kind"], item["path"], item["line"]) for item in result["findings"]] == [
         ("TODO", "src/agent.py", 1),
         ("FIXME", "src/worker.ts", 1),
@@ -53,3 +57,14 @@ def test_scanner_rejects_non_directory_root(tmp_path):
         assert "directory" in str(exc)
     else:
         raise AssertionError("expected ValueError")
+
+
+
+def test_scanner_redacts_secret_assignments_from_marker_summaries(tmp_path):
+    (tmp_path / "settings.py").write_text(
+        "# TODO: rotate API_KEY=super-secret-value before release\\n",
+        encoding="utf-8",
+    )
+    result = RepositoryScanner().scan(tmp_path)
+    assert result["findings"][0]["summary"] == "rotate API_KEY=[REDACTED] before release"
+    assert "super-secret-value" not in str(result)
