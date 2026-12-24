@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     worker_poll_interval: float = 1.0
 
     api_bearer_token: SecretStr = SecretStr("")
+    audit_secret: SecretStr = SecretStr("")
     api_principal_id: str = "api-client"
 
     model_provider: str = "openai-compatible"
