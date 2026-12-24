@@ -67,10 +67,19 @@ export async function waitForDiscordTask(
   if (current.status === "completed") {
     return { id: current.id, status: "completed", summary: current.result?.summary?.trim() || "Sofia completed the task." };
   }
+  const failureDetails = [
+    current.error,
+    current.result?.summary,
+    ...(current.result?.remainingRisks ?? []),
+    ...(current.result?.verification ?? [])
+      .filter((item) => !item.passed)
+      .map((item) => item.criterionId + ": " + item.detail),
+  ].map((item) => String(item ?? "").trim()).filter(Boolean);
+  const summary = [...new Set(failureDetails)].join("\\n").slice(0, 6000);
   return {
     id: current.id,
     status: current.status,
-    summary: current.error?.trim() || (current.status === "cancelled" ? "Sofia job was cancelled." : "Sofia job failed."),
+    summary: summary || (current.status === "cancelled" ? "Sofia job was cancelled." : "Sofia job failed without a diagnostic report. Check the job record and runtime logs."),
   };
 }
 
