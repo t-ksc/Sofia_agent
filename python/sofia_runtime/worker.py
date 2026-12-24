@@ -8,6 +8,8 @@ from dataclasses import asdict
 from typing import Any
 
 from .jobs import SQLiteJobStore
+from .capabilities import CapabilityPolicy
+from .capability_registry import SQLiteCapabilityRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +29,9 @@ class DurableWorker:
         worker_id: str | None = None,
         lease_seconds: float = 30,
         heartbeat_interval: float | None = None,
+        capability_registry: SQLiteCapabilityRegistry | None = None,
+        owner_principal_id: str | None = None,
+        owner_capability_policy: CapabilityPolicy | None = None,
     ) -> None:
         if lease_seconds <= 0:
             raise ValueError("lease_seconds must be positive")
@@ -38,6 +43,25 @@ class DurableWorker:
         self.worker_id = worker_id or str(uuid.uuid4())
         self.lease_seconds = lease_seconds
         self.heartbeat_interval = interval
+        capability_configured = any((
+            capability_registry is not None,
+            owner_principal_id is not None,
+            owner_capability_policy is not None,
+        ))
+        if capability_configured:
+            if capability_registry is None or not owner_principal_id or owner_capability_policy is None:
+                raise ValueError(
+                    "capability_registry, owner_principal_id, and owner_capability_policy "
+                    "must be provided together"
+                )
+            gateway = getattr(brain, "gateway", None)
+            if gateway is None:
+                raise ValueError("Brain must expose its Tool Gateway for live capability binding")
+            capability_registry.attach_policy_provider(
+                gateway,
+                owner_principal_id=owner_principal_id,
+                base_policy=owner_capability_policy,
+            )
 
     async def run_once(self) -> dict[str, Any] | None:
         job = await self.store.claim_next(
