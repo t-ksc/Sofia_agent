@@ -516,7 +516,9 @@ def create_app(
     @application.post("/v1/development/scan/proposals", tags=["development"])
     async def propose_scan_findings(
         authorization: str | None = Header(default=None),
+        max_proposals: int = Query(default=25, ge=1, le=50),
     ) -> dict[str, Any]:
+        """Convert bounded repository markers into idempotent, owner-approved proposals."""
         principal_id = authenticated_principal(authorization)
         if not runtime_settings.tool_root.strip():
             raise HTTPException(status_code=503, detail="Repository scan root is not configured")
@@ -529,11 +531,13 @@ def create_app(
                 status_code=422, detail="Repository scan could not be completed",
             ) from exc
 
+        findings = report["findings"]
+        selected_findings = findings[:max_proposals]
         proposals = []
-        for finding in report["findings"]:
+        for finding in selected_findings:
             identity = (
-                f"{finding['kind']}:{finding['path']}:{finding['line']}:"
-                f"{finding['summary']}"
+                f"{report['root_name']}:{finding['kind']}:{finding['path']}:"
+                f"{finding['line']}:{finding['summary']}"
             )
             idempotency_key = hashlib.sha256(identity.encode("utf-8")).hexdigest()
             title = (
@@ -543,14 +547,15 @@ def create_app(
             description = (
                 "Repository scanner found a review marker. Inspect the surrounding "
                 f"code and determine whether a change is warranted. Marker: "
-                f"{finding['summary'] or finding['kind']}"
+                f"{finding['summary'] or finding['kind']}. If a change is justified, "
+                "propose a minimal patch and regression test."
             )
             proposals.append(await get_development_store().propose(
                 owner_id=principal_id,
                 source="repository-scan",
                 title=title,
                 description=description,
-                risk="low" if finding["kind"] == "TODO" else "medium",
+                risk="high" if finding["kind"] == "HACK" else "medium",
                 requires_approval=True,
                 idempotency_key=idempotency_key,
             ))
@@ -560,8 +565,12 @@ def create_app(
                 "scanned_files": report["scanned_files"],
                 "truncated": report["truncated"],
             },
+            "finding_count": len(findings),
+            "proposal_count": len(proposals),
+            "truncated": report["truncated"] or len(findings) > max_proposals,
             "proposals": proposals,
             "approval_required": True,
+            "execution_started": False,
         }
 
     @application.post("/v1/development/proposals", status_code=201, tags=["development"])
