@@ -119,8 +119,10 @@ def test_proposal_api_requires_authentication_and_owner_for_decisions(tmp_path):
     headers = {"Authorization": "Bearer test-secret"}
     assert client.post("/v1/development/proposals", params={"q": "agent research"},
                        headers={}).status_code == 401
+    assert client.post("/v1/development/proposals", params={"q": "agent research"},
+                       headers=headers).status_code == 403
     created = client.post("/v1/development/proposals", params={"q": "agent research"},
-                          headers=headers)
+                          headers={**headers, "X-Sofia-Owner-Token": "owner-secret"})
     assert created.status_code == 201
     proposal_id = created.json()["proposal_id"]
     assert client.get("/v1/development/proposals", headers=headers).status_code == 200
