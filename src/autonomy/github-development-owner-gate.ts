@@ -39,7 +39,7 @@ export function createOwnerOnlyDevelopmentService(options: OwnerOnlyDevelopmentO
           principal.subject !== options.ownerSubject) {
         throw new Error("Forbidden: platform self-development is owner-only.");
       }
-      if (!/^\\d+$/.test(input.issueId) || (input.runId !== undefined && !/^\\d+$/.test(input.runId))) {
+      if (!/^\d+$/.test(input.issueId) || (input.runId !== undefined && !/^\d+$/.test(input.runId))) {
         throw new Error("Invalid GitHub issue or workflow run identifier.");
       }
       return options.runtime.run(input, signal);
