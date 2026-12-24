@@ -507,3 +507,48 @@ def test_army_job_completion_preserves_partial_task_verdict(tmp_path) -> None:
         assert persisted["status"] == "completed"
 
     asyncio.run(scenario())
+
+
+
+def test_durable_worker_runs_dependency_agents_before_dependents(tmp_path) -> None:
+    from sofia_runtime.army import ArmyAgent, ArmyDefinition, SQLiteArmyStore
+    from sofia_runtime.worker import DurableWorker
+
+    class OrderedBrain:
+        def __init__(self):
+            self.agent_order = []
+
+        async def run(self, task, *, principal_id=None, run_id=None, cancelled=None, agent_id=None):
+            if ":army:supervision" in run_id:
+                return {"completed": True, "summary": '{"status":"complete","rework_targets":[]}'}
+            self.agent_order.append(agent_id)
+            return {"completed": True, "summary": f"completed {agent_id}"}
+
+    async def scenario():
+        jobs = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        armies = SQLiteArmyStore(str(tmp_path / "armies.sqlite3"))
+        await armies.create("owner", ArmyDefinition(
+            id="workflow", name="Workflow", commander_agent_id="lead",
+            agents=[
+                ArmyAgent(
+                    id="writer", name="Writer", role="writer", objective="Write report",
+                    depends_on_agent_ids=["analyst"],
+                ),
+                ArmyAgent(id="lead", name="Lead", role="commander", objective="Coordinate"),
+                ArmyAgent(id="analyst", name="Analyst", role="analyst", objective="Analyze"),
+            ],
+        ))
+        brain = OrderedBrain()
+        await jobs.submit(
+            "Prepare report", principal_id="owner",
+            payload={"kind": "army_execution", "army_id": "workflow"},
+        )
+        worker = DurableWorker(
+            jobs, brain, worker_id="dependency-order", lease_seconds=5,
+            heartbeat_interval=1, army_store=armies,
+        )
+        outcome = await worker.run_once()
+        assert outcome and outcome["state"] == "finished"
+        assert brain.agent_order == ["lead", "analyst", "writer"]
+
+    asyncio.run(scenario())
