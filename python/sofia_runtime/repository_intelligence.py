@@ -51,6 +51,8 @@ class RepositoryScanner:
 
         counts: dict[str, int] = {}
         findings: list[dict[str, Any]] = []
+        manifest_files: list[str] = []
+        test_files = source_files = 0
         scanned_files = total_bytes = 0
         truncated = False
 
@@ -81,11 +83,17 @@ class RepositoryScanner:
                 total_bytes += len(raw)
                 language = path.suffix.lower().lstrip(".")
                 counts[language] = counts.get(language, 0) + 1
+                relative = path.relative_to(base).as_posix()
+                if name.lower() in _PROJECT_MANIFESTS:
+                    manifest_files.append(relative)
+                if _TEST_NAME.match(name):
+                    test_files += 1
+                elif language in {"py", "pyi", "ts", "tsx", "js", "jsx", "rs", "go"}:
+                    source_files += 1
                 try:
                     source = raw.decode("utf-8")
                 except UnicodeDecodeError:
                     continue
-                relative = path.relative_to(base).as_posix()
                 for line_number, line in enumerate(source.splitlines(), start=1):
                     match = _MARKER.search(line)
                     if match is None:
@@ -93,11 +101,12 @@ class RepositoryScanner:
                     if len(findings) >= self.max_findings:
                         truncated = True
                         break
+                    summary = _SECRET_VALUE.sub(r"\\1=[REDACTED]", match.group(2).strip())
                     findings.append({
                         "kind": match.group(1).upper(),
                         "path": relative,
                         "line": line_number,
-                        "summary": match.group(2).strip()[:240],
+                        "summary": summary[:240],
                     })
             if truncated and (scanned_files >= self.max_files or total_bytes >= self.max_total_bytes):
                 break
@@ -107,6 +116,10 @@ class RepositoryScanner:
             "scanned_files": scanned_files,
             "scanned_bytes": total_bytes,
             "language_counts": dict(sorted(counts.items())),
+            "source_files": source_files,
+            "test_files": test_files,
+            "test_coverage_signal": "tests_present" if test_files else "no_test_files_detected",
+            "project_manifests": sorted(manifest_files),
             "findings": findings,
             "truncated": truncated,
             "read_only": True,
