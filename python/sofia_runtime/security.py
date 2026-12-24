@@ -130,7 +130,7 @@ def assert_security_configuration(policy: ExecutionPolicy, environ: Mapping[str,
     if production and policy.allow_tools and not env.get("SOFIA_CAPABILITY_SECRET"):
         raise ValueError("SOFIA_CAPABILITY_SECRET is required in production.")
     if production and not env.get("SOFIA_AUDIT_SECRET"):
-        raise ValueError("SOFIA_AUDIT_SECRET is required in production for encrypted security audit persistence.")
+        raise ValueError("SOFIA_AUDIT_SECRET is required in production for tamper-evident audit integrity (not encryption).")
     if production and (policy.allow_network or policy.allow_browser) and not policy.allowed_hosts:
         raise ValueError("SOFIA_ALLOWED_HOSTS is required when network/browser access is enabled in production.")
 
