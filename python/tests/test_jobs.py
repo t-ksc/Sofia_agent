@@ -28,7 +28,8 @@ def test_expired_job_lease_is_not_automatically_replayed(tmp_path) -> None:
         second = await store.claim(job["id"], worker_id="worker-b", lease_seconds=60)
         assert second is None
         interrupted = await store.get(job["id"])
-        assert interrupted["status"] == "running"
+        assert interrupted["status"] == "failed"
+        assert "automatic replay blocked" in interrupted["error"]
         assert not await store.finish(job["id"], worker_id="worker-a", result="stale")
     asyncio.run(scenario())
 
