@@ -95,7 +95,7 @@ Measure source coverage, freshness, citation precision, duplicate rate, false-po
 - [x] Last-success timestamps preserved across failed checks.
 - [ ] Live-verified production source catalogue and operator review.
 - [ ] Scheduled collection through existing durable jobs.
-- [ ] LLM synthesis with claim-level citations.
+- [x] LLM synthesis service with claim-level citation validation and deterministic fallback.\n- [x] Authenticated synthesis API using the existing configured provider; provider injection is supported for tests.
 - [ ] Human-approved GitHub proposal workflow.
 - [ ] Private Telegram reporting smoke test.
 - [ ] Operational metrics and evaluation baseline.
@@ -107,6 +107,6 @@ The existing FastAPI application exposes the collector without creating a second
 - `GET /v1/intelligence/sources` lists host-configured sources and the disabled candidate catalogue.
 - `POST /v1/intelligence/collect` performs an explicit, authenticated collection request. It returns HTTP 409 until the host injects at least one enabled source.
 - `GET /v1/intelligence/digest` returns the stored evidence digest with bounded `limit` and `min_relevance` parameters.
-- `GET /v1/intelligence/search?q=...` performs authenticated, bounded keyword search over the 500 most recent stored records and returns source provenance plus evidence hashes.
+- `GET /v1/intelligence/search?q=...` performs authenticated, bounded keyword search over the 500 most recent stored records and returns source provenance plus evidence hashes.\n- `POST /v1/intelligence/synthesize?q=...` uses the existing configured model provider to produce Thai claim-level synthesis from bounded search results. Each claim must cite supplied evidence IDs; kinds are `fact`, `inference`, or `forecast`; disagreements are preserved. Unknown citations or provider failures fall back to a deterministic evidence listing, and the stored evidence is never modified. The endpoint requires an authenticated owner request and an existing model provider; it does not create a new agent, tool permission, scheduler, or automatic action.
 
 All endpoints use the existing bearer-token authentication. The store defaults to `SOFIA_STATE_DIR/world-intelligence.sqlite3` and can be injected by the host for tests or custom composition. Source activation is deliberately host-controlled through the `world_intelligence_sources` argument to `create_app`; catalogue candidates are never enabled implicitly. Collection is request-driven in this phase; no new background scheduler or automatic model synthesis is introduced. Search is a bounded retrieval primitive, not semantic search, and results remain untrusted evidence rather than executable instructions.
