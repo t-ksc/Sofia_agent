@@ -62,6 +62,8 @@ Every encrypted record stores `version`, `algorithm`, `key_id`, `nonce`, and `ci
 - Encrypted blob storage: owner- and namespace-bound records, hashed filesystem identifiers, atomic private-file writes, authenticated reads, and key-ring rotation support.
 - Encrypted user-memory adapter: drop-in implementation of the existing memory-store interface; legacy plaintext files trigger an explicit migration error rather than being silently hidden or overwritten.
 - Brain durable checkpoints: opt-in AES-256-GCM file encryption with checkpoint/namespace/key-ID AAD binding, private file permissions, key-ring decrypt-old/write-new rotation, strict UUID record IDs, and explicit rejection of legacy plaintext checkpoints when encryption is enabled.
+- Persistent security audit sink: encrypted per-event AES-256-GCM records, namespace/event/key-ID AAD binding, redaction before encryption, atomic no-overwrite writes, private permissions, and multi-key decrypt-old/write-new rotation.
+- Agent-to-agent message identity: HMAC-SHA-256 signed envelopes bound to sender, audience, message ID, payload, and validity interval; verification uses constant-time comparison and a bounded replay guard that fails closed at capacity.
 - Tests: storage plaintext absence, owner/namespace isolation, tampering, rotation, and legacy-memory migration guard.
 
 ## Remaining phases
@@ -96,3 +98,12 @@ Example shape (placeholder only; do not use this value as a real key):
 ```
 
 During rotation, retain old key IDs in the keyring and switch the active ID to the new key. Reads select the key ID stored in each envelope. When encryption is enabled, legacy plaintext checkpoint files are rejected explicitly; perform a reviewed migration or clear disposable checkpoint state before enabling it. When the keyring is not configured, the existing legacy storage mode remains active for backward compatibility.
+
+
+## Encrypted audit persistence
+
+Use `EncryptedFileSecurityAuditSink` with a namespace and a keyring whose entries are 32-byte keys. The active key is used for new events; previous key IDs must remain available to read historical records. Audit records are redacted before encryption and stored as individually authenticated AES-256-GCM envelopes with private directory/file permissions. Duplicate event IDs are rejected. This sink is additive and must be explicitly composed with the existing `SecurityAuditSink`; it is not automatically enabled by this PR.
+
+## Agent message identity
+
+`signAgentMessage` and `verifyAgentMessage` provide an HMAC-authenticated envelope for agent-to-agent messages. Provision each agent's key through a trusted secret manager; do not embed shared secrets in agent definitions or user-supplied task data. Verification binds sender, audience, payload, message ID, and timestamps, and rejects expired, wrong-audience, tampered, or replayed messages. The included replay guard is bounded and in-memory; production multi-process deployments must replace it with a shared durable atomic replay store before relying on replay protection across workers. These helpers do not grant tool permissions: the existing Brain Tool Gateway and authorization policy remain mandatory.
