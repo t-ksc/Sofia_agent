@@ -23,6 +23,7 @@ from .runtime import compose_project_gateway
 from .sandbox import BubblewrapProcessRunner
 from .security import ExecutionPolicy, load_policy_from_env
 from .tools import ApprovalHandler, AuditSink, RegistryToolGateway
+from .usage import ProviderUsage, SQLiteProviderUsageLedger
 from .worker import DurableWorker
 
 
@@ -71,6 +72,7 @@ def create_app(
     """Build the authenticated API and durable owner-scoped job queue."""
     runtime_settings = settings or Settings()
     run_events = event_store
+    usage_ledger: SQLiteProviderUsageLedger | None = None
     armies = army_store
     project_runtime = None
     persistent_audit = None
@@ -127,6 +129,7 @@ def create_app(
                 str(Path(runtime_settings.state_dir) / "run-events.sqlite3")
             )
             application.state.run_events = run_events
+    application.state.provider_usage = usage_ledger
         return run_events
 
     async def persist_brain_event(event: dict[str, Any]) -> None:
@@ -137,13 +140,55 @@ def create_app(
             run_id, principal_id=runtime_settings.api_principal_id, event=event,
         )
 
+    def get_usage_ledger() -> SQLiteProviderUsageLedger:
+        nonlocal usage_ledger
+        if usage_ledger is None:
+            usage_ledger = SQLiteProviderUsageLedger(
+                str(Path(runtime_settings.state_dir) / "provider-usage.sqlite3")
+            )
+            application.state.provider_usage = usage_ledger
+        return usage_ledger
+
+    async def persist_provider_usage(event: dict[str, Any]) -> None:
+        principal_id = event.get("principal_id")
+        if not isinstance(principal_id, str) or not principal_id.strip():
+            return
+        await get_usage_ledger().record(ProviderUsage(
+            principal_id=principal_id,
+            idempotency_key=str(event["idempotency_key"]),
+            provider=str(event["provider"]),
+            model=str(event["model"]),
+            run_id=str(event["run_id"]),
+            agent_id=event.get("agent_id"),
+            request_id=event.get("request_id"),
+            input_tokens=event.get("input_tokens"),
+            output_tokens=event.get("output_tokens"),
+            total_tokens=event.get("total_tokens"),
+            cost_amount=event.get("cost_amount"),
+            cost_currency=event.get("cost_currency"),
+        ))
+
+    def attach_usage_observer(target_brain: Any | None) -> None:
+        if target_brain is None:
+            return
+        planner = getattr(target_brain, "planner", None)
+        provider = getattr(planner, "provider", None)
+        if provider is not None and hasattr(provider, "on_usage"):
+            provider.on_usage = persist_provider_usage
+        verifier_provider = getattr(getattr(target_brain, "verifier", None), "provider", None)
+        if verifier_provider is not None and hasattr(verifier_provider, "on_usage"):
+            verifier_provider.on_usage = persist_provider_usage
+
     composed_brain = brain
     if composed_brain is None and gateway is not None and runtime_settings.model_is_configured:
         composed_brain = create_brain(
-            runtime_settings, gateway, verifier=verifier, on_event=persist_brain_event,
+            runtime_settings, gateway, verifier=verifier, on_event=persist_brain_event,\n            on_usage=persist_provider_usage,
         )
     def attach_event_observer(target_brain: Any | None) -> None:
-        if target_brain is None or getattr(target_brain, "_sofia_event_store_attached", False):
+        if target_brain is None:
+            return
+        attach_usage_observer(target_brain)
+        if getattr(target_brain, "_sofia_event_store_attached", False):
             return
         previous_observer = getattr(target_brain, "on_event", None)
 
@@ -312,6 +357,14 @@ def create_app(
             run_id, principal_id=principal_id, after=after, limit=limit,
         )
         return {"run_id": run_id, "events": events}
+
+    @application.get("/v1/runs/{run_id}/usage", tags=["agent"])
+    async def get_run_usage(
+        run_id: str,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal_id = authenticated_principal(authorization)
+        return await get_usage_ledger().summary(principal_id=principal_id, run_id=run_id)
 
 
     @application.get("/v1/armies", tags=["armies"])
