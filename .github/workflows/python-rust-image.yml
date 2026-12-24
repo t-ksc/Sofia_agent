@@ -1,0 +1,124 @@
+name: Python Rust runtime image
+
+on:
+  push:
+    branches: [main, feat/railway-runtime-main-refresh]
+  pull_request:
+    paths:
+      - "Dockerfile"
+      - ".dockerignore"
+      - "railway.toml"
+      - "pyproject.toml"
+      - "python/**"
+      - "rust/**"
+      - ".github/workflows/python-rust-image.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  image-smoke:
+    name: Build and smoke-test runtime image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build production image
+        run: |
+          set -o pipefail
+          docker build --progress=plain --pull -t sofia-agent-runtime:ci . 2>&1 | tee image-build.log
+
+      - name: Start container
+        run: docker run --detach --name sofia-runtime-smoke -p 8080:8080 sofia-agent-runtime:ci
+
+      - name: Verify liveness endpoint
+        run: |
+          set -o pipefail
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent --show-error http://127.0.0.1:8080/health 2>&1 | tee -a image-health.log; then
+              echo
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs sofia-runtime-smoke 2>&1 | tee image-container.log
+          exit 1
+
+      - name: Stop container
+        if: always()
+        run: docker rm --force sofia-runtime-smoke || true
+
+      - name: Upload image diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-image-diagnostics
+          path: |
+            image-build.log
+            image-health.log
+            image-container.log
+          if-no-files-found: warn
+          retention-days: 14
+
+  python-tests:
+    name: Python runtime tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install runtime and test dependencies
+        run: |
+          set -o pipefail
+          python -m pip install -e ".[dev]" 2>&1 | tee python-install.log
+
+      - name: Run Python tests
+        run: |
+          set -o pipefail
+          python -m pytest -q 2>&1 | tee python-tests.log
+
+      - name: Upload Python diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-runtime-diagnostics
+          path: |
+            python-install.log
+            python-tests.log
+          if-no-files-found: warn
+          retention-days: 14
+
+  rust-tests:
+    name: Rust core tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run Rust tests
+        run: |
+          set -o pipefail
+          cargo test --manifest-path rust/sofia_core/Cargo.toml 2>&1 | tee rust-tests.log
+
+      - name: Upload Rust diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-core-diagnostics
+          path: rust-tests.log
+          if-no-files-found: warn
+          retention-days: 14
