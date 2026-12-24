@@ -11,12 +11,24 @@ The host application configures `createSofiaApi(dependencies, config)` and suppl
 - Use least-privilege scopes:
   - `agent:run`: submit runs/jobs, cancel runs, and read run/job status.
   - `agent:read`: read run/job status without granting run creation or cancellation.
+  - `agent:approve`: list and decide pending tool approvals for the same authenticated key only. It does not grant run creation or access to another key's approvals.
   - `desktop:discover`, `desktop:workspace:list`, `desktop:workspace:read`, `desktop:workspace:write`, `desktop:process:execute`: derive the corresponding desktop capability grants.
   - `security:admin` (or configured `securityAdminScope`): access security status and kill/revive controls, plus learning diagnostics where configured.
 - Admin scope does not implicitly grant `agent:run`; desktop scopes do not grant API run access.
 - Desktop capabilities must be derived from authenticated server-side scopes and enforced by the desktop runtime, never trusted from request payloads.
 
 The API computes an opaque owner ID from each key and scopes run/job operations to that owner. Treat run and job IDs as opaque.
+
+## Tool approval API
+
+The hosted entrypoint creates an in-process approval broker. Grant `agent:approve` only to the trusted owner key that should approve its own actions; the default `SOFIA_API_SCOPES` intentionally omits it. Configure `SOFIA_APPROVAL_TTL_MS` (default 300000; maximum 3600000).
+
+- `GET /v1/approvals` returns only pending approvals whose principal matches the bearer key.
+- `POST /v1/approvals/{id}` accepts `{ "decision": "approve" | "deny", "actionHash": "<64-character SHA-256 hex>" }`.
+- The broker checks the owner and exact action hash, permits one decision, expires requests, and fails closed on run cancellation. Approval input is secret-redacted.
+- The broker is process-local. Pending approvals are not restored after a server restart; an interrupted job must be inspected and resumed by its owner. Do not run multiple API replicas with this in-memory broker until a shared transactional approval store is implemented.
+
+Approval is not a general permission grant: it authorizes only the displayed action hash for the current run. Existing shell/browser policy and production sandbox requirements still apply.
 
 ## CORS and browser clients
 

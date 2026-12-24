@@ -6,6 +6,7 @@ export interface ApprovalRequest {
   input:Record<string,unknown>;
   actionHash:string;
   risk:RiskLevel;
+  signal?: AbortSignal;
 }
 export type ApprovalHandler=(request:ApprovalRequest)=>Promise<boolean>;
 /**
