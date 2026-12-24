@@ -16,7 +16,7 @@ export interface TelegramMessagingRuntime {
 interface TelegramRunResult {
   id: string;
   status: string;
-  result?: { output?: string };
+  result?: { output?: string; summary?: string };
   error?: string;
 }
 
@@ -69,9 +69,10 @@ export async function reportTelegramRunCompletion(input: {
   }
 
   input.onEvent?.("telegram_run_terminal run_id=" + input.runId + " status=" + run.status);
-  const output = typeof run.result?.output === "string"
-    ? String(redactSecrets(run.result.output)).trim()
-    : "";
+  const rawOutput = typeof run.result?.output === "string"
+    ? run.result.output
+    : typeof run.result?.summary === "string" ? run.result.summary : "";
+  const output = rawOutput ? String(redactSecrets(rawOutput)).trim() : "";
   let text: string;
   if (run.status === "completed") {
     text = "✅ Sofia completed the task.\nRun ID: " + input.runId +
@@ -96,6 +97,60 @@ export async function reportTelegramRunCompletion(input: {
   }
 }
 
+
+/**
+ * Poll owner-authenticated Python job events and send only bounded Brain state
+ * transitions. Arbitrary planner/tool payloads are never forwarded to Telegram.
+ */
+export async function reportTelegramJobProgress(input: {
+  runId: string;
+  conversationId: string;
+  getJob: (id: string) => Promise<{ status: string }>;
+  getEvents: (id: string, after: number) => Promise<{
+    events: Array<{ sequence: number; event: Record<string, unknown> }>;
+    next_cursor: number;
+  }>;
+  send: (message: OutboundMessage) => Promise<boolean>;
+  pollIntervalMs?: number;
+  timeoutMs?: number;
+  onWarning?: (event: string) => void;
+  onEvent?: (event: string) => void;
+}): Promise<void> {
+  const interval = Math.max(500, Math.min(input.pollIntervalMs ?? 1_500, 10_000));
+  const deadline = Date.now() + Math.max(interval, input.timeoutMs ?? 30 * 60 * 1_000);
+  let cursor = 0;
+  let lastState = "";
+  const terminal = new Set(["completed", "failed", "cancelled"]);
+
+  while (Date.now() < deadline) {
+    try {
+      const page = await input.getEvents(input.runId, cursor);
+      for (const item of page.events) {
+        cursor = Math.max(cursor, item.sequence);
+        if (item.event.type !== "brain.state" || typeof item.event.state !== "string") continue;
+        const state = item.event.state.replace(/[^a-z0-9 _-]/gi, "").slice(0, 48).trim();
+        if (!state || state === lastState) continue;
+        lastState = state;
+        const delivered = await input.send({
+          conversationId: input.conversationId,
+          text: "🔄 Sofia progress: " + state,
+        });
+        if (delivered) input.onEvent?.("telegram_run_progress_delivered run_id=" + input.runId);
+        else input.onWarning?.("telegram_progress_delivery_failed run_id=" + input.runId);
+      }
+      cursor = Math.max(cursor, page.next_cursor);
+      const job = await input.getJob(input.runId);
+      if (terminal.has(job.status)) return;
+    } catch (error) {
+      input.onWarning?.(
+        "telegram_run_progress_poll_failed run_id=" + input.runId +
+        " kind=" + classifyRunWaitFailure(error),
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, interval));
+  }
+  input.onWarning?.("telegram_run_progress_timeout run_id=" + input.runId);
+}
 
 /** Parse immutable Telegram user IDs; reject empty, malformed, or duplicate entries. */
 export function parseTelegramUserAllowlist(value: string): ReadonlySet<string> {
@@ -126,6 +181,8 @@ export interface TelegramMessagingEnvironment {
   SOFIA_API_BASE_URL?: string;
   RAILWAY_PUBLIC_DOMAIN?: string;
   SOFIA_CHAT_DEDUPE_DIR?: string;
+  /** Opt in only when SOFIA_API_BASE_URL points at the Python runtime. */
+  SOFIA_TELEGRAM_PYTHON_JOBS?: string;
 }
 
 /**
@@ -175,22 +232,55 @@ export function createTelegramMessagingRuntime(
     };
     const dedupeDirectory = path.resolve(env.SOFIA_CHAT_DEDUPE_DIR ?? path.join(workspace, ".sofia", "chat-dedupe"));
     const deduplicator = new FileChatMessageDeduplicator(dedupeDirectory);
+    const usePythonJobs = env.SOFIA_TELEGRAM_PYTHON_JOBS === "true";
+    const chatClient = usePythonJobs
+      ? {
+          start: async (input: { task: string; context?: string; sessionId?: string }) => {
+            const job = await client.startJob(input);
+            return { id: job.id, status: job.status };
+          },
+        }
+      : client;
     let gateway: MessagingGateway | undefined;
     const handler = createSofiaMessagingHandler({
-      client, accessPolicy, deduplicator, commandPrefix: "/run",
+      client: chatClient, accessPolicy, deduplicator, commandPrefix: "/run",
       onAccepted: ({ runId, runStatus, message }) => {
         onWarning("Telegram messaging event: telegram_run_accepted run_id=" + runId + " status=" + runStatus + ".");
-        // Poll in the background so one long task does not block incoming Telegram updates.
-        void reportTelegramRunCompletion({
-          runId,
-          conversationId: message.identity.conversationId,
-          waitForRun: (id, options) => client.waitForRun(id, options),
-          send: (outbound) => gateway
-            ? gateway.send("telegram", outbound)
-            : Promise.resolve(false),
-          onWarning: (event) => onWarning("Telegram messaging warning: " + event + "."),
-          onEvent: (event) => onWarning("Telegram messaging event: " + event + "."),
-        });
+        const send = (outbound: OutboundMessage) => gateway
+          ? gateway.send("telegram", outbound)
+          : Promise.resolve(false);
+        if (usePythonJobs) {
+          // Progress and completion polling run independently from incoming updates.
+          void reportTelegramJobProgress({
+            runId,
+            conversationId: message.identity.conversationId,
+            getJob: (id) => client.getJob(id),
+            getEvents: async (id, after) => {
+              const page = await client.getJobEvents(id, { after, limit: 100 });
+              return page;
+            },
+            send,
+            onWarning: (event) => onWarning("Telegram messaging warning: " + event + "."),
+            onEvent: (event) => onWarning("Telegram messaging event: " + event + "."),
+          });
+          void reportTelegramRunCompletion({
+            runId,
+            conversationId: message.identity.conversationId,
+            waitForRun: (id, options) => client.waitForJob(id, options),
+            send,
+            onWarning: (event) => onWarning("Telegram messaging warning: " + event + "."),
+            onEvent: (event) => onWarning("Telegram messaging event: " + event + "."),
+          });
+        } else {
+          void reportTelegramRunCompletion({
+            runId,
+            conversationId: message.identity.conversationId,
+            waitForRun: (id, options) => client.waitForRun(id, options),
+            send,
+            onWarning: (event) => onWarning("Telegram messaging warning: " + event + "."),
+            onEvent: (event) => onWarning("Telegram messaging event: " + event + "."),
+          });
+        }
       },
     });
     const adapter = createTelegramAdapter(createTelegramHttpTransport({

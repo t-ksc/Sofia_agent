@@ -154,3 +154,35 @@ test("SDK lists configured model routes and forwards a user-selected route", asy
   await client.run({ task: "review code", modelRouteId: "coding" });
   assert.deepEqual(JSON.parse(String(calls[1]?.init?.body)), { task: "review code", modelRouteId: "coding" });
 });
+
+
+
+test("Python durable job SDK submits only supported fields and pages run events", async () => {
+  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  const client = new SofiaClient({
+    apiKey: "test-key",
+    baseUrl: "https://api.example.test",
+    fetchImpl: async (input, init) => {
+      calls.push({ url: String(input), init });
+      if (String(input).endsWith("/v1/jobs")) {
+        return response(202, { id: "job-123", status: "queued" });
+      }
+      return response(200, {
+        run_id: "job-123",
+        events: [{ sequence: 4, created_at: 123, event: { type: "brain.state", state: "planning" } }],
+        next_cursor: 4,
+      });
+    },
+  });
+  const job = await client.startJob({
+    task: "inspect project",
+    sessionId: "ignored-by-python-job-api",
+    context: "also not accepted by strict Python job schema",
+  });
+  assert.equal(job.id, "job-123");
+  assert.deepEqual(JSON.parse(String(calls[0]?.init?.body)), { task: "inspect project" });
+  const page = await client.getJobEvents("job-123", { after: 3, limit: 20 });
+  assert.equal(page.events[0]?.event.state, "planning");
+  assert.match(calls[1]?.url ?? "", /\/v1\/jobs\/job-123\/events\?after=3&limit=20$/);
+  assert.equal((calls[1]?.init?.headers as Record<string, string>).authorization, "Bearer test-key");
+});

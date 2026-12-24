@@ -4,6 +4,7 @@ import { SofiaApiError } from "../../sdk/client.js";
 import {
   createTelegramMessagingRuntime,
   reportTelegramRunCompletion,
+  reportTelegramJobProgress,
   parseTelegramChatAllowlist,
   parseTelegramUserAllowlist,
 } from "./telegram-runtime.js";
@@ -169,4 +170,43 @@ test("Telegram owner-only mode rejects multiple users, group chats, and mismatch
     assert.equal(runtime, undefined);
     assert.match(warnings[0] ?? "", /owner-only mode requires exactly one matching private user and chat ID/);
   }
+});
+
+
+
+test("Telegram Python job progress sends only deduplicated Brain state labels", async () => {
+  const sent: Array<{ conversationId: string; text: string }> = [];
+  const warnings: string[] = [];
+  const events: string[] = [];
+  let statusCalls = 0;
+  await reportTelegramJobProgress({
+    runId: "job-123",
+    conversationId: "owner-private-chat",
+    getJob: async () => ({ status: ++statusCalls === 1 ? "running" : "completed" }),
+    getEvents: async (_id, after) => after === 0 ? ({
+      events: [
+        { sequence: 1, event: { type: "brain.state", state: "planning" } },
+        { sequence: 2, event: { type: "brain.state", state: "planning" } },
+        { sequence: 3, event: { type: "brain.state", state: "executing", api_key: "must-not-leak" } },
+        { sequence: 4, event: { type: "tool.result", output: "private tool data" } },
+      ],
+      next_cursor: 4,
+    }) : ({ events: [], next_cursor: after }),
+    send: async (message) => {
+      sent.push({ conversationId: message.conversationId, text: message.text });
+      return true;
+    },
+    pollIntervalMs: 500,
+    timeoutMs: 2_000,
+    onWarning: (event) => warnings.push(event),
+    onEvent: (event) => events.push(event),
+  });
+  assert.deepEqual(sent.map((item) => item.text), [
+    "🔄 Sofia progress: planning",
+    "🔄 Sofia progress: executing",
+  ]);
+  assert.ok(sent.every((item) => item.conversationId === "owner-private-chat"));
+  assert.doesNotMatch(JSON.stringify(sent), /must-not-leak|private tool data/);
+  assert.equal(events.length, 2);
+  assert.deepEqual(warnings, []);
 });

@@ -413,6 +413,26 @@ def create_app(
         principal_id = authenticated_principal(authorization)
         return await owned_job(job_id, principal_id)
 
+    @application.get("/v1/jobs/{job_id}/events", tags=["jobs"])
+    async def list_job_events(
+        job_id: str,
+        authorization: str | None = Header(default=None),
+        after: int = Query(default=0, ge=0),
+        limit: int = Query(default=100, ge=1, le=200),
+    ) -> dict[str, Any]:
+        principal_id = authenticated_principal(authorization)
+        # Verify job ownership before reading the event stream. Do not disclose
+        # whether a foreign job ID exists.
+        await owned_job(job_id, principal_id)
+        events = await get_event_store().list(
+            job_id, principal_id=principal_id, after=after, limit=limit,
+        )
+        return {
+            "run_id": job_id,
+            "events": events,
+            "next_cursor": events[-1]["sequence"] if events else after,
+        }
+
     @application.delete("/v1/jobs/{job_id}", tags=["jobs"])
     async def cancel_job(
         job_id: str,
