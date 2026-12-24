@@ -145,7 +145,7 @@ def create_app(
             message_keyring,
         )
 
-    async def persist_brain_event(event: dict[str, Any]) -> None
+    async def persist_brain_event(event: dict[str, Any]) -> None:
         run_id = event.get("run_id")
         if not isinstance(run_id, str) or not run_id:
             raise ValueError("Brain event is missing its run_id")
