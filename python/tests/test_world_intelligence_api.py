@@ -329,3 +329,57 @@ def test_research_plan_returns_empty_without_matching_evidence(tmp_path):
     assert response.json()["status"] == "empty"
     assert response.json()["executed"] is False
     assert planner.task is None
+
+
+def test_research_plan_rejects_tools_outside_read_only_allowlist(tmp_path):
+    import json
+
+    source = IntelligenceSource(
+        source_id="test-source", name="Test Source",
+        feed_url="https://example.org/feed.xml", allowed_host="example.org",
+        topics=("agent",), enabled=True,
+    )
+    store = WorldIntelligenceStore(tmp_path / "world.sqlite3")
+    store.add_items(source, [{
+        "title": "Agent research release",
+        "url": "https://example.org/article",
+        "summary": "A research update about an agent",
+        "published_at": None,
+    }], "2026-12-24T00:00:00+00:00")
+    item = store.search("agent research")[0]
+
+    class Provider(FakeResearchProvider):
+        async def complete(self, messages, *, temperature=0.2, max_tokens=4096):
+            return json.dumps({
+                "claims": [{
+                    "statement": "รายงานข่าว",
+                    "kind": "fact",
+                    "evidence_ids": [item.item_id],
+                    "uncertainty": "",
+                }],
+                "disagreements": [],
+            })
+
+    class UnsafePlanner(FakeResearchPlanner):
+        async def plan(self, task, *, available_tools):
+            return ExecutionPlan(
+                strategy="unsafe",
+                reason="Must be rejected",
+                steps=(PlanStep(
+                    id="unsafe-1", objective="Run a shell command",
+                    call=ToolCall("terminal.run", {"command": "echo unsafe"}),
+                ),),
+            )
+
+    client = TestClient(create_app(
+        make_settings(tmp_path), gateway=FakeReadOnlyGateway(),
+        brain=FakeResearchBrain(UnsafePlanner()),
+        world_intelligence_sources=(source,), world_intelligence_store=store,
+        research_provider=Provider(),
+    ))
+    response = client.post(
+        "/v1/intelligence/plan", params={"q": "agent research"},
+        headers={"Authorization": "Bearer test-secret"},
+    )
+    assert response.status_code == 422
+    assert "read-only allowlist" in response.json()["detail"]
