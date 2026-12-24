@@ -302,7 +302,7 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig, 
       const isArmyRequest = requestUrl.pathname === "/v1/armies" || requestUrl.pathname.startsWith("/v1/armies/") || requestUrl.pathname === "/v1/army-runs" || requestUrl.pathname.startsWith("/v1/army-runs/");
       if (isArmyRequest) {
         if (!armyApi) return json(res, 503, { error: "army_service_unavailable" }, origin, config);
-        const runMatch = requestUrl.pathname.match(/^\\/v1\\/army-runs\\/([^/]+)$/);
+        const runMatch = requestUrl.pathname.match(new RegExp("^/v1/army-runs/([^/]+)$"));
         if (requestUrl.pathname === "/v1/army-runs") {
           if (req.method !== "GET") return json(res, 405, { error: "method_not_allowed" }, origin, config);
           if (!auth.scopes.some((scope) => scope === "army:read" || scope === "army:execute")) {
@@ -331,7 +331,7 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig, 
           return json(res, 405, { error: "method_not_allowed" }, origin, config);
         }
 
-        const executeMatch = requestUrl.pathname.match(/^\\/v1\\/armies\\/([^/]+)\\/execute$/);
+        const executeMatch = requestUrl.pathname.match(new RegExp("^/v1/armies/([^/]+)/execute$"));
         if (executeMatch && req.method === "POST") {
           if (!auth.scopes.includes("army:execute")) return json(res, 403, { error: "forbidden", requiredScope: "army:execute" }, origin, config);
           if (!armyApi.runs) return json(res, 503, { error: "army_execution_unavailable" }, origin, config);
@@ -355,7 +355,7 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig, 
           }
         }
 
-        const itemMatch = requestUrl.pathname.match(/^\\/v1\\/armies\\/([^/]+)$/);
+        const itemMatch = requestUrl.pathname.match(new RegExp("^/v1/armies/([^/]+)$"));
         if (requestUrl.pathname !== "/v1/armies" && !itemMatch) return json(res, 404, { error: "army_not_found" }, origin, config);
         if (req.method === "GET") {
           if (!auth.scopes.includes("army:read")) return json(res, 403, { error: "forbidden", requiredScope: "army:read" }, origin, config);
