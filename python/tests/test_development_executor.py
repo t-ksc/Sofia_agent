@@ -47,7 +47,7 @@ async def test_validation_runs_in_temporary_snapshot_and_excludes_secrets(tmp_pa
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "module.py").write_text("VALUE = 1", encoding="utf-8")
     (tmp_path / ".env").write_text("TOKEN=secret", encoding="utf-8")
-    (tmp_path / ".env.production").write_text("TOKEN=secret", encoding="utf-8")
+    (tmp_path / ".env.local").write_text("TOKEN=secret", encoding="utf-8")
     (tmp_path / "credentials.json").write_text('{"token":"secret"}', encoding="utf-8")
     (tmp_path / ".git").mkdir()
     (tmp_path / ".env.production").mkdir()
@@ -82,7 +82,8 @@ async def test_validation_runs_in_temporary_snapshot_and_excludes_secrets(tmp_pa
         assert not (Path(call["cwd"]) / ".env.production").exists()
         assert not (Path(call["cwd"]) / "credentials.json").exists()
         assert not (Path(call["cwd"]) / ".git").exists()
-        assert not (Path(call["cwd"]) / ".env.production").exists()
+        assert not (Path(call["cwd"]) / ".env.local").exists()
+        assert not (Path(call["cwd"]) / ".env.production" / "runtime.json").exists()
         assert not (Path(call["cwd"]) / "linked-secret").exists()
     assert not (tmp_path / "src" / "module.py").read_text() == "changed"
 
