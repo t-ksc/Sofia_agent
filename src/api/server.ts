@@ -326,7 +326,11 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
                 if (event.type === "brain.tool.started") countToolCall(auth.keyId, controller, { type: "tool.started" });
               },
             });
-            if (controller.signal.aborted) return json(res, 429, { error: "army_execution_aborted", message: controller.signal.reason instanceof Error ? controller.signal.reason.message : "Army execution aborted." }, origin, config);
+            if (controller.signal.aborted) {
+              const message = controller.signal.reason instanceof Error ? controller.signal.reason.message : "Army execution aborted.";
+              const quotaExceeded = message === "API tool-call quota exceeded.";
+              return json(res, quotaExceeded ? 429 : 504, { error: quotaExceeded ? "quota_exceeded" : "army_execution_timeout", message }, origin, config);
+            }
             return json(res, result.status === "completed" ? 200 : 502, { execution: result }, origin, config);
           } catch (error) {
             const message = error instanceof Error ? error.message : "Army execution failed.";
