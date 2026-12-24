@@ -711,7 +711,50 @@ export class SofiaBrain {
       );
     } catch (error) {
       if (this.signal.aborted) throw error;
-      throw new RecoverableFailure(failureCategory(error), errorMessage(error));
+
+      // A browser navigation can finish at the remote page even when the
+      // navigation call loses its acknowledgement (for example, a timeout
+      // after Chromium committed the document). Reconcile through a separate,
+      // read-only observation before classifying the side effect as uncertain.
+      // Never replay navigation automatically: only accept an exact URL match.
+      if ((step.call.tool === "browser.goto" || step.call.tool === "browser.navigate") &&
+          typeof step.call.input.pageId === "string" &&
+          typeof step.call.input.url === "string") {
+        try {
+          const observed = await this.dependencies.tools.execute(
+            { tool: "browser.observe", input: { pageId: step.call.input.pageId } },
+            {
+              runId: this.runId,
+              ...(principalId ? { principalId } : {}),
+              signal: this.signal,
+              requireApproval: false,
+              notifyApproval: () => {},
+            },
+          );
+          const requestedUrl = new URL(step.call.input.url).href;
+          const observedUrl = observed.ok && observed.data && typeof observed.data === "object" &&
+            "url" in observed.data && typeof observed.data.url === "string"
+            ? new URL(observed.data.url).href
+            : undefined;
+          if (observed.ok && observed.evidenceId && observedUrl === requestedUrl) {
+            result = {
+              ok: true,
+              data: {
+                url: observedUrl,
+                title: "title" in observed.data! ? observed.data.title : undefined,
+                reconciledAfterUncertainNavigation: true,
+              },
+              evidenceId: observed.evidenceId,
+            };
+          } else {
+            throw error;
+          }
+        } catch {
+          throw new RecoverableFailure(failureCategory(error), errorMessage(error));
+        }
+      } else {
+        throw new RecoverableFailure(failureCategory(error), errorMessage(error));
+      }
     }
 
     const p = preview(result.data);
