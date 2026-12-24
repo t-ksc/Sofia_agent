@@ -397,12 +397,18 @@ def test_tool_approval_api_is_authenticated_and_owner_scoped(tmp_path):
         ))
         assert other.post(
             f"/v1/tool-approvals/{request['id']}/decision",
-            headers=auth(), json={"approve": True},
+            headers=auth(), json={"approve": True, "input_hash": request['input_hash']},
         ).status_code == 404
+
+        mismatch = client.post(
+            f"/v1/tool-approvals/{request['id']}/decision",
+            headers=auth(), json={"approve": True, "input_hash": "0" * 64},
+        )
+        assert mismatch.status_code == 404
 
         decided = client.post(
             f"/v1/tool-approvals/{request['id']}/decision",
-            headers=auth(), json={"approve": True},
+            headers=auth(), json={"approve": True, "input_hash": request['input_hash']},
         )
         assert decided.status_code == 200
         assert await pending_task is True
