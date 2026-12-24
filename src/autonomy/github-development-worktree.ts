@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import type { GitHubDevelopmentWorkspace } from "./github-development-sandbox.js";
 
 const execFile = promisify(nodeExecFile);
-const BRANCH_PATTERN = /^agent\\/issue-(\\d+)-repair$/;
+const BRANCH_PATTERN = /^agent\/issue-(\d+)-repair$/;
 const SHA_PATTERN = /^[a-f0-9]{40}$/i;
 
 export interface GitHubDevelopmentWorktreeOptions {
