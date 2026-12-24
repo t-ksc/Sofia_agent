@@ -19,6 +19,8 @@ from .config import Settings
 from .events import SQLiteRunEventStore
 from .model import create_brain
 from .tools import RegistryToolGateway
+from .recovery import EffectState
+from .supervisor import JobSupervisor
 
 
 class RunRequest(BaseModel):
@@ -77,6 +79,12 @@ class TeamCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     agents: list[TeamAgentRequest] = Field(min_length=1, max_length=32)
     tasks: list[TeamTaskRequest] = Field(min_length=1, max_length=256)
+
+
+class RecoveryAdviceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    effect_state: EffectState = EffectState.UNKNOWN
+    failed_agent_unavailable: bool = False
 
 
 class CapabilityGrantRequest(BaseModel):
@@ -149,6 +157,11 @@ def create_app(
     application.state.capability_registry = grants_registry
     application.state.agent_directory = agent_directory
     application.state.agent_army = agent_army
+    job_supervisor = (
+        JobSupervisor(agent_army.store, agent_directory=agent_directory)
+        if agent_army is not None else None
+    )
+    application.state.job_supervisor = job_supervisor
 
     if gateway is not None and owner_capability_policy is not None:
         grants_registry.attach_policy_provider(
@@ -316,6 +329,31 @@ def create_app(
             "job_ids": list(submission.job_ids),
             "agents": list(submission.delegated_policies),
         }
+
+    @application.post("/v1/jobs/{job_id}/recovery-advice", tags=["agent-army"])
+    async def advise_job_recovery(
+        job_id: str,
+        request: RecoveryAdviceRequest,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        """Return conservative recovery advice; never requeue or execute the job."""
+        authenticate(authorization)
+        if job_supervisor is None:
+            raise HTTPException(status_code=503, detail="Durable AgentArmy job store is not configured")
+        try:
+            proposal = await job_supervisor.advise_recovery(
+                job_id,
+                owner_principal_id=runtime_settings.api_principal_id,
+                effect_state=request.effect_state,
+                # Checkpoint provenance must be verified server-side before resume advice.
+                checkpoint_available=False,
+                failed_agent_unavailable=request.failed_agent_unavailable,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Job not found") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return proposal
 
     @application.get("/v1/teams/{team_id}", tags=["agent-army"])
     async def get_agent_team_status(
