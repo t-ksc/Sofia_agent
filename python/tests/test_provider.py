@@ -201,3 +201,50 @@ def test_provider_marks_missing_usage_as_unknown_not_zero():
         assert captured[0]["cost_currency"] is None
 
     asyncio.run(scenario())
+
+
+def test_brain_run_propagates_owner_run_and_agent_to_provider_usage():
+    from sofia_runtime.brain import SofiaBrain
+    from sofia_runtime.security import ExecutionPolicy
+    from sofia_runtime.tools import RegistryToolGateway, ToolRegistry
+    from sofia_runtime.provider import OpenAICompatiblePlanner
+
+    async def scenario():
+        captured = []
+
+        async def handler(_request):
+            return httpx.Response(200, json={
+                "id": "plan-request",
+                "choices": [{"message": {"content": json.dumps({
+                    "strategy": "empty-plan", "reason": "No tools needed", "steps": [],
+                })}}],
+                "usage": {"prompt_tokens": 8, "completion_tokens": 4, "total_tokens": 12},
+            })
+
+        async def observe(event):
+            captured.append(event)
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        provider = OpenAICompatibleProvider(
+            ModelConfig("test", "https://example.test/v1", "secret", "model"),
+            client=client, on_usage=observe,
+        )
+        brain = SofiaBrain(
+            planner=OpenAICompatiblePlanner(provider),
+            gateway=RegistryToolGateway(
+                registry=ToolRegistry([]), policy=ExecutionPolicy(),
+            ),
+        )
+        try:
+            result = await brain.run(
+                "do nothing", principal_id="owner-7", run_id="run-7", agent_id="agent-9",
+            )
+        finally:
+            await client.aclose()
+        assert result.completed is True
+        assert len(captured) == 1
+        assert captured[0]["principal_id"] == "owner-7"
+        assert captured[0]["run_id"] == "run-7"
+        assert captured[0]["agent_id"] == "agent-9"
+
+    asyncio.run(scenario())
