@@ -121,8 +121,21 @@ class SQLiteJobStore:
         def write() -> dict[str, Any] | None:
             with self._connect() as db:
                 db.execute("BEGIN IMMEDIATE")
-                row = db.execute("SELECT status FROM sofia_jobs WHERE id=?", (job_id,)).fetchone()
-                if row is None or row["status"] != "queued":
+                row = db.execute("SELECT status,lease_expires_at FROM sofia_jobs WHERE id=?", (job_id,)).fetchone()
+                if row is None:
+                    db.rollback()
+                    return None
+                if row["status"] == "running" and row["lease_expires_at"] is not None and row["lease_expires_at"] <= now:
+                    db.execute(
+                        """UPDATE sofia_jobs SET status='failed',updated_at=?,lease_owner=NULL,
+                           lease_expires_at=NULL,
+                           error='Worker lease expired; execution outcome is uncertain. Manual reconciliation required; automatic replay blocked.'
+                           WHERE id=? AND status='running' AND lease_expires_at<=?""",
+                        (now, job_id, now),
+                    )
+                    db.commit()
+                    return None
+                if row["status"] != "queued":
                     db.rollback()
                     return None
                 db.execute(
