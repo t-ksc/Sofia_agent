@@ -22,6 +22,13 @@ class BrowserPage(Protocol):
     async def goto(self, url: str) -> None: ...
     async def click(self, selector: str) -> None: ...
     async def fill(self, selector: str, value: str) -> None: ...
+    async def select(self, selector: str, value: str) -> None: ...
+    async def scroll(self, x: int, y: int) -> None: ...
+    async def press(self, selector: str, key: str) -> None: ...
+    async def back(self) -> None: ...
+    async def forward(self) -> None: ...
+    async def reload(self) -> None: ...
+    async def screenshot(self) -> str: ...
     async def close(self) -> None: ...
 
 
@@ -131,6 +138,35 @@ def create_browser_tools(runtime: BrowserRuntime) -> list[SofiaTool]:
         await state.page(input["page_id"]).fill(input["selector"], input["text"])
         return {"ok": True}
 
+    async def select(input: dict[str, Any], _context: ToolContext) -> Any:
+        await state.page(input["page_id"]).select(input["selector"], input["value"])
+        return {"ok": True}
+
+    async def scroll(input: dict[str, Any], _context: ToolContext) -> Any:
+        x, y = int(input.get("x", 0)), int(input.get("y", 500))
+        if abs(x) > 10_000 or abs(y) > 10_000:
+            raise ValueError("Browser scroll distance exceeds the allowed range")
+        await state.page(input["page_id"]).scroll(x, y)
+        return {"ok": True, "x": x, "y": y}
+
+    async def press(input: dict[str, Any], _context: ToolContext) -> Any:
+        await state.page(input["page_id"]).press(input.get("selector", "body"), input["key"])
+        return {"ok": True}
+
+    async def history_action(input: dict[str, Any], _context: ToolContext) -> Any:
+        page = state.page(input["page_id"])
+        action = input["action"]
+        if action == "back":
+            await page.back()
+        elif action == "forward":
+            await page.forward()
+        else:
+            await page.reload()
+        return {"ok": True, "url": await page.url()}
+
+    async def screenshot(input: dict[str, Any], _context: ToolContext) -> Any:
+        return {"image_base64": await state.page(input["page_id"]).screenshot(), "media_type": "image/png"}
+
     async def close_page(input: dict[str, Any], _context: ToolContext) -> Any:
         page = state.page(input["page_id"])
         await page.close()
@@ -164,6 +200,20 @@ def create_browser_tools(runtime: BrowserRuntime) -> list[SofiaTool]:
                   schema({"page_id": page_id, "selector": selector,
                           "text": {"type": "string", "maxLength": 20_000}},
                          ["page_id", "selector", "text"]), fill, (ToolEffect.BROWSER, ToolEffect.NETWORK)),
+        SofiaTool("browser.select", "Select an option in a page select control.",
+                  schema({"page_id": page_id, "selector": selector, "value": {"type": "string", "maxLength": 4096}},
+                         ["page_id", "selector", "value"]), select, (ToolEffect.BROWSER, ToolEffect.NETWORK)),
+        SofiaTool("browser.scroll", "Scroll the current page by a bounded pixel distance.",
+                  schema({"page_id": page_id, "x": {"type": "integer"}, "y": {"type": "integer"}},
+                         ["page_id"]), scroll, (ToolEffect.BROWSER, ToolEffect.NETWORK)),
+        SofiaTool("browser.press", "Press a keyboard key on a page element.",
+                  schema({"page_id": page_id, "selector": selector, "key": {"type": "string", "minLength": 1, "maxLength": 64}},
+                         ["page_id", "key"]), press, (ToolEffect.BROWSER, ToolEffect.NETWORK)),
+        SofiaTool("browser.history", "Navigate browser history back, forward, or reload.",
+                  schema({"page_id": page_id, "action": {"type": "string", "enum": ["back", "forward", "reload"]}},
+                         ["page_id", "action"]), history_action, (ToolEffect.BROWSER, ToolEffect.NETWORK)),
+        SofiaTool("browser.screenshot", "Capture the current browser page as a PNG image.",
+                  schema({"page_id": page_id}, ["page_id"]), screenshot, (ToolEffect.BROWSER, ToolEffect.NETWORK)),
         SofiaTool("browser.close", "Close a browser page.",
                   schema({"page_id": page_id}, ["page_id"]), close_page, (ToolEffect.BROWSER, ToolEffect.NETWORK)),
         SofiaTool("browser.close_session", "Close the browser session and all pages.",
@@ -195,6 +245,29 @@ class PlaywrightPage:
 
     async def fill(self, selector: str, value: str) -> None:
         await self._page.locator(selector).fill(value, timeout=15_000)
+
+    async def select(self, selector: str, value: str) -> None:
+        await self._page.locator(selector).select_option(value, timeout=15_000)
+
+    async def scroll(self, x: int, y: int) -> None:
+        await self._page.mouse.wheel(x, y)
+
+    async def press(self, selector: str, key: str) -> None:
+        await self._page.locator(selector).press(key, timeout=15_000)
+
+    async def back(self) -> None:
+        await self._page.go_back(wait_until="domcontentloaded", timeout=30_000)
+
+    async def forward(self) -> None:
+        await self._page.go_forward(wait_until="domcontentloaded", timeout=30_000)
+
+    async def reload(self) -> None:
+        await self._page.reload(wait_until="domcontentloaded", timeout=30_000)
+
+    async def screenshot(self) -> str:
+        import base64
+        image = await self._page.screenshot(type="png")
+        return base64.b64encode(image).decode("ascii")
 
     async def close(self) -> None:
         await self._page.close()
