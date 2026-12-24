@@ -1,0 +1,81 @@
+import pytest
+
+from sofia_runtime.army import AgentArmy, AgentSpec, AgentTask
+from sofia_runtime.capabilities import CapabilityGrant, CapabilityPolicy, Effect
+
+
+class FakeStore:
+    def __init__(self):
+        self.records = []
+
+    async def submit(self, task, *, principal_id=None, payload=None):
+        record = {"id": f"job-{len(self.records) + 1}", "task": task,
+                  "principal_id": principal_id, "payload": payload or {}}
+        self.records.append(record)
+        return record
+
+
+@pytest.mark.asyncio
+async def test_team_delegates_only_parent_authority_and_queues_jobs():
+    store = FakeStore()
+    parent = CapabilityPolicy((CapabilityGrant(
+        principal_id="owner", capability="files.read",
+        scopes=frozenset({"project-a"}), effects=frozenset({Effect.READ}),
+    ),))
+    army = AgentArmy(store, max_agents=3, max_tasks_per_team=5)
+    result = await army.create_team(
+        owner_principal_id="owner",
+        parent_policy=parent,
+        agents=(AgentSpec("researcher", "Research", (
+            CapabilityGrant("researcher", "files.read",
+                            frozenset({"project-a"}), frozenset({Effect.READ})),
+        )),),
+        tasks=(AgentTask("researcher", "Inspect project files"),),
+    )
+    assert len(result.job_ids) == 1
+    assert store.records[0]["principal_id"] == "researcher"
+    assert store.records[0]["payload"]["team_id"] == result.team_id
+    assert result.delegated_policies["researcher"].authorize(
+        principal_id="researcher", capability="files.read",
+        scope="project-a", effect=Effect.READ,
+    ).decision.value == "allow"
+
+
+@pytest.mark.asyncio
+async def test_team_rejects_privilege_escalation_before_queueing():
+    store = FakeStore()
+    parent = CapabilityPolicy((CapabilityGrant(
+        "owner", "files.read", frozenset({"project-a"}),
+        frozenset({Effect.READ}),
+    ),))
+    army = AgentArmy(store)
+    with pytest.raises(PermissionError):
+        await army.create_team(
+            owner_principal_id="owner", parent_policy=parent,
+            agents=(AgentSpec("worker", "Worker", (
+                CapabilityGrant("worker", "shell.exec",
+                                frozenset({"*"}), frozenset({Effect.WRITE})),
+            )),),
+            tasks=(AgentTask("worker", "Run arbitrary command"),),
+        )
+    assert store.records == []
+
+
+@pytest.mark.asyncio
+async def test_team_rejects_unknown_agent_and_enforces_limits():
+    store = FakeStore()
+    army = AgentArmy(store, max_agents=1)
+    parent = CapabilityPolicy()
+    with pytest.raises(ValueError):
+        await army.create_team(
+            owner_principal_id="owner", parent_policy=parent,
+            agents=(AgentSpec("worker", "Worker"),),
+            tasks=(AgentTask("missing", "Do work"),),
+        )
+    with pytest.raises(ValueError):
+        await army.create_team(
+            owner_principal_id="owner", parent_policy=parent,
+            agents=(AgentSpec("one", "One"), AgentSpec("two", "Two")),
+            tasks=(AgentTask("one", "Do work"),),
+        )
+    assert store.records == []
