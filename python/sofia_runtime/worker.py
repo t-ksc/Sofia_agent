@@ -257,8 +257,8 @@ class DurableWorker:
                         "army_id": key[0], "agent_id": key[1],
                         "summary": summary[:3000],
                     }
-            if set(report_by_key) != completed_keys:
-                raise ValueError("Checkpoint is missing a report for a completed agent")
+            if not set(report_by_key).issubset(completed_keys):
+                raise ValueError("Checkpoint contains a report for an incomplete agent")
             for identity in plan_identity:
                 key = (identity["army_id"], identity["agent_id"])
                 if key not in completed_keys:
@@ -274,15 +274,21 @@ class DurableWorker:
                 for item in plan_identity
                 if (item["army_id"], item["agent_id"]) in completed_keys
             ][-16:]
-            outcomes = [
-                {
-                    "army_id": report["army_id"],
-                    "agent_id": report["agent_id"],
+            outcomes = []
+            for identity in plan_identity:
+                key = (identity["army_id"], identity["agent_id"])
+                if key not in completed_keys:
+                    continue
+                report = report_by_key.get(key)
+                outcomes.append({
+                    "army_id": key[0],
+                    "agent_id": key[1],
                     "resumed": True,
-                    "result": {"summary": report["summary"], "resumed_from_checkpoint": True},
-                }
-                for report in shared_context
-            ]
+                    "result": (
+                        {"summary": report["summary"], "resumed_from_checkpoint": True}
+                        if report else {"resumed_from_checkpoint": True}
+                    ),
+                })
         for index, step in enumerate(plan["steps"]):
             step_key = (step["army_id"], step["agent_id"])
             if step_key in completed_keys:
