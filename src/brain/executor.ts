@@ -607,7 +607,7 @@ export class SofiaBrain {
     if (!lead) return undefined;
     return {
       ...lead,
-      summary: team.map((member) => "[" + member.role + "] " + member.summary).join("\\n"),
+      summary: team.map((member) => "[" + member.role + "] " + member.summary).join("\n"),
       output: {
         leadRole: lead.role,
         specialists: team.map((member) => ({
