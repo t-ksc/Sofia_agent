@@ -17,7 +17,7 @@ interface CheckpointStore {
   load(id: string): Promise<Checkpoint | undefined>;
 }
 
-class FileCheckpointStore implements CheckpointStore {
+export class EncryptedFileCheckpointStore implements CheckpointStore {
   private readonly directory: string;
 
   constructor(namespace: string, root = path.join(os.tmpdir(), "sofia-agents-checkpoints"), private readonly keyring?: CheckpointKeyRing) {
@@ -86,7 +86,7 @@ export class DurableCheckpointManager implements CheckpointManager {
 
   constructor(runtime: WorkspaceRuntime, namespace: string, keyring?: CheckpointKeyRing) {
     this.local = new RuntimeCheckpointManager(runtime);
-    this.store = new FileCheckpointStore(namespace, undefined, keyring);
+    this.store = new EncryptedFileCheckpointStore(namespace, undefined, keyring);
   }
 
   async create(signal: AbortSignal): Promise<Checkpoint> {
