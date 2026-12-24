@@ -1,4 +1,6 @@
 export { runGitHubDevelopmentAgent } from "./autonomy/github-development-agent.js";
+export { createGitHubDevelopmentCheckRunner } from "./autonomy/github-development-sandbox.js";
+export type { GitHubDevelopmentCheckRunnerOptions, GitHubDevelopmentWorkspace } from "./autonomy/github-development-sandbox.js";
 export type {
   GitHubDevelopmentAdapters,
   GitHubDevelopmentEvidence,
