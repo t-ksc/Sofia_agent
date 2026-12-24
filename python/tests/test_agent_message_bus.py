@@ -72,6 +72,19 @@ class AgentMessageBusTests(unittest.TestCase):
                 )
                 self.assertEqual(result, [])
 
+    def test_database_sender_column_cannot_override_signed_sender(self):
+        self.send()
+        import sqlite3
+        with sqlite3.connect(self.database) as db:
+            db.execute(
+                "UPDATE sofia_agent_messages SET sender_id=?",
+                ("agent-b",),
+            )
+        self.assertEqual(self.bus.receive(
+            tenant_id="tenant-1", army_id="army-1", run_id="run-1",
+            sender_id="agent-b", recipient_id="agent-b",
+        ), [])
+
     def test_keyring_secret_loader_accepts_base64_and_rejects_unknown_fields(self):
         encoded = base64.b64encode(b"x" * 32).decode("ascii")
         loaded = keyring_from_json(json.dumps({
