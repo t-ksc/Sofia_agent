@@ -126,3 +126,38 @@ def test_execution_plan_rejects_missing_child_and_cycles():
     cyclic = definition("cycle", children=["cycle"])
     with pytest.raises(ValueError, match="cycle"):
         build_execution_plan("cycle", {"cycle": cyclic})
+
+
+
+def test_execution_plan_preserves_nested_army_limits_and_hierarchy():
+    grandchild = definition("grandchild")
+    grandchild.max_concurrency = 2
+    grandchild.budget_units = 300
+
+    child = definition("child", children=["grandchild"])
+    child.max_concurrency = 3
+    child.budget_units = 400
+
+    parent = definition("parent", children=["child"])
+    parent.max_concurrency = 5
+    parent.budget_units = 500
+
+    plan = build_execution_plan(
+        "parent",
+        {"parent": parent, "child": child, "grandchild": grandchild},
+    )
+
+    assert plan["max_concurrency"] == 5  # backward-compatible root limit
+    assert plan["army_limits"] == {
+        "parent": {"max_concurrency": 5, "budget_units": 500, "depth": 0},
+        "child": {"max_concurrency": 3, "budget_units": 400, "depth": 1},
+        "grandchild": {"max_concurrency": 2, "budget_units": 300, "depth": 2},
+    }
+    assert [
+        (step["army_id"], step["parent_army_id"], step["depth"])
+        for step in plan["steps"]
+    ] == [
+        ("parent", None, 0),
+        ("child", "parent", 1),
+        ("grandchild", "child", 2),
+    ]
