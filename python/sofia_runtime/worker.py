@@ -33,6 +33,7 @@ class DurableWorker:
         army_max_agents: int = 4096,
         army_max_graph: int = 1024,
         army_max_budget_units: int = 100_000_000,
+        army_scheduler_max_concurrency: int = 4,
     ) -> None:
         if lease_seconds <= 0:
             raise ValueError("lease_seconds must be positive")
@@ -54,6 +55,9 @@ class DurableWorker:
         self.army_max_agents = army_max_agents
         self.army_max_graph = army_max_graph
         self.army_max_budget_units = army_max_budget_units
+        if not 1 <= army_scheduler_max_concurrency <= 64:
+            raise ValueError("army_scheduler_max_concurrency must be between 1 and 64")
+        self.army_scheduler_max_concurrency = army_scheduler_max_concurrency
 
 
     async def _run_army(self, job: dict[str, Any], cancelled: asyncio.Event) -> dict[str, Any]:
@@ -262,6 +266,7 @@ class DurableWorker:
     async def run_once(self) -> dict[str, Any] | None:
         job = await self.store.claim_next(
             worker_id=self.worker_id, lease_seconds=self.lease_seconds,
+            max_running_per_army=self.army_scheduler_max_concurrency,
         )
         if job is None:
             return None
