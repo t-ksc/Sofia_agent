@@ -126,3 +126,32 @@ or revoked identities. API and Worker must share the same durable
 `agents.sqlite3` file. This enforcement is opt-in at Worker composition time;
 hosts that omit the directory do not get lifecycle enforcement and must not be
 treated as production-ready for Agent Army workloads.
+
+
+## Hierarchical Agent Team Orchestration
+
+`AgentSpec.parent_agent_id` defines a directed team hierarchy. Team creation
+requires exactly one root leader, validates that every member descends from that
+leader, and rejects missing parents and cycles. The directory stores team and
+parent relationships in SQLite; schema migration adds these columns to existing
+agent databases without replacing the table.
+
+`AgentArmy.create_team` registers the entire hierarchy in one SQLite
+transaction before submitting the team's jobs through the existing atomic
+`SQLiteJobStore.submit_many` operation. Team progress is computed from durable
+job states and grouped by the trusted agent identity embedded in orchestration
+metadata. `SQLiteJobStore.list_team` retrieves the full team job set rather
+than relying on the general recent-jobs limit.
+
+When an `AgentArmy` is injected into `create_app`, authenticated clients can
+create teams through `POST /v1/teams` and inspect progress through
+`GET /v1/teams/{team_id}`. The API and Army must share the same persistent
+agent directory; the Army must also use the intended durable job store. Requested
+agent capabilities are delegated only as a subset of the trusted owner policy.
+
+This stage provides hierarchy and progress tracking, not dependency-aware task
+scheduling or automatic result synthesis by the team leader. Those require a
+separate scheduler/aggregator stage. If job insertion fails after identity
+registration, the directory may retain inactive team-member records; a future
+cross-store orchestration transaction or reconciliation job should clean these
+up safely.
