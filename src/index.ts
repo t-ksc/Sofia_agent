@@ -1,3 +1,5 @@
+export { createOwnerOnlyDevelopmentService } from "./autonomy/github-development-owner-gate.js";
+export type { OwnerOnlyDevelopmentOptions, OwnerOnlyDevelopmentRuntime, SofiaAuthenticatedPrincipal } from "./autonomy/github-development-owner-gate.js";
 export { runGitHubDevelopmentAgent } from "./autonomy/github-development-agent.js";
 export { createGitHubDevelopmentCheckRunner } from "./autonomy/github-development-sandbox.js";
 export { createGitHubDevelopmentWorktreeResolver } from "./autonomy/github-development-worktree.js";
