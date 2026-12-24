@@ -402,7 +402,7 @@ def test_army_rework_uses_nested_identity_and_preserves_agent_attribution(tmp_pa
         assert rework_calls[0]["principal_id"] == "owner"
         assert rework_calls[0]["run_id"] == f"{job['id']}:army:rework:0"
 
-        metrics = SQLiteArmyMetricsStore(str(tmp_path / "jobs.sqlite3"))
+        metrics = SQLiteArmyMetricsStore(str(tmp_path / "armies.sqlite3"))
         child_metrics = await metrics.summary(owner_id="owner", army_id="child")
         child_lead = next(row for row in child_metrics if row["agent_id"] == "child-lead")
         assert child_lead["attempts"] == 1
