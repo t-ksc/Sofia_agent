@@ -144,6 +144,7 @@ class SofiaBrain:
                         raise ValueError("Agent step limit exceeded")
                     await emit(BrainState.EXECUTING, strategy=plan.strategy, replan_count=replans)
                     failure: dict[str, Any] | None = None
+                    visual_replan = False
                     for step in plan.steps:
                         if cancellation.is_set():
                             raise asyncio.CancelledError("Brain run cancelled")
@@ -196,11 +197,62 @@ class SofiaBrain:
                                 },
                                 "replan_count": replans,
                             }
+                        # Inspect screenshots inline; never persist image bytes in the transcript.
+                        if step.call.tool == "browser.screenshot" and observation["ok"]:
+                            screenshot_data = observation.get("data")
+                            observer = getattr(self.planner, "inspect_screenshot", None)
+                            if isinstance(screenshot_data, dict) and callable(observer):
+                                image_base64 = screenshot_data.get("image_base64")
+                                media_type = screenshot_data.get("media_type", "image/png")
+                                if isinstance(image_base64, str):
+                                    try:
+                                        visual = await _await_or_cancel(
+                                            observer(image_base64, media_type=media_type), cancellation,
+                                        )
+                                        observation["visual_observation"] = str(visual)[:8000]
+                                    except asyncio.CancelledError:
+                                        raise
+                                    except Exception as exc:
+                                        observation["visual_observation_error"] = type(exc).__name__
+                                observation["data"] = {
+                                    "media_type": media_type,
+                                    "image_inspected": "visual_observation" in observation,
+                                }
+                                visual_replan = True
                         observations.append(observation)
                         if not observation["ok"]:
                             failure = observation
                             break
                         known.add(step.id)
+                        if visual_replan:
+                            break
+                    if visual_replan:
+                        if replans >= max(0, min(self.limits.max_replans, 5)):
+                            await emit(BrainState.FAILED, failure="visual_replan_limit",
+                                       replan_count=replans)
+                            return BrainRunResult(
+                                rid, BrainState.FAILED, False,
+                                "Visual observation received but the replanning budget is exhausted",
+                                observations,
+                            )
+                        replans += 1
+                        await emit(BrainState.PLANNING, recovery=True,
+                                   recovery_reason="visual_observation", replan_count=replans)
+                        visual_task = (
+                            f"Original task:\\n{task}\\n\\n"
+                            "A browser screenshot was captured and inspected. Continue from the "
+                            "current browser state using the visual evidence below. Do not repeat "
+                            "completed steps or side effects. Completed step IDs: "
+                            f"{sorted(known)}. Latest visual observation: "
+                            f"{json.dumps(observations[-1].get('visual_observation', observations[-1].get('visual_observation_error')), ensure_ascii=False)}. "
+                            "If visual inspection failed, use browser.observe before acting. "
+                            "Use only tools in the supplied catalog; all calls remain subject to "
+                            "normal authorization and approval."
+                        )
+                        plan = await _await_or_cancel(
+                            self.planner.plan(visual_task, available_tools=available_tools), cancellation,
+                        )
+                        continue
                     if failure is None:
                         if self.verifier is None:
                             break
