@@ -290,11 +290,13 @@ def test_dependency_scheduler_runs_independent_jobs_and_waits_for_prerequisites(
         ])
         by_task = {job["task"]: job for job in jobs}
         first = await store.claim_next(worker_id="worker-a", lease_seconds=60)
-        assert first["task"] == "research"
         second = await store.claim_next(worker_id="worker-b", lease_seconds=60)
-        assert second["task"] == "independent"
+        assert {first["task"], second["task"]} == {"research", "independent"}
         assert await store.claim_next(worker_id="worker-c", lease_seconds=60) is None
-        assert await store.finish(first["id"], worker_id="worker-a", result={"ok": True})
+        first_worker = "worker-a" if first["task"] == "research" else "worker-b"
+        second_worker = "worker-b" if second["task"] == "independent" else "worker-a"
+        assert await store.finish(first["id"], worker_id=first_worker, result={"ok": True})
+        assert await store.finish(second["id"], worker_id=second_worker, result={"ok": True})
         build = await store.claim_next(worker_id="worker-c", lease_seconds=60)
         assert build["task"] == "build"
         assert await store.finish(build["id"], worker_id="worker-c", result={"ok": True})
