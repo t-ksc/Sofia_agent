@@ -34,6 +34,7 @@ class DurableWorker:
         army_max_graph: int = 1024,
         army_max_budget_units: int = 100_000_000,
         army_scheduler_max_concurrency: int = 4,
+        army_scheduler_budget_capacity_units: int = 100_000_000,
     ) -> None:
         if lease_seconds <= 0:
             raise ValueError("lease_seconds must be positive")
@@ -58,6 +59,9 @@ class DurableWorker:
         if not 1 <= army_scheduler_max_concurrency <= 64:
             raise ValueError("army_scheduler_max_concurrency must be between 1 and 64")
         self.army_scheduler_max_concurrency = army_scheduler_max_concurrency
+        if not 1 <= army_scheduler_budget_capacity_units <= 100_000_000:
+            raise ValueError("army_scheduler_budget_capacity_units must be between 1 and 100000000")
+        self.army_scheduler_budget_capacity_units = army_scheduler_budget_capacity_units
 
 
     async def _run_army(self, job: dict[str, Any], cancelled: asyncio.Event) -> dict[str, Any]:
@@ -90,6 +94,15 @@ class DurableWorker:
             army_id, definitions, max_agents=self.army_max_agents,
             max_budget_units=self.army_max_budget_units,
         )
+        payload_policy = payload.get("scheduler_army_limits")
+        if payload_policy is not None and payload_policy != plan["army_limits"]:
+            raise RuntimeError("Army definitions changed after submission; submit a new job to refresh scheduler policy")
+        reserved_budget = payload.get("scheduler_budget_units")
+        if (
+            isinstance(reserved_budget, int) and not isinstance(reserved_budget, bool)
+            and plan["budget_units"] > reserved_budget
+        ):
+            raise RuntimeError("Expanded Army budget exceeds the budget reserved at submission")
         checkpoint = job.get("checkpoint") or {}
         if checkpoint.get("army_id") not in (None, army_id):
             raise ValueError("Persisted Army checkpoint does not match the requested Army")
@@ -267,6 +280,7 @@ class DurableWorker:
         job = await self.store.claim_next(
             worker_id=self.worker_id, lease_seconds=self.lease_seconds,
             max_running_per_army=self.army_scheduler_max_concurrency,
+            max_reserved_budget_units=self.army_scheduler_budget_capacity_units,
         )
         if job is None:
             return None
