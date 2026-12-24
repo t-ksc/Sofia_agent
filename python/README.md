@@ -57,11 +57,13 @@ service that intentionally runs this migration target:
    `SOFIA_MODEL_API_KEY`, and `SOFIA_MODEL_NAME`.
 4. Set `SOFIA_WORKER_ENABLED=true` only when the Brain and Tool Gateway are
    configured. Set `SOFIA_TOOL_ROOT` only to the intended project root.
-5. For browser automation, configure `SOFIA_BROWSER_PROXY_URL` to an actual
-   SSRF-resistant egress proxy and set `SOFIA_BROWSER_EGRESS_PROXY_VERIFIED=true`
-   only after verifying DNS pinning, redirect checks, CONNECT destinations, and
-   private/metadata address blocking at the proxy. The container installs Playwright
-   and Chromium; it does not provide or certify the egress proxy.
+5. For browser automation, set `SOFIA_ALLOW_BROWSER=true`,
+   `SOFIA_ALLOW_NETWORK=true`, and a restrictive `SOFIA_ALLOWED_HOSTS` list;
+   configure `SOFIA_BROWSER_PROXY_URL` to an actual SSRF-resistant egress proxy
+   and set `SOFIA_BROWSER_EGRESS_PROXY_VERIFIED=true` only after verifying DNS
+   pinning, redirect checks, CONNECT destinations, and private/metadata address
+   blocking at the proxy. The container installs Playwright and Chromium; it does
+   not provide or certify the egress proxy.
 6. Confirm `GET /ready` reports `ready: true` and inspect its component statuses.
    Railway's configured health check uses `/health` for liveness; it is not a
    substitute for the readiness response.
