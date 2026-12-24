@@ -144,6 +144,7 @@ def test_patch_proposal_api_binds_exact_artifact_before_approval(tmp_path):
     assert bound.status_code == 201
     assert bound.json()["status"] == "awaiting_owner_approval"
     assert bound.json()["applied"] is False
+    assert bound.json()["artifact"]["edits"][0]["path"] == "src/new_module.py"
     assert len(bound.json()["artifact_sha256"]) == 64
 
     approved = client.post(
