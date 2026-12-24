@@ -11,12 +11,17 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .brain import PlanVerifier
 from .config import Settings
-from .events import SQLiteRunEventStore
+from .jobs import SQLiteJobStore
 from .model import create_brain
 from .tools import RegistryToolGateway
 
 
 class RunRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    task: str = Field(min_length=1, max_length=20_000)
+
+
+class JobSubmitRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     task: str = Field(min_length=1, max_length=20_000)
 
@@ -27,56 +32,42 @@ def create_app(
     gateway: RegistryToolGateway | None = None,
     brain: Any | None = None,
     verifier: PlanVerifier | None = None,
-    event_store: SQLiteRunEventStore | None = None,
+    job_store: SQLiteJobStore | None = None,
 ) -> FastAPI:
-    """Build an API; execution is unavailable until an explicit gateway and auth secret exist."""
+    """Build the authenticated API and durable owner-scoped job queue."""
     runtime_settings = settings or Settings()
-    run_events = event_store or SQLiteRunEventStore(
-        str(Path(runtime_settings.state_dir) / "run-events.sqlite3")
-    )
-
-    async def persist_brain_event(event: dict[str, Any]) -> None:
-        # The owner comes from authenticated server configuration, never event data.
-        run_id = event.get("run_id")
-        if not isinstance(run_id, str) or not run_id:
-            raise ValueError("Brain event is missing its run_id")
-        await run_events.append(
-            run_id, principal_id=runtime_settings.api_principal_id, event=event,
-        )
-
     composed_brain = brain
     if composed_brain is None and gateway is not None and runtime_settings.model_is_configured:
-        composed_brain = create_brain(
-            runtime_settings, gateway, verifier=verifier, on_event=persist_brain_event,
-        )
-    elif composed_brain is not None:
-        # Preserve an injected Brain's observer while adding durable event persistence.
-        previous_observer = getattr(composed_brain, "on_event", None)
+        composed_brain = create_brain(runtime_settings, gateway, verifier=verifier)
 
-        async def combined_observer(event: dict[str, Any]) -> None:
-            if previous_observer is not None:
-                await previous_observer(event)
-            await persist_brain_event(event)
-
-        if hasattr(composed_brain, "on_event"):
-            composed_brain.on_event = combined_observer
-
+    store = job_store or SQLiteJobStore(str(Path(runtime_settings.state_dir) / "jobs.sqlite3"))
     application = FastAPI(title="Sofia Agent", version="0.4.0")
     application.state.settings = runtime_settings
     application.state.gateway = gateway
     application.state.brain = composed_brain
-    application.state.run_events = run_events
+    application.state.job_store = store
 
-    def authenticate(authorization: str | None) -> None:
+    def authenticated_principal(authorization: str | None) -> str:
         expected = runtime_settings.api_bearer_token.get_secret_value()
         if not expected:
             raise HTTPException(status_code=503, detail="API execution is not configured")
         scheme, _, supplied = (authorization or "").partition(" ")
         if scheme.lower() != "bearer" or not supplied or not hmac.compare_digest(supplied, expected):
             raise HTTPException(
-                status_code=401, detail="Unauthorized",
+                status_code=401,
+                detail="Unauthorized",
                 headers={"WWW-Authenticate": "Bearer"},
             )
+        return runtime_settings.api_principal_id
+
+    async def owned_job(job_id: str, principal_id: str) -> dict[str, Any]:
+        try:
+            job = await store.get(job_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Job not found") from None
+        if job.get("principal_id") != principal_id:
+            raise HTTPException(status_code=404, detail="Job not found")
+        return job
 
     @application.get("/health", tags=["system"])
     async def health() -> dict[str, str]:
@@ -101,28 +92,49 @@ def create_app(
         request: RunRequest,
         authorization: str | None = Header(default=None),
     ) -> dict[str, Any]:
-        authenticate(authorization)
+        principal_id = authenticated_principal(authorization)
         if gateway is None or composed_brain is None:
             raise HTTPException(status_code=503, detail="Brain and Tool Gateway are not ready")
-        result = await composed_brain.run(
-            request.task,
-            principal_id=runtime_settings.api_principal_id,
-        )
+        result = await composed_brain.run(request.task, principal_id=principal_id)
         return asdict(result)
 
-    @application.get("/v1/runs/{run_id}/events", tags=["agent"])
-    async def list_run_events(
-        run_id: str,
+    @application.post("/v1/jobs", status_code=202, tags=["jobs"])
+    async def submit_job(
+        request: JobSubmitRequest,
         authorization: str | None = Header(default=None),
-        after: int = Query(default=0, ge=0),
-        limit: int = Query(default=100, ge=1, le=200),
     ) -> dict[str, Any]:
-        authenticate(authorization)
-        events = await run_events.list(
-            run_id, principal_id=runtime_settings.api_principal_id,
-            after=after, limit=limit,
-        )
-        return {"run_id": run_id, "events": events}
+        """Persist a task for a separately composed DurableWorker to execute."""
+        principal_id = authenticated_principal(authorization)
+        return await store.submit(request.task, principal_id=principal_id)
+
+    @application.get("/v1/jobs", tags=["jobs"])
+    async def list_jobs(
+        authorization: str | None = Header(default=None),
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> dict[str, Any]:
+        principal_id = authenticated_principal(authorization)
+        return {"jobs": await store.list(principal_id=principal_id, limit=limit)}
+
+    @application.get("/v1/jobs/{job_id}", tags=["jobs"])
+    async def get_job(
+        job_id: str,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal_id = authenticated_principal(authorization)
+        return await owned_job(job_id, principal_id)
+
+    @application.delete("/v1/jobs/{job_id}", tags=["jobs"])
+    async def cancel_job(
+        job_id: str,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal_id = authenticated_principal(authorization)
+        job = await owned_job(job_id, principal_id)
+        if job["status"] in {"completed", "failed", "cancelled"}:
+            raise HTTPException(status_code=409, detail="Job is already terminal")
+        if not await store.cancel(job_id, principal_id=principal_id):
+            raise HTTPException(status_code=409, detail="Job could not be cancelled")
+        return await store.get(job_id)
 
     return application
 
