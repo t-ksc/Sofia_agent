@@ -18,6 +18,7 @@ class AgentSpec:
     role: str
     capabilities: tuple[CapabilityGrant, ...] = ()
     parent_agent_id: str | None = None
+    labels: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,6 +98,8 @@ class AgentArmy:
         for agent in agent_list:
             if not agent.agent_id.strip() or not agent.role.strip():
                 raise ValueError("each agent needs an ID and role")
+            if any(not label.strip() for label in agent.labels):
+                raise ValueError("agent labels must not be empty")
             if agent.agent_id == owner or agent.agent_id in by_id:
                 raise ValueError("agent IDs must be unique and distinct from the owner")
             by_id[agent.agent_id] = agent
@@ -212,21 +215,27 @@ class AgentArmy:
                 if identity:
                     loads[identity] = loads.get(identity, 0) + 1
         resolved_tasks: list[tuple[AgentTask, str]] = []
-        candidates = tuple(AgentCandidate(agent_id=item.agent_id, role=item.role) for item in agent_list)
+        candidates = tuple(AgentCandidate(
+            agent_id=item.agent_id, role=item.role, labels=frozenset(item.labels),
+        ) for item in agent_list)
         for task in task_list:
-            selected_id = task.agent_id
-            if not selected_id:
-                selection = self.scheduler.select(
-                    candidates=candidates,
-                    policies=delegated,
-                    loads=loads,
-                    scope=task.capability_scope,
-                    required_capabilities=task.required_capabilities,
-                    required_effects=task.required_effects,
-                    preferred_role=task.preferred_role,
-                    max_agent_load=task.max_agent_load,
+            eligible_candidates = candidates
+            if task.agent_id:
+                eligible_candidates = tuple(
+                    candidate for candidate in candidates if candidate.agent_id == task.agent_id
                 )
-                selected_id = selection.agent_id
+            selection = self.scheduler.select(
+                candidates=eligible_candidates,
+                policies=delegated,
+                loads=loads,
+                scope=task.capability_scope,
+                required_capabilities=task.required_capabilities,
+                required_effects=task.required_effects,
+                required_labels=task.required_labels,
+                preferred_role=task.preferred_role if not task.agent_id else None,
+                max_agent_load=task.max_agent_load,
+            )
+            selected_id = selection.agent_id
             resolved_tasks.append((task, selected_id))
             loads[selected_id] = loads.get(selected_id, 0) + 1
 
