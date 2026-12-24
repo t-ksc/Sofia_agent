@@ -158,6 +158,10 @@ class RegistryToolGateway:
                     capability_effects.add(Effect.DESTRUCTIVE)
                 if ToolEffect.WRITE in effects or ToolEffect.SHELL in effects:
                     capability_effects.add(Effect.WRITE)
+                if ToolEffect.BROWSER in effects or (
+                    ToolEffect.NETWORK in effects and name not in {"browser.goto", "browser.navigate"}
+                ):
+                    capability_effects.add(Effect.EXTERNAL)
                 if not capability_effects:
                     capability_effects.add(Effect.READ)
                 decisions = [
