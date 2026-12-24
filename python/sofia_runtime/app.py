@@ -601,7 +601,9 @@ def create_app(
         """Bind a validated immutable patch artifact to an owner's proposed task."""
         principal_id = authenticated_principal(authorization)
         try:
-            digest = PatchProposalValidator().digest(body.artifact)
+            patch_validator = PatchProposalValidator()
+            normalized_artifact = patch_validator.validate(body.artifact)
+            digest = patch_validator.digest(body.artifact)
             await get_development_store().bind_patch_proposal(
                 task_id,
                 owner_id=principal_id,
@@ -610,6 +612,7 @@ def create_app(
             return {
                 "task_id": task_id,
                 "artifact_sha256": digest,
+                "artifact": normalized_artifact,
                 "status": "awaiting_owner_approval",
                 "applied": False,
             }
