@@ -416,3 +416,93 @@ def test_army_budget_meters_brain_invocations_and_records_usage(tmp_path) -> Non
         }
 
     asyncio.run(scenario())
+
+
+def test_durable_worker_routes_army_agents_through_allowlisted_brain_profiles(tmp_path) -> None:
+    from sofia_runtime.army import ArmyAgent, ArmyDefinition, SQLiteArmyStore
+    from sofia_runtime.worker import DurableWorker
+
+    class ProfileBrain:
+        def __init__(self, name, gateway):
+            self.name = name
+            self.gateway = gateway
+            self.calls = []
+
+        async def run(self, task, *, principal_id=None, run_id=None, cancelled=None):
+            self.calls.append((task, principal_id, run_id))
+            return {
+                "completed": True,
+                "summary": '{"status":"complete","findings":"Reviewed","rework_agent_ids":[]}',
+                "profile": self.name,
+            }
+
+    async def scenario():
+        jobs = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        armies = SQLiteArmyStore(str(tmp_path / "armies.sqlite3"))
+        await armies.create("owner", ArmyDefinition(
+            id="profile-army", name="Profile Army", commander_agent_id="lead",
+            agents=[
+                ArmyAgent(id="lead", name="Lead", role="commander", objective="Review"),
+                ArmyAgent(id="researcher", name="Researcher", role="researcher",
+                          objective="Research", model_profile="research"),
+            ],
+        ))
+        shared_gateway = object()
+        default_brain = ProfileBrain("default", shared_gateway)
+        research_brain = ProfileBrain("research", shared_gateway)
+        job = await jobs.submit(
+            "Research and review", principal_id="owner",
+            payload={"kind": "army_execution", "army_id": "profile-army"},
+        )
+        worker = DurableWorker(
+            jobs, default_brain, worker_id="profile-worker", lease_seconds=3,
+            heartbeat_interval=0.5, army_store=armies,
+            brain_resolver={"default": default_brain, "research": research_brain}.get,
+        )
+        outcome = await worker.run_once()
+        assert outcome and outcome["state"] == "finished"
+        assert len(default_brain.calls) == 2  # commander plus root supervision
+        assert len(research_brain.calls) == 1
+        assert research_brain.calls[0][2] == f"{job['id']}:army:1"
+
+    asyncio.run(scenario())
+
+
+def test_durable_worker_rejects_model_profile_with_different_tool_gateway(tmp_path) -> None:
+    from sofia_runtime.army import ArmyAgent, ArmyDefinition, SQLiteArmyStore
+    from sofia_runtime.worker import DurableWorker
+
+    class GatewayBrain(_FakeBrain):
+        def __init__(self, gateway):
+            super().__init__()
+            self.gateway = gateway
+
+    async def scenario():
+        jobs = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        armies = SQLiteArmyStore(str(tmp_path / "armies.sqlite3"))
+        await armies.create("owner", ArmyDefinition(
+            id="isolated-army", name="Isolated Army", commander_agent_id="lead",
+            agents=[
+                ArmyAgent(id="lead", name="Lead", role="commander", objective="Lead"),
+                ArmyAgent(id="worker", name="Worker", role="builder", objective="Build",
+                          model_profile="untrusted-profile"),
+            ],
+        ))
+        default_brain = GatewayBrain(object())
+        alternate_brain = GatewayBrain(object())
+        job = await jobs.submit(
+            "Build safely", principal_id="owner",
+            payload={"kind": "army_execution", "army_id": "isolated-army"},
+        )
+        worker = DurableWorker(
+            jobs, default_brain, worker_id="isolation-worker", lease_seconds=3,
+            heartbeat_interval=0.5, army_store=armies,
+            brain_resolver={"untrusted-profile": alternate_brain}.get,
+        )
+        outcome = await worker.run_once()
+        persisted = await jobs.get(job["id"])
+        assert outcome and outcome["state"] == "failed"
+        assert persisted["status"] == "failed"
+        assert "same authorized tool gateway" in persisted["error"]
+
+    asyncio.run(scenario())
