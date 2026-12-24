@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from .development_patches import PatchProposalError, PatchProposalValidator
+from .development_patches import PatchProposalValidator
 
 
 class IsolatedPatchApplyError(RuntimeError):
