@@ -97,3 +97,41 @@ test("Army coordinator rejects execution beyond its bounded member limit", async
   const service = new ArmyRunService(armies, new MemoryRuns(), runtime);
   await assert.rejects(() => service.start("owner-1", "large", "Do work"), /execution limit of 8/);
 });
+
+test("Army coordinator recovers a queued parent run after process restart", async () => {
+  const armies = new ArmyService(new MemoryArmies());
+  const created = await armies.create("owner-1", {
+    id: "recoverable", name: "Recoverable", commanderAgentId: "lead",
+    agents: [{ id: "lead", role: "commander", name: "Lead", objective: "Resume work", capabilityLabels: [] }],
+  });
+  const repository = new MemoryRuns();
+  const now = new Date().toISOString();
+  const pending: ArmyRunRecord = {
+    id: "parent-run", ownerId: "owner-1", armyId: created.id,
+    armySnapshot: structuredClone(created), task: "Continue safely",
+    status: "queued", currentAgentIndex: 0, reports: [], version: 1,
+    createdAt: now, updatedAt: now,
+  };
+  await repository.create(pending);
+  const jobs = new Map<string, JobRecord>();
+  const runtime = {
+    submit: async (input: { task: string; ownerKeyId?: string; sessionKey?: string }) => {
+      const id = "recovered-child";
+      const job = {
+        id, status: "completed", task: input.task, ownerKeyId: input.ownerKeyId,
+        sessionKey: input.sessionKey, createdAt: now, updatedAt: now, result: report(),
+      } as JobRecord;
+      jobs.set(id, job);
+      return job;
+    },
+    get: async (id: string) => jobs.get(id),
+    list: async () => [...jobs.values()],
+    cancel: async () => true,
+    resume: async (id: string) => jobs.get(id)!,
+  } as unknown as JobRuntime;
+  const service = new ArmyRunService(armies, repository, runtime);
+  await service.recover();
+  const completed = await waitFor(service, "owner-1", pending.id, "completed");
+  assert.equal(completed.reports.length, 1);
+  assert.equal(completed.reports[0]?.jobId, "recovered-child");
+});
