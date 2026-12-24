@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,7 @@ from sofia_runtime.development_patch_applier import (
     IsolatedPatchApplier,
     IsolatedPatchApplyError,
 )
+from sofia_runtime.development_patches import PatchProposalValidator
 
 
 def test_applies_create_update_delete_only_in_disposable_copy(tmp_path):
@@ -213,14 +215,25 @@ async def test_apply_from_ledger_uses_owner_approval_and_workspace_validator(tmp
     source.mkdir()
     (source / "module.py").write_text("VALUE = 1\\n", encoding="utf-8")
     store = DevelopmentTaskStore(str(tmp_path / "ledger.sqlite3"))
+    expected = hashlib.sha256(b"VALUE = 1\\n").hexdigest()
+    artifact = {"edits": [{
+        "operation": "update", "path": "module.py",
+        "expected_sha256": expected, "content": "VALUE = 2\\n",
+    }]}
+    normalized = PatchProposalValidator().validate(artifact)
+    artifact_digest = hashlib.sha256(json.dumps(
+        normalized, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+    ).encode("utf-8")).hexdigest()
     task = await store.propose(
         owner_id="owner-1",
         source="patch-proposal",
         title="Update module",
         description="Apply a structured patch in a disposable copy.",
     )
+    await store.bind_patch_proposal(
+        task["id"], owner_id="owner-1", artifact_sha256=artifact_digest,
+    )
     await store.approve(task["id"], owner_id="owner-1", approved_by="owner-1")
-    expected = hashlib.sha256(b"VALUE = 1\\n").hexdigest()
     observed = {}
 
     class ValidationExecutor:
@@ -232,8 +245,7 @@ async def test_apply_from_ledger_uses_owner_approval_and_workspace_validator(tmp
 
     result = await IsolatedPatchApplier().apply_from_ledger(
         source,
-        {"edits": [{"operation": "update", "path": "module.py",
-                    "expected_sha256": expected, "content": "VALUE = 2\\n"}]},
+        artifact,
         task_store=store,
         validation_executor=ValidationExecutor(),
         owner_id="owner-1",
