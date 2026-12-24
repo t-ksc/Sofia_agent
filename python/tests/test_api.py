@@ -481,9 +481,9 @@ def test_army_execution_is_queued_owner_scoped_and_runs_through_brain(tmp_path):
     job_id = queued.json()["id"]
     assert queued.json()["payload"] == {
         "kind": "army_execution", "army_id": "army-one",
-        "scheduler_max_concurrency": 3, "scheduler_budget_units": 5000,
+        "scheduler_max_concurrency": 4, "scheduler_budget_units": 1000,
         "scheduler_army_limits": {"army-one": {
-            "max_concurrency": 3, "budget_units": 5000, "depth": 0,
+            "max_concurrency": 4, "budget_units": 1000, "depth": 0,
         }},
         "army_definition_version": 1,
     }
