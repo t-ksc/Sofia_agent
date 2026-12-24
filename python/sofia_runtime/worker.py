@@ -131,10 +131,26 @@ class DurableWorker:
         if allocation_request is not None:
             if not isinstance(allocation_request, dict):
                 raise ValueError("Army allocation payload must be an object")
+            allocation_metrics: list[dict[str, Any]] = []
+            try:
+                if self.army_metrics_store is None:
+                    self.army_metrics_store = SQLiteArmyMetricsStore(self.army_store.database)
+                for metric_army_id in definitions:
+                    rows = await self.army_metrics_store.summary(
+                        owner_id=principal_id, army_id=metric_army_id,
+                    )
+                    allocation_metrics.extend(
+                        {"army_id": metric_army_id, **row} for row in rows
+                    )
+            except Exception:
+                # Historical metrics are optional; preserve deterministic plan-order fallback.
+                logger.exception("Could not load Agent Army metrics for allocation")
+                allocation_metrics = []
             allocation = build_agent_allocation(
                 plan["steps"],
                 allocation_request.get("task_type"),
                 max_agents=allocation_request.get("max_agents", 16),
+                metrics=allocation_metrics,
             )
             plan["steps"] = allocation["steps"]
             plan["allocation"] = {
