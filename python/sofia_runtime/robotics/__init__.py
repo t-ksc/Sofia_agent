@@ -14,6 +14,7 @@ from sofia_runtime.robotics.contracts import (
 from sofia_runtime.robotics.events import RoboticsEvent, RoboticsEventBus, RoboticsEventType
 from sofia_runtime.robotics.missions import MissionRecord, MissionState
 from sofia_runtime.robotics.safety import SafetyAssessment, SafetyDecision
+from sofia_runtime.robotics.runtime import RoboticsRuntime
 
 __all__ = [
     "MissionRecord",
@@ -26,6 +27,7 @@ __all__ = [
     "RoboticsEvent",
     "RoboticsEventBus",
     "RoboticsEventType",
+    "RoboticsRuntime",
     "SafetyAssessment",
     "SafetyDecision",
 ]
