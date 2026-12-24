@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Header, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from .brain import PlanVerifier
 from .agent_directory import SQLiteAgentDirectory
@@ -73,7 +73,7 @@ class TeamTaskRequest(BaseModel):
     required_effects: list[Effect] = Field(default_factory=list, max_length=4)
     preferred_role: str | None = Field(default=None, max_length=128)
     max_agent_load: int = Field(default=64, ge=1, le=500)
-    resource_requirements: dict[str, int] = Field(default_factory=dict)
+    resource_requirements: dict[str, StrictInt] = Field(default_factory=dict)
 
 
 class TeamCreateRequest(BaseModel):
