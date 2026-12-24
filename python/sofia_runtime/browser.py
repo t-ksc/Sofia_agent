@@ -215,6 +215,13 @@ def create_browser_tools(runtime: BrowserRuntime) -> list[SofiaTool]:
         raw = base64.b64decode(result["content_base64"], validate=True)
         if len(raw) > 10 * 1024 * 1024:
             raise ValueError("Browser download exceeds the 10 MiB tool limit")
+        save_path = input.get("save_path")
+        if save_path:
+            workspace = context.runtime
+            if workspace is None or not hasattr(workspace, "write_bytes"):
+                raise RuntimeError("Workspace file transfer is unavailable in this runtime")
+            saved = await workspace.write_bytes(save_path, raw)
+            return {"filename": result["filename"], "saved": saved, "size_bytes": len(raw)}
         return {**result, "content_base64": base64.b64encode(raw).decode("ascii"), "size_bytes": len(raw)}
 
     async def upload(input: dict[str, Any], context: ToolContext) -> Any:
@@ -307,8 +314,10 @@ def create_browser_tools(runtime: BrowserRuntime) -> list[SofiaTool]:
                   schema({"page_id": page_id, "action": {"type": "string", "enum": ["back", "forward", "reload"]}},
                          ["page_id", "action"]), history_action, (ToolEffect.BROWSER, ToolEffect.NETWORK)),
         SofiaTool("browser.download", "Download a file from a page link or button; returns bounded base64 content.",
-                  schema({"page_id": page_id, "selector": selector}, ["page_id", "selector"]),
-                  download, (ToolEffect.BROWSER, ToolEffect.NETWORK, ToolEffect.READ)),
+                  schema({"page_id": page_id, "selector": selector,
+                          "save_path": {"type": "string", "minLength": 1, "maxLength": 1024}},
+                         ["page_id", "selector"]),
+                  download, (ToolEffect.BROWSER, ToolEffect.NETWORK, ToolEffect.READ, ToolEffect.WRITE)),
         SofiaTool("browser.upload", "Upload a bounded base64 file to a page file input.",
                   schema({"page_id": page_id, "selector": selector,
                           "filename": {"type": "string", "minLength": 1, "maxLength": 180},
