@@ -67,6 +67,15 @@ class DevelopmentTaskStore:
                 )
             """)
             db.execute("""
+                CREATE TABLE IF NOT EXISTS sofia_development_patch_proposals (
+                    task_id TEXT PRIMARY KEY,
+                    owner_id TEXT NOT NULL,
+                    artifact_sha256 TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    FOREIGN KEY(task_id) REFERENCES sofia_development_tasks(id)
+                )
+            """)
+            db.execute("""
                 CREATE INDEX IF NOT EXISTS sofia_dev_tasks_queue
                 ON sofia_development_tasks(status, risk, created_at)
             """)
@@ -167,17 +176,68 @@ class DevelopmentTaskStore:
             self.approve_sync, task_id, owner_id=owner_id, approved_by=approved_by
         )
 
+    def bind_patch_proposal_sync(
+        self, task_id: str, *, owner_id: str, artifact_sha256: str
+    ) -> str:
+        """Bind one immutable patch artifact digest to an unapproved owner task."""
+        import re
+
+        if not re.fullmatch(r"[0-9a-f]{64}", artifact_sha256):
+            raise ValueError("artifact_sha256 must be a lowercase SHA-256 digest")
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            task = db.execute(
+                "SELECT status FROM sofia_development_tasks WHERE id=? AND owner_id=?",
+                (task_id, owner_id),
+            ).fetchone()
+            if task is None:
+                db.rollback()
+                raise KeyError(task_id)
+            if task["status"] != "proposed":
+                db.rollback()
+                raise DevelopmentTaskError("Patch artifact must be bound before task approval")
+            existing = db.execute(
+                "SELECT artifact_sha256 FROM sofia_development_patch_proposals "
+                "WHERE task_id=? AND owner_id=?",
+                (task_id, owner_id),
+            ).fetchone()
+            if existing is not None:
+                db.commit()
+                if existing["artifact_sha256"] != artifact_sha256:
+                    raise DevelopmentTaskError("A different patch artifact is already bound")
+                return artifact_sha256
+            db.execute(
+                """INSERT INTO sofia_development_patch_proposals
+                (task_id, owner_id, artifact_sha256, created_at) VALUES(?,?,?,?)""",
+                (task_id, owner_id, artifact_sha256, time.time()),
+            )
+            db.commit()
+        return artifact_sha256
+
+    async def bind_patch_proposal(
+        self, task_id: str, *, owner_id: str, artifact_sha256: str
+    ) -> str:
+        return await asyncio.to_thread(
+            self.bind_patch_proposal_sync,
+            task_id,
+            owner_id=owner_id,
+            artifact_sha256=artifact_sha256,
+        )
+
     def verify_patch_approval_sync(
-        self, task_id: str, *, owner_id: str, approved_by: str
+        self, task_id: str, *, owner_id: str, approved_by: str,
+        artifact_sha256: str,
     ) -> bool:
-        """Verify an owner-approved task is still eligible for isolated patch work."""
+        """Verify owner approval is bound to this exact immutable patch artifact."""
         if not owner_id.strip() or not approved_by.strip():
             return False
         with self._connect() as db:
             row = db.execute(
-                """SELECT status, approved_by, approved_at
-                FROM sofia_development_tasks
-                WHERE id=? AND owner_id=?""",
+                """SELECT t.status, t.approved_by, t.approved_at, p.artifact_sha256
+                FROM sofia_development_tasks AS t
+                JOIN sofia_development_patch_proposals AS p
+                  ON p.task_id=t.id AND p.owner_id=t.owner_id
+                WHERE t.id=? AND t.owner_id=?""",
                 (task_id, owner_id),
             ).fetchone()
         return bool(
@@ -186,16 +246,19 @@ class DevelopmentTaskStore:
             and row["approved_at"] is not None
             and row["approved_by"] == approved_by
             and approved_by == owner_id
+            and row["artifact_sha256"] == artifact_sha256
         )
 
     async def verify_patch_approval(
-        self, task_id: str, *, owner_id: str, approved_by: str
+        self, task_id: str, *, owner_id: str, approved_by: str,
+        artifact_sha256: str,
     ) -> bool:
         return await asyncio.to_thread(
             self.verify_patch_approval_sync,
             task_id,
             owner_id=owner_id,
             approved_by=approved_by,
+            artifact_sha256=artifact_sha256,
         )
 
     def reject_sync(self, task_id: str, *, owner_id: str, rejected_by: str) -> dict[str, Any]:
