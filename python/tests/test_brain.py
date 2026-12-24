@@ -531,3 +531,36 @@ def test_brain_rejects_invalid_execution_budgets() -> None:
         BrainLimits(max_replans=6)
     with pytest.raises(ValueError, match="limits must be positive"):
         BrainLimits(max_tool_calls=0)
+
+
+def test_brain_emits_redacted_tool_call_lifecycle_events() -> None:
+    async def read(_input, _context):
+        return {"content": "ok"}
+
+    tool = SofiaTool("workspace.read_file", "Read file", {
+        "type": "object", "properties": {"path": {"type": "string"}},
+        "required": ["path"], "additionalProperties": False,
+    }, read)
+    events = []
+
+    async def on_event(event):
+        events.append(event)
+
+    brain = SofiaBrain(
+        planner=Planner(),
+        gateway=RegistryToolGateway(registry=ToolRegistry([tool]), policy=ExecutionPolicy()),
+        on_event=on_event,
+    )
+    result = asyncio.run(brain.run("inspect README", run_id="lifecycle-run"))
+    assert result.completed
+    calls = [event for event in events if event.get("type") == "tool.call"]
+    assert [event["status"] for event in calls] == [
+        "prepared", "started", "succeeded",
+        "prepared", "started", "succeeded",
+    ]
+    for event in calls:
+        assert event["run_id"] == "lifecycle-run"
+        assert len(event["action_hash"]) == 64
+        assert event["idempotency_key"] == event["call_id"]
+        assert "input" not in event
+        assert "content" not in event
