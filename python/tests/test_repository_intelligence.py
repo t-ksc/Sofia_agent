@@ -1,5 +1,3 @@
-from pathlib import Path
-
 from sofia_runtime.repository_intelligence import RepositoryScanner
 
 
@@ -14,6 +12,8 @@ def test_scanner_reports_markers_and_language_counts_without_executing_code(tmp_
     (tmp_path / ".env").write_text("TOKEN=do-not-read", encoding="utf-8")
     (tmp_path / "node_modules").mkdir()
     (tmp_path / "node_modules" / "vendor.py").write_text("# TODO vendor", encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+    (tmp_path / "test_agent.py").write_text("def test_agent(): pass\n", encoding="utf-8")
 
     result = RepositoryScanner().scan(tmp_path)
 
@@ -59,10 +59,9 @@ def test_scanner_rejects_non_directory_root(tmp_path):
         raise AssertionError("expected ValueError")
 
 
-
 def test_scanner_redacts_secret_assignments_from_marker_summaries(tmp_path):
     (tmp_path / "settings.py").write_text(
-        "# TODO: rotate API_KEY=super-secret-value before release\\n",
+        "# TODO: rotate API_KEY=super-secret-value before release\n",
         encoding="utf-8",
     )
     result = RepositoryScanner().scan(tmp_path)
