@@ -73,6 +73,7 @@ class TeamTaskRequest(BaseModel):
     required_effects: list[Effect] = Field(default_factory=list, max_length=4)
     preferred_role: str | None = Field(default=None, max_length=128)
     max_agent_load: int = Field(default=64, ge=1, le=500)
+    resource_requirements: dict[str, int] = Field(default_factory=dict)
 
 
 class TeamCreateRequest(BaseModel):
@@ -318,6 +319,7 @@ def create_app(
                     required_effects=tuple(item.required_effects),
                     preferred_role=item.preferred_role,
                     max_agent_load=item.max_agent_load,
+                    resource_requirements=item.resource_requirements,
                 ) for item in request.tasks),
             )
         except sqlite3.IntegrityError as exc:
