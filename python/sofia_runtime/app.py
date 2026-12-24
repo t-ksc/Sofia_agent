@@ -703,7 +703,7 @@ def create_app(
 
     @application.post(
         "/v1/jobs/{job_id}/reconcile",
-        status_code=202, tags=["jobs"],
+        tags=["jobs"],
     )
     async def requeue_job_after_reconciliation(
         job_id: str,
