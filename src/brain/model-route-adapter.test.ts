@@ -143,3 +143,43 @@ test("internal route extracts a valid JSON object after provider reasoning and M
   });
   assert.deepEqual(result.value, { objective: "open website", constraints: [] });
 });
+
+test("internal route classifies length-limited JSON as recoverable truncated output", async () => {
+  const modelRoute: ModelRoute = {
+    id: "truncated-json-route",
+    capabilities: ["reasoning"],
+    costWeight: 1,
+    latencyWeight: 1,
+    qualityWeight: 1,
+    healthy: true,
+  };
+  const provider = {
+    async generate() {
+      return {
+        text: '{"objective":"unfinished',
+        finishReason: "length",
+        usage: { inputTokens: 10, outputTokens: 256 },
+      };
+    },
+  } as unknown as ModelProvider;
+  const route = createInternalRoute({ modelProvider: provider, route: modelRoute });
+  const prepared = route.prepare({
+    core: {
+      instructions: "Return JSON",
+      task: "Open a website",
+      acceptanceCriteria: [],
+      state: { phase: "plan" },
+      toolSchemas: [],
+    },
+    evidence: [],
+  });
+  await assert.rejects(
+    prepared.invoke({
+      signal: AbortSignal.timeout(5_000),
+      maxOutputTokens: 256,
+      requestId: "test-truncated-json",
+      maxAttempts: 1,
+    }),
+    (error: unknown) => error instanceof MeteredProviderError && error.safeReason === "provider_output_truncated",
+  );
+});
