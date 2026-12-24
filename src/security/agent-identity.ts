@@ -30,7 +30,8 @@ function assertIdentifier(value: string, label: string): void {
 }
 
 function canonical(value: unknown): string {
-  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (value === undefined) return "null";
+  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
   if (Array.isArray(value)) return "[" + value.map(canonical).join(",") + "]";
   const record = value as Record<string, unknown>;
   return "{" + Object.keys(record).sort().map(key => JSON.stringify(key) + ":" + canonical(record[key])).join(",") + "}";
@@ -138,7 +139,7 @@ export function verifyAgentMessage<T>(
   } catch {
     return { valid: false, reason: "malformed_signature" };
   }
-  if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
+  if (supplied.toString("base64url") !== envelope.signature || supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
     return { valid: false, reason: "invalid_signature" };
   }
   if (!replayGuard.accept(envelope.agentId, envelope.messageId, Math.max(envelope.expiresAt, now + replayWindowMs), now)) {
