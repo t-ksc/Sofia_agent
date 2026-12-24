@@ -76,3 +76,26 @@ async def test_register_many_persists_hierarchy_atomically(tmp_path):
             ],
         )
     assert await directory.get(owner_principal_id="owner", agent_id="new-one") is None
+
+
+@pytest.mark.asyncio
+async def test_pausing_team_leader_pauses_descendants_without_auto_resuming(tmp_path):
+    directory = SQLiteAgentDirectory(str(tmp_path / "agents.sqlite3"))
+    await directory.register_many(
+        owner_principal_id="owner",
+        agents=[
+            {"agent_id": "lead", "role": "Lead", "team_id": "team", "parent_agent_id": None},
+            {"agent_id": "child", "role": "Worker", "team_id": "team", "parent_agent_id": "lead"},
+            {"agent_id": "grandchild", "role": "Worker", "team_id": "team", "parent_agent_id": "child"},
+        ],
+    )
+    assert await directory.set_status(
+        owner_principal_id="owner", agent_id="lead", status="paused",
+    )
+    assert not await directory.is_active(owner_principal_id="owner", agent_id="child")
+    assert not await directory.is_active(owner_principal_id="owner", agent_id="grandchild")
+    assert await directory.set_status(
+        owner_principal_id="owner", agent_id="lead", status="active",
+    )
+    assert await directory.is_active(owner_principal_id="owner", agent_id="lead")
+    assert not await directory.is_active(owner_principal_id="owner", agent_id="child")
