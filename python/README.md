@@ -196,3 +196,20 @@ task = AgentTask(
 Scheduling is deterministic and bounded. It does not grant permissions, start
 agents, override dependency ordering, or automatically retry failed jobs.
 The durable worker and capability gateway remain the enforcement points.
+
+## Dependency-aware orchestration status
+
+Team tasks can be linked with `task_key` and `depends_on`. The durable job
+store atomically persists the dependency graph, releases dependent jobs only
+after prerequisites complete, and marks descendants failed when a prerequisite
+fails or is cancelled. The team status response also reports:
+
+- `ready_queued`: queued jobs whose prerequisites are complete.
+- `waiting_dependencies`: queued jobs waiting for one or more prerequisites.
+- `failed_dependencies`: queued jobs whose prerequisites failed (normally
+  transitioned to failed by the durable queue's dependency propagation).
+- `dependency_details`: owner-scoped readiness details for each dependent job.
+
+This is observability, not a retry or reassignment policy. Uncertain worker
+outcomes remain blocked pending explicit reconciliation; external or destructive
+side effects are never replayed automatically.
