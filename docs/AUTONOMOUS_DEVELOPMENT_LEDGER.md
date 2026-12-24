@@ -245,3 +245,12 @@ push branches, open PRs, merge, or deploy.
 
 Focused tests cover approval state, owner mismatch, successful patched-workspace
 validation, and rejection before validation when approval is absent.
+
+
+Patch approval is additionally bound to the canonical SHA-256 digest of the normalized
+patch artifact. Call `PatchProposalValidator.digest(artifact)` and persist it with
+`DevelopmentTaskStore.bind_patch_proposal()` while the task is still proposed, before
+the owner approves the task. The digest binding is immutable. During execution,
+`apply_from_ledger()` recomputes the digest and the ledger verifies that the exact
+approved artifact is being applied; a modified artifact or a task without a bound patch
+proposal is rejected before a workspace is created.
