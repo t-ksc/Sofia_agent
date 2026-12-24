@@ -630,3 +630,16 @@ def test_owner_quota_configuration_must_be_positive_integer(tmp_path):
             pass
         else:
             raise AssertionError("Invalid per-owner quota must be rejected")
+
+
+def test_resource_label_validation_rejects_unhashable_values_as_value_error(tmp_path):
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        for invalid in ([["gpu"]], [{"name": "gpu"}], [None], [1]):
+            try:
+                await store.submit("invalid labels", required_labels=invalid)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Invalid resource labels must raise ValueError")
+    asyncio.run(scenario())
