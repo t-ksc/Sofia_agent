@@ -533,6 +533,7 @@ def test_army_supervision_requests_only_bounded_allowlisted_rework(tmp_path):
     stored = asyncio.run(jobs.get_owned(job_id, principal_id="test-owner"))
     assert stored["result"]["rework"] == {
         "max_agents": 2, "attempted": 1, "agent_ids": ["analyst"],
+        "targets": [{"army_id": "army-one", "agent_id": "analyst"}],
         "single_pass": True,
     }
     assert stored["result"]["supervision"]["run_id"].endswith(":supervision:final")
