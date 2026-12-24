@@ -130,6 +130,7 @@ export class BoundedSubagentCoordinator {
           const timer = setTimeout(() => controller.abort(new Error("Subagent task timed out")), this.timeoutMs);
           let onAbort: (() => void) | undefined;
           let operationSettled = false;
+          let settleOperation: Promise<unknown> | undefined;
           try {
             const runtime = this.createRuntime(task);
             const operation = runtime.run({ role: task.role, task: task.task, context, signal: controller.signal });
@@ -139,6 +140,7 @@ export class BoundedSubagentCoordinator {
               (value) => { operationSettled = true; return value; },
               (error: unknown) => { operationSettled = true; throw error; },
             );
+            settleOperation = trackedOperation;
             const aborted = new Promise<never>((_, reject) => {
               onAbort = () => reject(controller.signal.reason instanceof Error ? controller.signal.reason : new Error("Subagent task aborted"));
               if (controller.signal.aborted) onAbort();
@@ -150,20 +152,15 @@ export class BoundedSubagentCoordinator {
             clearTimeout(timer);
             parentSignal.removeEventListener("abort", abortParent);
             if (onAbort) controller.signal.removeEventListener("abort", onAbort);
-            if (controller.signal.aborted && !operationSettled) {
+            if (controller.signal.aborted && !operationSettled && settleOperation) {
               // Return the timeout/cancellation result promptly, but retain the
               // global slot until the underlying runtime has actually settled.
               acquired = false;
-              void operationSettledRelease();
+              void settleOperation.then(
+                () => this.releaseSlot(),
+                () => this.releaseSlot(),
+              );
             }
-          }
-
-          function operationSettledRelease(): Promise<void> {
-            // The tracked promise has a rejection handler here so a late runtime
-            // failure cannot become an unhandled rejection after timeout.
-            return Promise.resolve().then(async () => {
-              try { await trackedOperation; } catch { /* reported by the task result */ }
-            }).then(() => this.releaseSlot());
           }
         } catch (error) {
           results[index] = { taskId: task.id, error: error instanceof Error ? error.message : String(error) };
