@@ -32,6 +32,7 @@ class BubblewrapProcessRunner:
         max_processes: int = 64,
         max_file_bytes: int = 67_108_864,
         max_cpu_seconds: int = 30,
+        blocked_paths: tuple[str, ...] = (".env", ".git", "node_modules", ".sofia/secrets"),
     ) -> None:
         self.bwrap_path = bwrap_path or shutil.which("bwrap") or ""
         self.prlimit_path = prlimit_path or shutil.which("prlimit") or ""
@@ -48,6 +49,7 @@ class BubblewrapProcessRunner:
         self.max_processes = max_processes
         self.max_file_bytes = max_file_bytes
         self.max_cpu_seconds = max_cpu_seconds
+        self.blocked_paths = blocked_paths
 
     def build_command(self, argv: list[str], cwd: str, *, network_allowed: bool = False) -> list[str]:
         if network_allowed:
@@ -63,7 +65,6 @@ class BubblewrapProcessRunner:
             "--die-with-parent",
             "--new-session",
             "--unshare-all",
-            "--tmpfs", "/",
             "--dir", "/usr",
             "--ro-bind", "/usr", "/usr",
             "--symlink", "usr/bin", "/bin",
@@ -79,6 +80,21 @@ class BubblewrapProcessRunner:
             "--dir", "/dev",
             "--dev", "/dev",
         ]
+        # Mask policy-blocked paths inside the writable project mount.
+        for relative in self.blocked_paths:
+            blocked = Path(relative)
+            if blocked.is_absolute() or ".." in blocked.parts:
+                raise ValueError(f"Invalid blocked path in sandbox policy: {relative}")
+            host_target = root / blocked
+            if not host_target.exists() and not host_target.is_symlink():
+                continue
+            if host_target.is_symlink():
+                raise PermissionError(f"Sandbox refuses blocked-path symlinks: {relative}")
+            destination = "/workspace/" + blocked.as_posix()
+            if host_target.is_dir():
+                sandbox.extend(["--tmpfs", destination])
+            else:
+                sandbox.extend(["--ro-bind", "/dev/null", destination])
         # Bind the host's shared libraries read-only when present.
         for target in ("/lib", "/lib64"):
             if Path(target).exists():
