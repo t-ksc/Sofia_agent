@@ -612,3 +612,26 @@ def test_job_recovery_inspection_is_owner_scoped_sanitized_and_read_only(tmp_pat
     after = asyncio.run(store.get_owned(job["id"], principal_id="test-owner"))
     assert after["status"] == before["status"] == "failed"
     assert after["checkpoint"] == before["checkpoint"]
+
+
+def test_recovery_view_lists_not_started_agent_steps(tmp_path):
+    import asyncio
+    store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+    job = asyncio.run(store.submit(
+        "inspect team", principal_id="test-owner",
+        payload={"kind": "army_execution", "army_id": "army-a"},
+    ))
+    assert asyncio.run(store.claim(job["id"], worker_id="worker-a", lease_seconds=30))
+    roster = [
+        {"step_id": "army-a:lead", "army_id": "army-a", "agent_id": "lead",
+         "name": "Lead", "role": "commander"},
+        {"step_id": "army-a:analyst", "army_id": "army-a", "agent_id": "analyst",
+         "name": "Analyst", "role": "analyst"},
+    ]
+    assert asyncio.run(store.checkpoint_execution_plan(
+        job["id"], worker_id="worker-a", army_id="army-a", planned_steps=roster,
+    ))
+    view = asyncio.run(store.recovery_view(job["id"], principal_id="test-owner"))
+    assert [step["state"] for step in view["agent_steps"]] == ["not_started", "not_started"]
+    assert [step["agent_id"] for step in view["agent_steps"]] == ["lead", "analyst"]
+
