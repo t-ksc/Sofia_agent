@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 
 from fastapi.testclient import TestClient
+import json
 from pydantic import SecretStr
 
 from sofia_runtime.app import create_app
@@ -472,6 +473,69 @@ def test_army_execution_is_queued_owner_scoped_and_runs_through_brain(tmp_path):
     assert stored["result"]["supervision"]["result"]["summary"].startswith(
         "Universal Agent Army task:"
     )
+
+
+def test_army_supervision_requests_only_bounded_allowlisted_rework(tmp_path):
+    import asyncio
+
+    from sofia_runtime.army import SQLiteArmyStore
+    from sofia_runtime.worker import DurableWorker
+
+    class ReworkBrain:
+        def __init__(self):
+            self.calls = []
+
+        async def run(self, task, *, principal_id=None, run_id=None, cancelled=None):
+            self.calls.append((principal_id, run_id, task))
+            if run_id.endswith(":supervision"):
+                return {
+                    "completed": True,
+                    "summary": json.dumps({
+                        "status": "partial",
+                        "findings": "Analyst must add evidence.",
+                        "rework_agent_ids": ["analyst", "unknown-agent", "analyst", "lead"],
+                    }),
+                }
+            if run_id.endswith(":supervision:final"):
+                return {
+                    "completed": True,
+                    "summary": json.dumps({
+                        "status": "partial", "findings": "One bounded pass completed.",
+                        "rework_agent_ids": [],
+                    }),
+                }
+            return {"completed": True, "summary": f"completed {run_id}"}
+
+    jobs = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+    armies = SQLiteArmyStore(str(tmp_path / "armies.sqlite3"))
+    brain = ReworkBrain()
+    worker = DurableWorker(jobs, brain, army_store=armies, lease_seconds=9)
+    client = TestClient(create_app(
+        settings(state_dir=str(tmp_path)), job_store=jobs,
+        army_store=armies, worker=worker, gateway=object(),
+    ))
+    assert client.post("/v1/armies", headers=auth(), json=_army_payload()).status_code == 201
+    queued = client.post(
+        "/v1/armies/army-one/execute", headers=auth(),
+        json={"task": "Research the supplied topic"},
+    )
+    job_id = queued.json()["id"]
+    outcome = asyncio.run(worker.run_once())
+
+    assert outcome["state"] == "finished"
+    assert [call[1] for call in brain.calls] == [
+        f"{job_id}:army:0", f"{job_id}:army:1",
+        f"{job_id}:army:supervision",
+        f"{job_id}:army:rework:0",
+        f"{job_id}:army:supervision:final",
+    ]
+    assert "Bounded rework" in brain.calls[3][2]
+    stored = asyncio.run(jobs.get_owned(job_id, principal_id="test-owner"))
+    assert stored["result"]["rework"] == {
+        "max_agents": 2, "attempted": 1, "agent_ids": ["analyst"],
+        "single_pass": True,
+    }
+    assert stored["result"]["supervision"]["run_id"].endswith(":supervision:final")
 
 
 def test_army_execution_endpoint_requires_worker(tmp_path):
