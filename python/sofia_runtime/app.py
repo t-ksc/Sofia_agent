@@ -41,6 +41,11 @@ class ApprovalDecisionRequest(BaseModel):
     approve: bool
 
 
+class ArmyExecuteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    task: str = Field(min_length=1, max_length=20_000)
+
+
 class JobSubmitRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     task: str = Field(min_length=1, max_length=20_000)
@@ -156,9 +161,12 @@ def create_app(
             active_worker = DurableWorker(
                 store, composed_brain,
                 lease_seconds=runtime_settings.worker_lease_seconds,
+                army_store=get_army_store(),
             )
     if active_worker is not None and active_worker.store is not store:
         raise ValueError("API and DurableWorker must share the same SQLiteJobStore instance")
+    if active_worker is not None and getattr(active_worker, "army_store", None) is None:
+        active_worker.army_store = get_army_store()
     application = FastAPI(title="Sofia Agent", version="0.5.0")
     application.state.settings = runtime_settings
     application.state.gateway = gateway
@@ -362,6 +370,25 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return {"id": army_id, "archived": True}
+
+    @application.post("/v1/armies/{army_id}/execute", status_code=202, tags=["armies"])
+    async def execute_army(
+        army_id: str,
+        request: ArmyExecuteRequest,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        """Queue an owner-scoped army run for the configured DurableWorker."""
+        principal_id = authenticated_principal(authorization)
+        if active_worker is None or getattr(active_worker, "army_store", None) is None:
+            raise HTTPException(status_code=503, detail="Durable Army execution is not configured")
+        try:
+            await get_army_store().get(principal_id, army_id)
+        except ArmyNotFoundError:
+            raise HTTPException(status_code=404, detail="Army not found") from None
+        return await get_store().submit(
+            request.task, principal_id=principal_id,
+            payload={"kind": "army_execution", "army_id": army_id},
+        )
 
     @application.post("/v1/jobs", status_code=202, tags=["jobs"])
     async def submit_job(

@@ -8,6 +8,7 @@ from dataclasses import asdict
 from typing import Any
 
 from .jobs import SQLiteJobStore
+from .army import ArmyDefinition, SQLiteArmyStore, build_execution_plan
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +28,7 @@ class DurableWorker:
         worker_id: str | None = None,
         lease_seconds: float = 30,
         heartbeat_interval: float | None = None,
+        army_store: SQLiteArmyStore | None = None,
     ) -> None:
         if lease_seconds <= 0:
             raise ValueError("lease_seconds must be positive")
@@ -38,6 +40,78 @@ class DurableWorker:
         self.worker_id = worker_id or str(uuid.uuid4())
         self.lease_seconds = lease_seconds
         self.heartbeat_interval = interval
+        self.army_store = army_store
+
+
+    async def _run_army(self, job: dict[str, Any], cancelled: asyncio.Event) -> dict[str, Any]:
+        """Run an owner-scoped army sequentially through the same guarded Brain."""
+        if self.army_store is None:
+            raise RuntimeError("Army execution is not configured")
+        principal_id = job.get("principal_id")
+        if not isinstance(principal_id, str) or not principal_id.strip():
+            raise ValueError("Army execution requires an authenticated principal")
+        payload = job.get("payload") or {}
+        army_id = payload.get("army_id")
+        task = job.get("task")
+        if not isinstance(army_id, str) or not army_id.strip():
+            raise ValueError("Army execution payload is missing army_id")
+        if not isinstance(task, str) or not task.strip():
+            raise ValueError("Army execution task must not be empty")
+        definitions: dict[str, ArmyDefinition] = {}
+        pending = [army_id]
+        while pending:
+            current = pending.pop()
+            if current in definitions:
+                continue
+            if len(definitions) >= 256:
+                raise ValueError("Expanded army graph exceeds 256 armies")
+            record = await self.army_store.get(principal_id, current)
+            definition = record["definition"]
+            definitions[current] = definition
+            pending.extend(child for child in definition.child_army_ids if child not in definitions)
+        plan = build_execution_plan(army_id, definitions, max_agents=256)
+        outcomes: list[dict[str, Any]] = []
+        for index, step in enumerate(plan["steps"]):
+            if cancelled.is_set():
+                return {
+                    "completed": False, "state": "cancelled", "army_id": army_id,
+                    "plan": {key: value for key, value in plan.items() if key != "steps"},
+                    "outcomes": outcomes,
+                }
+            agent_task = (
+                f"Universal Agent Army task: {task}\n\n"
+                f"Your assigned role: {step['role']}\n"
+                f"Your objective: {step['objective']}\n"
+                f"Agent: {step['name']} (ID: {step['agent_id']})\n"
+                f"Army: {step['army_id']}\n"
+                "Work only on this assigned objective. Use only tools exposed by Sofia Brain; "
+                "normal owner authorization, policy, approval, and audit controls remain mandatory. "
+                "Do not claim another agent's work as your own."
+            )
+            result = await self.brain.run(
+                agent_task, principal_id=principal_id,
+                run_id=f"{job['id']}:army:{index}", cancelled=cancelled,
+            )
+            serialized = asdict(result) if hasattr(result, "__dataclass_fields__") else result
+            outcomes.append({
+                "army_id": step["army_id"], "agent_id": step["agent_id"],
+                "result": serialized,
+            })
+            failed = getattr(result, "completed", None) is False or (
+                isinstance(result, dict) and result.get("completed") is False
+            )
+            if failed:
+                return {
+                    "completed": False, "state": "failed", "army_id": army_id,
+                    "failed_agent_id": step["agent_id"],
+                    "plan": {key: value for key, value in plan.items() if key != "steps"},
+                    "outcomes": outcomes,
+                }
+        return {
+            "completed": True, "state": "completed", "army_id": army_id,
+            "plan": {key: value for key, value in plan.items() if key != "steps"},
+            "outcomes": outcomes,
+        }
 
     async def run_once(self) -> dict[str, Any] | None:
         job = await self.store.claim_next(
@@ -69,19 +143,27 @@ class DurableWorker:
 
         monitor_task = asyncio.create_task(monitor())
         try:
-            result = await self.brain.run(
-                job["task"],
-                principal_id=job.get("principal_id"),
-                run_id=job["id"],
-                cancelled=cancelled,
-            )
+            if (job.get("payload") or {}).get("kind") == "army_execution":
+                result = await self._run_army(job, cancelled)
+            else:
+                result = await self.brain.run(
+                    job["task"],
+                    principal_id=job.get("principal_id"),
+                    run_id=job["id"],
+                    cancelled=cancelled,
+                )
             serialized = asdict(result) if hasattr(result, "__dataclass_fields__") else result
             error = None
             if lease_lost.is_set():
                 logger.warning("Worker lost lease for job %s; refusing stale completion", job["id"])
                 return {"job_id": job["id"], "state": "lease_lost", "result": serialized}
-            if getattr(result, "completed", None) is False:
-                error = getattr(result, "summary", "Brain execution did not complete")
+            if getattr(result, "completed", None) is False or (
+                isinstance(result, dict) and result.get("completed") is False
+            ):
+                error = getattr(result, "summary", None) or (
+                    result.get("summary", "Army execution did not complete")
+                    if isinstance(result, dict) else "Brain execution did not complete"
+                )
             finished = await self.store.finish(
                 job["id"], worker_id=self.worker_id, result=serialized, error=error,
             )

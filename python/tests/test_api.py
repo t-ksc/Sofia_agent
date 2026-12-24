@@ -409,3 +409,66 @@ def test_tool_approval_api_is_authenticated_and_owner_scoped(tmp_path):
 
     with client:
         asyncio.run(scenario())
+
+
+def test_army_execution_is_queued_owner_scoped_and_runs_through_brain(tmp_path):
+    import asyncio
+
+    from sofia_runtime.army import SQLiteArmyStore
+    from sofia_runtime.worker import DurableWorker
+
+    class ArmyBrain:
+        def __init__(self):
+            self.calls = []
+
+        async def run(self, task, *, principal_id=None, run_id=None, cancelled=None):
+            self.calls.append((principal_id, run_id, task))
+            return {"completed": True, "summary": "agent completed"}
+
+    jobs = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+    armies = SQLiteArmyStore(str(tmp_path / "armies.sqlite3"))
+    brain = ArmyBrain()
+    worker = DurableWorker(jobs, brain, army_store=armies, lease_seconds=9)
+    client = TestClient(create_app(
+        settings(state_dir=str(tmp_path)), job_store=jobs,
+        army_store=armies, worker=worker, gateway=object(),
+    ))
+    created = client.post("/v1/armies", headers=auth(), json=_army_payload())
+    assert created.status_code == 201
+    queued = client.post(
+        "/v1/armies/army-one/execute", headers=auth(),
+        json={"task": "Research the supplied topic"},
+    )
+    assert queued.status_code == 202
+    job_id = queued.json()["id"]
+    assert queued.json()["payload"] == {"kind": "army_execution", "army_id": "army-one"}
+
+    other = TestClient(create_app(
+        settings(api_principal_id="other-owner", state_dir=str(tmp_path / "other")),
+        job_store=jobs, army_store=armies,
+        worker=DurableWorker(jobs, brain, army_store=armies), gateway=object(),
+    ))
+    assert other.post(
+        "/v1/armies/army-one/execute", headers=auth(),
+        json={"task": "attempt access"},
+    ).status_code == 404
+
+    outcome = asyncio.run(worker.run_once())
+    assert outcome["state"] == "finished"
+    assert len(brain.calls) == 2
+    assert all(call[0] == "test-owner" for call in brain.calls)
+    assert [call[1] for call in brain.calls] == [
+        f"{job_id}:army:0", f"{job_id}:army:1",
+    ]
+    stored = asyncio.run(jobs.get_owned(job_id, principal_id="test-owner"))
+    assert stored["status"] == "completed"
+    assert stored["result"]["completed"] is True
+
+
+def test_army_execution_endpoint_requires_worker(tmp_path):
+    client = TestClient(create_app(settings(state_dir=str(tmp_path)), gateway=object()))
+    response = client.post(
+        "/v1/armies/army-one/execute", headers=auth(),
+        json={"task": "run"},
+    )
+    assert response.status_code == 503
