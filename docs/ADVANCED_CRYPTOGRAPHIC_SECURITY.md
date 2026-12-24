@@ -64,11 +64,14 @@ Every encrypted record stores `version`, `algorithm`, `key_id`, `nonce`, and `ci
 - Brain durable checkpoints: opt-in AES-256-GCM file encryption with checkpoint/namespace/key-ID AAD binding, private file permissions, key-ring decrypt-old/write-new rotation, strict UUID record IDs, and explicit rejection of legacy plaintext checkpoints when encryption is enabled.
 - Persistent security audit sink: encrypted per-event AES-256-GCM records, namespace/event/key-ID AAD binding, redaction before encryption, atomic no-overwrite writes, private permissions, and multi-key decrypt-old/write-new rotation.
 - Agent-to-agent message identity: HMAC-SHA-256 signed envelopes bound to sender, audience, message ID, payload, and validity interval; verification uses constant-time comparison and a bounded replay guard that fails closed at capacity.
+- Python SQLite jobs: opt-in ChaCha20-Poly1305 encryption for task, payload, result, and error details; purpose binding includes job ID and principal ID; encrypted rows fail closed without the matching keyring.
+- Python Brain run events: opt-in ChaCha20-Poly1305 encryption for event payloads; purpose binding includes run ID, principal ID, and sequence; existing redaction and owner-scoped queries remain in place.
+- SQLite file hardening: database files are created/restricted to owner-only permissions on POSIX, newly created parent directories use mode 0700, and SQLite WAL/SHM sidecars are tightened without changing permissions on pre-existing parent directories.
 - Tests: storage plaintext absence, owner/namespace isolation, tampering, rotation, and legacy-memory migration guard.
 
 ## Remaining phases
 
-- Phase 2 (in progress): encrypted blob storage, opt-in encrypted user memory, and opt-in encrypted Brain checkpoints are implemented. Remaining integrations: Brain events, audit persistence, Browser profiles, Desktop pairing/device vault, job snapshots, and production key-provider interfaces.
+- Phase 2 (in progress): encrypted blob storage, opt-in encrypted user memory, encrypted Brain checkpoints, encrypted Python job/event payloads, and encrypted audit persistence are implemented as opt-in adapters. Remaining integrations: Browser profiles, Desktop pairing/device vault, TypeScript run/job snapshots, production key-provider interfaces, and reviewed plaintext-to-encrypted migration tooling.
 - Phase 3: integrate TypeScript API and Agent Army message signing with interoperable envelope contracts, identity binding, and distributed replay protection.
 - Phase 4: production KMS/secret-manager adapter, key rotation jobs, encrypted backups, incident response and restore drills.
 - Phase 5: evaluate and adopt FIPS 203 ML-KEM / FIPS 204 ML-DSA implementations; interoperability, downgrade prevention, hybrid key establishment, and crypto agility testing.
@@ -112,3 +115,12 @@ Use `EncryptedFileSecurityAuditSink` with a namespace and a keyring whose entrie
 ## Runtime audit configuration
 
 For the stronger per-event encrypted audit sink, configure `SOFIA_AUDIT_KEYRING` as a JSON object mapping key IDs to canonical base64-encoded 32-byte keys and `SOFIA_AUDIT_ACTIVE_KEY_ID` as the active key ID. Keep old key IDs in the keyring while historical audit records need to remain readable. Sofia composes this sink with the existing in-memory audit sink. If these variables are absent, the previous optional `SOFIA_AUDIT_SECRET` compatibility sink remains available; migrate deliberately rather than changing or deleting the old secret before verifying retained audit history.
+
+
+## Python SQLite job and event encryption
+
+The Python API loads an optional shared keyring from `SOFIA_SQLITE_KEYRING` (JSON object of key IDs to canonical base64-encoded 32-byte keys) and `SOFIA_SQLITE_ACTIVE_KEY_ID` (active write key ID). Keep all retained old keys in the keyring during rotation; new writes use the active key and reads resolve each envelope's key ID. The Rust native extension must be installed; encrypted mode fails closed when it is unavailable.
+
+When enabled, job task text, payload JSON, result JSON, and error details are encrypted. Run-event payload JSON is encrypted after the existing bounded-field redaction. Owner IDs, run/job IDs, status, timestamps, worker leases, sequence numbers, and reconciliation metadata remain visible to SQLite because they are required for indexed scheduling, ownership filtering, and recovery. POSIX database files and WAL/SHM sidecars are restricted to owner-only permissions.
+
+**Do not enable the keyring on a database containing legacy plaintext rows without a migration plan.** Existing plaintext rows raise an explicit migration error when read in encrypted mode; the stores do not silently overwrite, discard, or auto-convert them. Keep a verified backup and run a reviewed offline migration before switching production traffic. Removing the keyring from an encrypted database is also rejected for encrypted rows; restore the correct keyring instead.
