@@ -6,6 +6,7 @@ executes commands. Applying a proposal requires a separate reviewed isolated app
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -70,6 +71,14 @@ class PatchProposalValidator:
         if name in cls._PROTECTED_NAMES or lower.startswith(cls._PROTECTED_PREFIXES):
             raise PatchProposalError("Patch path targets protected project configuration")
         return normalized
+
+    def digest(self, artifact: Mapping[str, Any]) -> str:
+        """Return the stable digest used to bind exact normalized patch content to approval."""
+        normalized = self.validate(artifact)
+        encoded = json.dumps(
+            normalized, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+        ).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
 
     def validate(self, artifact: Mapping[str, Any]) -> dict[str, Any]:
         if not isinstance(artifact, Mapping):
