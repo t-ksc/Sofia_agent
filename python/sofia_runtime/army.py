@@ -62,6 +62,53 @@ class ArmyDefinition(BaseModel):
         return self
 
 
+def build_agent_allocation(
+    steps: list[dict[str, Any]],
+    task_type: str,
+    *,
+    max_agents: int = 16,
+) -> dict[str, Any]:
+    """Select a bounded set of declared-capability agents; retain the root commander."""
+    if not isinstance(task_type, str) or not task_type.strip() or len(task_type) > 100:
+        raise ValueError("task_type must be a non-empty string of at most 100 characters")
+    if not 2 <= max_agents <= 64:
+        raise ValueError("max_agents must be between 2 and 64")
+    if not steps:
+        raise ValueError("execution plan has no agents")
+
+    requested = " ".join(task_type.casefold().split())
+    commander = steps[0]
+    selected = [commander]
+    matched: list[dict[str, Any]] = []
+    for step in steps[1:]:
+        labels = step.get("capability_labels", [])
+        if not isinstance(labels, list):
+            continue
+        if any(
+            isinstance(label, str)
+            and " ".join(label.casefold().split()) == requested
+            for label in labels
+        ):
+            matched.append(step)
+    if not matched:
+        raise ValueError(f"no agent declares the requested capability: {task_type.strip()}")
+    capacity = max_agents - 1
+    selected.extend(matched[:capacity])
+    return {
+        "task_type": task_type.strip(),
+        "steps": selected,
+        "selected_agent_ids": [step["agent_id"] for step in selected],
+        "matched_agent_count": len(matched),
+        "selected_specialist_count": len(selected) - 1,
+        "omitted_specialist_count": len(matched) - (len(selected) - 1),
+        "max_agents": max_agents,
+        "commander_retained": True,
+        "selection_policy": "exact_declared_capability_and_plan_order",
+        "automatic_permission_changes": False,
+        "advisory_only": False,
+    }
+
+
 class ArmyConflictError(RuntimeError):
     """Raised when an optimistic version check fails."""
 
