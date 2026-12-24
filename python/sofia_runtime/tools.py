@@ -147,6 +147,8 @@ class RegistryToolGateway:
             validate_tool_input(tool.input_schema, frozen_input)
             if ToolEffect.NETWORK in effects and isinstance(frozen_input.get("url"), str):
                 assert_network_url_allowed(frozen_input["url"], self.policy.allowed_hosts)
+            if ToolEffect.NETWORK in effects and isinstance(frozen_input.get("url"), str):
+                assert_network_url_allowed(frozen_input["url"], self.policy.allowed_hosts)
             input_hash = hashlib.sha256(json.dumps(
                 frozen_input, sort_keys=True, separators=(",", ":"), default=str
             ).encode()).hexdigest()
