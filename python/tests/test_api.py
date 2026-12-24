@@ -285,6 +285,6 @@ def test_agent_team_api_supports_automatic_role_and_label_based_assignment(tmp_p
         },
     )
     assert response.status_code == 200
-    jobs = asyncio.run(store.list(principal_id="test-principal", limit=10))
+    jobs = asyncio.run(store.list(principal_id="test-owner", limit=10))
     assert len(jobs) == 1
     assert jobs[0]["execution_principal_id"] == "python-worker"
