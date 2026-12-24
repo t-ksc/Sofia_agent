@@ -141,8 +141,8 @@ class SQLiteApprovalStore:
                 db.execute("BEGIN IMMEDIATE")
                 cursor = db.execute(
                     """UPDATE sofia_tool_approvals SET status=?,decided_at=?
-                       WHERE id=? AND principal_id=? AND status='pending' AND expires_at>?""",
-                    ("approved" if approve else "denied", now, request_id, principal_id, now),
+                       WHERE id=? AND principal_id=? AND input_hash=? AND status='pending' AND expires_at>?""",
+                    ("approved" if approve else "denied", now, request_id, principal_id, input_hash, now),
                 )
                 db.commit()
                 return cursor.rowcount == 1
