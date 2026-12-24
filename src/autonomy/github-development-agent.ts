@@ -184,11 +184,13 @@ export async function runGitHubDevelopmentAgent(
     evidence.push(...validation.evidence);
     if (!validation.passed) return fail("rejected", validation.detail || "Patch validation failed.");
 
-    const touchesProtectedSurface = patch.files.some((file) =>
-      file.path.replaceAll("\\", "/").startsWith(".github/workflows/") ||
-      file.path === "package.json" || file.path === "pyproject.toml" ||
-      file.path.startsWith("rust/") || file.path.startsWith("python/sofia_runtime/security/"),
-    );
+    const touchesProtectedSurface = patch.files.some((file) => {
+      const normalizedPath = file.path.replaceAll("\\", "/");
+      return normalizedPath.startsWith(".github/") ||
+        ["package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "pyproject.toml"].includes(normalizedPath) ||
+        normalizedPath.startsWith("rust/") || normalizedPath.startsWith("python/sofia_runtime/security/") ||
+        normalizedPath.startsWith("src/security/");
+    });
     if (finding.severity === "high" || touchesProtectedSurface) {
       if (!adapters.authorizeHighRisk) return fail("rejected", "High-risk patch requires explicit host approval.");
       const approval = await adapters.authorizeHighRisk(finding, patch, signal);
