@@ -9,8 +9,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Mapping, Protocol, Sequence
 
-from .security import (ExecutionPolicy, ToolEffect, assert_network_url_allowed,
-                       assert_tool_allowed, effective_tool_effects)
+from .security import (RISK_RANK, ExecutionPolicy, ToolEffect, assert_network_url_allowed,
+                       assert_tool_allowed, effective_tool_effects, risk_for)
 
 
 @dataclass(slots=True)
@@ -147,6 +147,12 @@ class RegistryToolGateway:
             validate_tool_input(tool.input_schema, frozen_input)
             if ToolEffect.NETWORK in effects and isinstance(frozen_input.get("url"), str):
                 assert_network_url_allowed(frozen_input["url"], self.policy.allowed_hosts)
+            risk = risk_for(effects, frozen_input)
+            maximum_risk = permission.max_risk or self.policy.max_risk
+            if RISK_RANK[risk] > RISK_RANK[maximum_risk]:
+                raise PermissionError(
+                    f"Tool risk {risk.value} exceeds configured maximum {maximum_risk.value}: {name}"
+                )
             if ToolEffect.NETWORK in effects and isinstance(frozen_input.get("url"), str):
                 assert_network_url_allowed(frozen_input["url"], self.policy.allowed_hosts)
             input_hash = hashlib.sha256(json.dumps(
