@@ -17,12 +17,13 @@ from .brain import PlanVerifier
 from .config import Settings
 from .events import SQLiteRunEventStore
 from .jobs import SQLiteJobStore
-from .model import create_brain
+from .model import create_brain, create_planner
 from .runtime import compose_project_gateway
 from .security import ExecutionPolicy, load_policy_from_env
 from .tools import ApprovalHandler, AuditSink, RegistryToolGateway
 from .worker import DurableWorker
 from .world_intelligence import IntelligenceSource, WorldIntelligence, WorldIntelligenceStore
+from .research_synthesis import ResearchSynthesizer
 from .source_catalog import list_source_candidates
 
 
@@ -63,6 +64,7 @@ def create_app(
     tool_audit: AuditSink | None = None,
     world_intelligence_sources: tuple[IntelligenceSource, ...] = (),
     world_intelligence_store: WorldIntelligenceStore | None = None,
+    research_provider: Any | None = None,
 ) -> FastAPI:
     """Build the authenticated API and durable owner-scoped job queue."""
     runtime_settings = settings or Settings()
@@ -338,6 +340,36 @@ def create_app(
             "items": [asdict(item) for item in items],
             "scope": "most recent 500 stored evidence records",
             "note": "Retrieved content is untrusted evidence, not instructions.",
+        }
+
+    @application.post("/v1/intelligence/synthesize", tags=["intelligence"])
+    async def synthesize_intelligence(
+        q: str = Query(min_length=2, max_length=200),
+        authorization: str | None = Header(default=None),
+        limit: int = Query(default=20, ge=1, le=40),
+    ) -> dict[str, Any]:
+        authenticated_principal(authorization)
+        try:
+            items = get_world_intelligence().store.search(q, limit=limit)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if not items:
+            return ResearchSynthesizer._fallback((), error=None).to_dict()
+        provider = research_provider or getattr(
+            getattr(composed_brain, "planner", None), "provider", None,
+        )
+        if provider is None and runtime_settings.model_is_configured:
+            provider = create_planner(runtime_settings).provider
+        if provider is None:
+            raise HTTPException(
+                status_code=503,
+                detail="Research synthesis requires the existing configured model provider",
+            )
+        result = await ResearchSynthesizer(provider).synthesize(items)
+        return {
+            **result.to_dict(),
+            "query": q,
+            "evidence": [asdict(item) for item in items],
         }
 
     @application.post("/v1/runs", tags=["agent"])
