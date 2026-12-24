@@ -533,8 +533,10 @@ def create_app(
         q: str = Query(min_length=2, max_length=200),
         authorization: str | None = Header(default=None),
         limit: int = Query(default=20, ge=1, le=30),
+        owner_token_header: str | None = Header(default=None, alias="X-Sofia-Owner-Token"),
     ) -> dict[str, Any]:
         principal_id = authenticated_principal(authorization)
+        require_development_owner(owner_token_header)
         try:
             evidence = get_world_intelligence().store.search(q, limit=limit)
         except ValueError as exc:
@@ -552,6 +554,8 @@ def create_app(
             proposal = await DevelopmentProposalEngine(provider).propose(q, evidence)
         except ProposalError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except Exception:
+            raise HTTPException(status_code=503, detail="Development proposal provider failed; no proposal was stored") from None
         return get_proposal_store().create(proposal, principal_id)
 
     @application.get("/v1/development/proposals", tags=["development"])
