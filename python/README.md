@@ -282,7 +282,7 @@ is changed, retried, reassigned, or executed.
 `ResourceVector` validates quantities and checks capacity without floating-point
 rounding. `SQLiteResourceLedger` provides transactional reservations per
 worker, completion release, and an `uncertain` state that retains capacity
-until an owner-approved reconciliation with a written note.
+until a written reconciliation is accepted by an injected trusted approval verifier.
 
 `WorkerPoolPlanner` estimates desired worker counts from queued job resource
 requests, worker pool capacities, labels, current worker counts, and configured
