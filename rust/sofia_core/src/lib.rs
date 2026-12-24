@@ -92,8 +92,8 @@ mod python_bindings {
 
     fn value_error(error: String) -> PyErr { PyValueError::new_err(error) }
 
-    #[pyfunction]
-    fn classify_effects(tool_name: &str) -> Vec<String> {
+    #[pyfunction(name = "classify_effects")]
+    fn py_classify_effects(tool_name: &str) -> Vec<String> {
         classify_effects(tool_name).into_iter().map(|effect| effect.as_str().to_owned()).collect()
     }
     #[pyfunction(name = "sha256_hex")]
@@ -119,7 +119,7 @@ mod python_bindings {
 
     #[pymodule]
     fn _sofia_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
-        module.add_function(wrap_pyfunction!(classify_effects, module)?)?;
+        module.add_function(wrap_pyfunction!(py_classify_effects, module)?)?;
         module.add_function(wrap_pyfunction!(sha256_hex_py, module)?)?;
         module.add_function(wrap_pyfunction!(random_bytes_py, module)?)?;
         module.add_function(wrap_pyfunction!(encrypt_aead_py, module)?)?;
