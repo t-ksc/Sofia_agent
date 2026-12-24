@@ -71,7 +71,8 @@ test("Anthropic Messages adapter sends native tool schema and normalizes tool-us
     assert.equal(requestedHeaders.authorization, undefined);
     assert.equal(requestedBody.model, "claude-test-model");
     assert.equal(requestedBody.max_tokens, 512);
-    assert.equal(requestedBody.system, "You are Sofia.");
+    assert.match(String(requestedBody.system), /female AI assistant/);
+    assert.match(String(requestedBody.system), /You are Sofia\./);
     assert.deepEqual(requestedBody.messages, [{ role: "user", content: "Read README.md" }]);
     assert.deepEqual(requestedBody.tools, [{
       name: "workspace.read_file",
