@@ -66,6 +66,7 @@ def create_app(
     tool_policy: ExecutionPolicy | None = None,
     tool_approval: ApprovalHandler | None = None,
     tool_audit: AuditSink | None = None,
+    browser_runtime: Any | None = None,
 ) -> FastAPI:
     """Build the authenticated API and durable owner-scoped job queue."""
     runtime_settings = settings or Settings()
@@ -107,6 +108,7 @@ def create_app(
             approval=tool_approval,
             audit=tool_audit,
             process_runner=process_runner,
+            browser_runtime=browser_runtime,
         )
 
     def get_army_store() -> SQLiteArmyStore:
