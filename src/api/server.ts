@@ -343,6 +343,8 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig, 
           }
           const task = (raw as Record<string, unknown>).task as string;
           if (!task.trim() || task.length > 20_000) return json(res, 400, { error: "invalid_task" }, origin, config);
+          const ownedArmy = await armyApi.service.get(auth.keyId, armyId);
+          if (!ownedArmy) return json(res, 404, { error: "army_not_found" }, origin, config);
           try { usage.consume(auth.keyId); } catch { return json(res, 429, { error: "quota_exceeded" }, origin, config); }
           try {
             const run = await armyApi.runs.start(auth.keyId, armyId, task);
