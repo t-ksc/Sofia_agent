@@ -4,7 +4,7 @@ The Army API is an additive management layer over the existing Sofia API. It doe
 
 ## Enable access
 
-Grant the API key these scopes explicitly:
+Grant the API key these scopes explicitly in `SOFIA_API_SCOPES` (the default API scopes do not include Army access):
 
 - `army:read` — list and read the caller's armies.
 - `army:write` — create, update, and archive the caller's armies.
@@ -54,7 +54,7 @@ Create body:
 
 Capability labels and role names are descriptive metadata only. They never grant permissions or authorize tools. Execution creates one durable Job Runtime job per Army member, in commander-first sequence, using the authenticated API principal. Child jobs pass through the existing Brain and RegistryToolGateway policy and approval path; role labels do not create independent permission sets. The API consumes the caller's run quota when the parent run is accepted. Execution is limited to eight members per run and stops after the first failed member to avoid continuing against uncertain workspace state.
 
-The parent run checkpoints its current member and child job ID. A stable per-run/per-member session key lets recovery locate a child job if the process stops after child submission but before the parent checkpoint is updated. On startup, pending Army runs are recovered; failed child jobs are resumed only when Job Runtime has a saved Brain checkpoint. `DELETE` marks the parent cancelled and requests cancellation of the active child.
+The parent run stores an immutable Army-definition snapshot and checkpoints its current member and child job ID. A stable per-run/per-member session key lets recovery locate a child job if the process stops after child submission but before the parent checkpoint is updated. On startup, pending Army runs are recovered; failed child jobs are resumed only when Job Runtime has a saved Brain checkpoint. `DELETE` marks the parent cancelled and requests cancellation of the active child.
 
 ## Persistence and deployment
 
