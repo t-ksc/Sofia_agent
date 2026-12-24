@@ -42,13 +42,24 @@ def test_claim_rejects_invalid_lease_parameters(tmp_path) -> None:
     async def scenario():
         store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
         job = await store.submit("task", principal_id="owner")
-        for worker_id, lease in [("", 10), ("worker", 0), ("worker", -1)]:
+        for worker_id, lease in [
+            ("", 10), ("worker", 0), ("worker", -1),
+            ("worker", float("nan")), ("worker", float("inf")),
+        ]:
             try:
                 await store.claim(job["id"], worker_id=worker_id, lease_seconds=lease)
             except ValueError:
                 pass
             else:
                 raise AssertionError("Expected invalid lease parameters to fail")
+        assert await store.claim(job["id"], worker_id="worker", lease_seconds=60)
+        for lease in (0, -1, float("nan"), float("inf")):
+            try:
+                await store.heartbeat(job["id"], worker_id="worker", lease_seconds=lease)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Expected invalid heartbeat lease to fail")
     asyncio.run(scenario())
 
 
