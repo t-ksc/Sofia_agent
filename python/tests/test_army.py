@@ -339,6 +339,6 @@ def test_army_metrics_migrate_supervision_phase_and_exclude_it_from_execution_ev
         "supervision_attempts": 1,
         "completion_rate": 1.0,
         "average_duration_ms": 100,
-        "last_execution_at": rows[0]["last_execution_at"],
+        "last_execution_at": 1.0,
         "evidence": "observed execution outcomes; not a measure of semantic accuracy",
     }]
