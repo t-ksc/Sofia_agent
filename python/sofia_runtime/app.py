@@ -477,6 +477,19 @@ def create_app(
         principal_id = authenticated_principal(authorization)
         return {"jobs": await get_store().list(principal_id=principal_id, limit=limit)}
 
+
+    @application.get("/v1/jobs/{job_id}/recovery", tags=["jobs"])
+    async def inspect_job_recovery(
+        job_id: str,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        """Read-only owner-scoped view of durable execution recovery state."""
+        principal_id = authenticated_principal(authorization)
+        try:
+            return await get_store().recovery_view(job_id, principal_id=principal_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Job not found") from None
+
     @application.get("/v1/jobs/{job_id}", tags=["jobs"])
     async def get_job(
         job_id: str,
