@@ -106,7 +106,10 @@ class RepositoryScanner:
                 relative = path.relative_to(base).as_posix()
                 if name.lower() in _PROJECT_MANIFESTS:
                     manifest_files.append(relative)
-                if _TEST_NAME.match(name):
+                path_parts = {part.lower() for part in path.relative_to(base).parts[:-1]}
+                if _TEST_NAME.match(name) or path_parts.intersection(
+                    {"test", "tests", "__tests__", "spec", "specs"}
+                ):
                     test_files += 1
                 elif language in {"py", "pyi", "ts", "tsx", "js", "jsx", "rs", "go"}:
                     source_files += 1
