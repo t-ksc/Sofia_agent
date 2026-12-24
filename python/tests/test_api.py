@@ -134,6 +134,12 @@ def test_durable_job_api_idempotency_is_owner_scoped_and_conflicts_on_payload_ch
     )
     assert conflict.status_code == 409
 
+    blank_key = client.post(
+        "/v1/jobs", headers=auth(),
+        json={"task": "ignored", "idempotency_key": "   "},
+    )
+    assert blank_key.status_code == 422
+
     other = TestClient(create_app(
         settings(api_principal_id="other-owner", state_dir=str(tmp_path / "other")),
         job_store=store,
