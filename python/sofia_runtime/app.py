@@ -129,7 +129,6 @@ def create_app(
                 str(Path(runtime_settings.state_dir) / "run-events.sqlite3")
             )
             application.state.run_events = run_events
-    application.state.provider_usage = usage_ledger
         return run_events
 
     async def persist_brain_event(event: dict[str, Any]) -> None:
@@ -255,6 +254,7 @@ def create_app(
     application.state.job_store = store
     application.state.worker = active_worker
     application.state.run_events = run_events
+    application.state.provider_usage = usage_ledger
     worker_stop = asyncio.Event()
     worker_task: asyncio.Task | None = None
 
