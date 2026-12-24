@@ -77,3 +77,32 @@ await supervisor.recover(
     reconciliation_note="Verified deployment provider shows no deployment created.",
 )
 ```
+
+
+## Dependency-aware Agent Scheduler
+
+Agent team tasks may declare a stable `task_key` and `depends_on` keys. The
+scheduler validates that dependency references are unique, known, same-team,
+and acyclic before enqueueing. SQLite persists dependency edges in
+`sofia_job_dependencies` within the same transaction as the job batch.
+
+Workers claim only jobs whose prerequisites have all completed. Independent
+jobs remain eligible for parallel workers. If a prerequisite fails or is
+cancelled, queued descendants are marked failed with an explicit dependency
+error rather than remaining blocked indefinitely. Explicit single-job claims
+apply the same dependency checks. Dependency scheduling does not automatically
+retry uncertain executions; the existing owner reconciliation requirement
+continues to apply.
+
+Example team task definitions:
+
+```python
+AgentTask("researcher", "Research the issue", task_key="research")
+AgentTask("builder", "Implement the change", task_key="build",
+          depends_on=("research",))
+AgentTask("reviewer", "Review the patch", task_key="review",
+          depends_on=("build",))
+```
+
+Retries, deadlines, resource-aware placement, and leader result synthesis are
+not implemented by this scheduler yet.
