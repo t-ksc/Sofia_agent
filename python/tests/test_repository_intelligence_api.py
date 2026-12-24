@@ -40,3 +40,30 @@ def test_repository_scan_requires_configured_root(tmp_path):
         headers={"Authorization": "Bearer scan-token"},
     )
     assert response.status_code == 503
+
+
+def test_repository_scan_can_create_idempotent_owner_approved_proposals(tmp_path):
+    (tmp_path / "module.py").write_text(
+        "# TODO: isolate provider adapter\\n", encoding="utf-8",
+    )
+    settings = Settings(
+        api_bearer_token=SecretStr("scan-token"),
+        api_principal_id="owner-1",
+        tool_root=str(tmp_path),
+        state_dir=str(tmp_path / ".state"),
+    )
+    client = TestClient(create_app(settings))
+    headers = {"Authorization": "Bearer scan-token"}
+
+    first = client.post("/v1/development/scan/proposals", headers=headers)
+    second = client.post("/v1/development/scan/proposals", headers=headers)
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert first.json()["approval_required"] is True
+    assert len(first.json()["proposals"]) == 1
+    proposal = first.json()["proposals"][0]
+    assert proposal["status"] == "proposed"
+    assert proposal["requires_approval"] is True
+    assert second.json()["proposals"][0]["id"] == proposal["id"]
+    assert len(client.get("/v1/development/tasks", headers=headers).json()["tasks"]) == 1
