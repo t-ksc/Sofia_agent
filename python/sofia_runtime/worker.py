@@ -30,6 +30,9 @@ class DurableWorker:
         lease_seconds: float = 30,
         heartbeat_interval: float | None = None,
         army_store: SQLiteArmyStore | None = None,
+        army_max_agents: int = 4096,
+        army_max_graph: int = 1024,
+        army_max_budget_units: int = 100_000_000,
     ) -> None:
         if lease_seconds <= 0:
             raise ValueError("lease_seconds must be positive")
@@ -41,7 +44,16 @@ class DurableWorker:
         self.worker_id = worker_id or str(uuid.uuid4())
         self.lease_seconds = lease_seconds
         self.heartbeat_interval = interval
+        if not 1 <= army_max_agents <= 4096:
+            raise ValueError("army_max_agents must be between 1 and 4096")
+        if not 1 <= army_max_graph <= 4096:
+            raise ValueError("army_max_graph must be between 1 and 4096")
+        if not 1 <= army_max_budget_units <= 100_000_000:
+            raise ValueError("army_max_budget_units must be between 1 and 100000000")
         self.army_store = army_store
+        self.army_max_agents = army_max_agents
+        self.army_max_graph = army_max_graph
+        self.army_max_budget_units = army_max_budget_units
 
 
     async def _run_army(self, job: dict[str, Any], cancelled: asyncio.Event) -> dict[str, Any]:
@@ -64,13 +76,16 @@ class DurableWorker:
             current = pending.pop()
             if current in definitions:
                 continue
-            if len(definitions) >= 256:
-                raise ValueError("Expanded army graph exceeds 256 armies")
+            if len(definitions) >= self.army_max_graph:
+                raise ValueError(f"Expanded army graph exceeds configured limit of {self.army_max_graph} armies")
             record = await self.army_store.get(principal_id, current)
             definition = record["definition"]
             definitions[current] = definition
             pending.extend(child for child in definition.child_army_ids if child not in definitions)
-        plan = build_execution_plan(army_id, definitions, max_agents=256)
+        plan = build_execution_plan(
+            army_id, definitions, max_agents=self.army_max_agents,
+            max_budget_units=self.army_max_budget_units,
+        )
         outcomes: list[dict[str, Any]] = []
         shared_context: list[dict[str, str]] = []
         steps = plan["steps"]
