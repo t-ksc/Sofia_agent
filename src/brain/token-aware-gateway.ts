@@ -456,7 +456,7 @@ export class TokenAwareGateway {
         // another already-approved route. Auth, billing, budget, timeout,
         // cancellation, and policy failures stop immediately.
         const recoverable = failure.code === "model_call_failed" &&
-          ["provider_invalid_response", "provider_empty_content", "provider_thinking_only_output"].includes(failure.reason ?? "");
+          ["provider_invalid_response", "provider_empty_content", "provider_thinking_only_output", "provider_output_truncated"].includes(failure.reason ?? "");
         if (!recoverable) throw failure;
       }
     }
