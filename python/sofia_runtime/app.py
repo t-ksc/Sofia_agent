@@ -590,6 +590,17 @@ def create_app(
         principal_id = authenticated_principal(authorization)
         return await owned_job(job_id, principal_id)
 
+    @application.get("/v1/jobs/{job_id}/usage", tags=["jobs"])
+    async def get_job_usage(
+        job_id: str,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal_id = authenticated_principal(authorization)
+        await owned_job(job_id, principal_id)
+        return await get_usage_ledger().summary_for_job(
+            principal_id=principal_id, job_id=job_id,
+        )
+
     @application.delete("/v1/jobs/{job_id}", tags=["jobs"])
     async def cancel_job(
         job_id: str,
