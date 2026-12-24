@@ -183,3 +183,55 @@ test("internal route classifies length-limited JSON as recoverable truncated out
     (error: unknown) => error instanceof MeteredProviderError && error.safeReason === "provider_output_truncated",
   );
 });
+
+test("Brain gateway falls back to a different approved route after malformed JSON", async () => {
+  const makeRoute = (id: string): ModelRoute => ({
+    id,
+    capabilities: ["reasoning"],
+    costWeight: 1,
+    latencyWeight: 1,
+    qualityWeight: 1,
+    healthy: true,
+  });
+  const calls: string[] = [];
+  const provider = {
+    async generate(_request: unknown, route: ModelRoute) {
+      calls.push(route.id);
+      return route.id === "primary-json"
+        ? { text: "{not-json", usage: { inputTokens: 10, outputTokens: 5 } }
+        : {
+            text: JSON.stringify({ objective: "fallback succeeded", constraints: [] }),
+            usage: { inputTokens: 12, outputTokens: 6 },
+          };
+    },
+  } as unknown as ModelProvider;
+  const primary = createInternalRoute({ modelProvider: provider, route: makeRoute("primary-json") });
+  const fallback = createInternalRoute({ modelProvider: provider, route: makeRoute("fallback-json") });
+  const budget = new TokenBudget(
+    { maxTokens: 20_000, maxCostNanoUsd: 1_000_000n, maxCalls: 4, maxInFlight: 1 },
+    ["primary-json", "fallback-json"].map((key) => ({
+      key,
+      limit: { maxTokens: 10_000, maxCostNanoUsd: 500_000n, maxCalls: 2, maxInFlight: 1 },
+      price: { inputNanoUsdPerToken: 1n, outputNanoUsdPerToken: 1n },
+    })),
+  );
+  const gateway = new TokenAwareGateway(budget, [primary, fallback]);
+  const result = await gateway.generate({
+    phase: "understand",
+    minimumQualityTier: 1,
+    requiredCapabilities: [],
+    core: {
+      instructions: "Return one JSON object.",
+      task: "Open a website",
+      acceptanceCriteria: [],
+      state: { phase: "understand" },
+      toolSchemas: [],
+    },
+    evidence: [],
+  });
+
+  assert.equal((result as { objective: string }).objective, "fallback succeeded");
+  assert.deepEqual(calls, ["primary-json", "fallback-json"]);
+  assert.equal(budget.snapshot().stopped, false);
+  assert.equal(budget.snapshot().unmeteredCalls, 0);
+});
