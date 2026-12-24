@@ -80,7 +80,7 @@ class RecoverableFailure extends Error {
     readonly category: FailureCategory,
     message: string,
     /** True only when the gateway proves the tool was rejected before execution. */
-    readonly confirmedNoEffect = false,
+    readonly retrySafe = false,
   ) {
     super(message);
     this.name = "RecoverableFailure";
@@ -768,7 +768,7 @@ export class SofiaBrain {
     // throwing. Reconcile that path too; otherwise the in-flight marker remains
     // set and the outer loop reports a generic uncertain-outcome failure even
     // when the browser has already committed the requested navigation.
-    if (!result.ok && result.outcome !== "not_started" &&
+    if (!result.ok && result.outcome !== "not_started" && result.outcome !== "safe_to_retry" &&
         (step.call.tool === "browser.goto" || step.call.tool === "browser.navigate") &&
         typeof step.call.input.pageId === "string" &&
         typeof step.call.input.url === "string") {
@@ -873,7 +873,7 @@ export class SofiaBrain {
       throw new RecoverableFailure(
         result.error?.category ?? "tool_error",
         result.error?.message ?? "Tool execution failed",
-        result.outcome === "not_started",
+        result.outcome === "not_started" || result.outcome === "safe_to_retry",
       );
     }
 
@@ -1178,7 +1178,7 @@ export class SofiaBrain {
               try {
                 await this.executeStep(step, input.principalId);
               } catch (error) {
-                if (error instanceof RecoverableFailure && error.confirmedNoEffect) {
+                if (error instanceof RecoverableFailure && error.retrySafe) {
                   // Clear the durable intent only when the gateway proves the
                   // adapter was rejected before it could start. If this checkpoint
                   // fails, restore the guard and stop rather than risk a replay.
