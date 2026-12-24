@@ -314,7 +314,7 @@ class SQLiteJobStore:
                     else:
                         db.rollback()
                     return None
-                db.execute(
+                cursor = db.execute(
                     """UPDATE sofia_jobs SET status='running',lease_owner=?,lease_expires_at=?,
                        updated_at=?,error=NULL,failure_class=NULL,next_attempt_at=NULL,
                        attempt_count=attempt_count+1
@@ -322,6 +322,17 @@ class SQLiteJobStore:
                          AND (next_attempt_at IS NULL OR next_attempt_at<=?)""",
                     (worker_id, now + lease_seconds, now, job_id, now),
                 )
+                owner = db.execute(
+                    "SELECT principal_id,attempt_count FROM sofia_jobs WHERE id=?",
+                    (job_id,),
+                ).fetchone()
+                if cursor.rowcount == 1 and owner and owner["principal_id"]:
+                    db.execute(
+                        """INSERT INTO sofia_job_attempts
+                           (job_id,principal_id,attempt_number,event,created_at)
+                           VALUES(?,?,?,?,?)""",
+                        (job_id, owner["principal_id"], owner["attempt_count"], "started", now),
+                    )
                 db.commit()
             return self.get_sync(job_id)
         return await asyncio.to_thread(write)
@@ -389,10 +400,44 @@ class SQLiteJobStore:
                         job_id, worker_id, now,
                     ),
                 )
+                if cursor.rowcount == 1:
+                    owner = db.execute(
+                        "SELECT principal_id FROM sofia_jobs WHERE id=?",
+                        (job_id,),
+                    ).fetchone()
+                    if owner and owner["principal_id"]:
+                        event = "retry_scheduled" if retry else status
+                        db.execute(
+                            """INSERT INTO sofia_job_attempts
+                               (job_id,principal_id,attempt_number,event,failure_class,detail,created_at)
+                               VALUES(?,?,?,?,?,?,?)""",
+                            (
+                                job_id, owner["principal_id"], attempts, event,
+                                failure_class, (error or "")[:1000], now,
+                            ),
+                        )
                 db.commit()
                 return cursor.rowcount == 1
 
         return await asyncio.to_thread(write)
+
+    async def get_attempts(
+        self, job_id: str, *, principal_id: str, limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        bounded = max(1, min(limit, 200))
+
+        def read() -> list[dict[str, Any]]:
+            with self._connect() as db:
+                rows = db.execute(
+                    """SELECT a.attempt_number,a.event,a.failure_class,a.detail,a.created_at
+                       FROM sofia_job_attempts a JOIN sofia_jobs j ON j.id=a.job_id
+                       WHERE a.job_id=? AND a.principal_id=? AND j.principal_id=?
+                       ORDER BY a.id DESC LIMIT ?""",
+                    (job_id, principal_id, principal_id, bounded),
+                ).fetchall()
+            return [dict(row) for row in reversed(rows)]
+
+        return await asyncio.to_thread(read)
 
     async def cancel(self, job_id: str, *, principal_id: str) -> bool:
         now = time.time()
