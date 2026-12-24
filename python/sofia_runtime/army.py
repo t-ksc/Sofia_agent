@@ -29,13 +29,15 @@ class ArmySubmission:
     team_id: str
     job_ids: tuple[str, ...]
     delegated_policies: dict[str, CapabilityPolicy]
+    capability_policy: CapabilityPolicy
 
 
 class AgentArmy:
     """Create teams and enqueue work without creating a second execution runtime.
 
-    DurableWorker remains the executor. This layer only validates membership,
-    delegates bounded authority, and submits jobs to the existing SQLite store.
+    DurableWorker remains the executor. The returned aggregate policy is injected
+    into the existing Tool Gateway so each worker principal is checked against
+    only its own delegated grants.
     """
 
     def __init__(
@@ -93,7 +95,6 @@ class AgentArmy:
 
         team_id = str(uuid.uuid4())
         job_ids: list[str] = []
-        # Validate the entire plan before enqueueing, so invalid teams create no jobs.
         for task in task_list:
             record = await self.store.submit(
                 task.task,
@@ -107,7 +108,16 @@ class AgentArmy:
                 },
             )
             job_ids.append(record["id"])
-        return ArmySubmission(team_id, tuple(job_ids), delegated)
+
+        aggregate_grants = parent_policy.grants + tuple(
+            grant for policy in delegated.values() for grant in policy.grants
+        )
+        return ArmySubmission(
+            team_id=team_id,
+            job_ids=tuple(job_ids),
+            delegated_policies=delegated,
+            capability_policy=CapabilityPolicy(aggregate_grants),
+        )
 
     async def run_bounded(self, operations: Iterable[Any]) -> list[Any]:
         """Run already-authorized async operations under the configured concurrency cap."""
