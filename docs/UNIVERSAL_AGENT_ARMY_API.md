@@ -58,3 +58,13 @@ The entrypoint uses `SOFIA_ARMY_STORE_DIR` when set; otherwise it stores records
 The current filesystem adapter is intended for a single API process. It uses hashed owner/army path segments, private file permissions, atomic file publication/replacement, and version checks. Do not share this filesystem adapter between multiple API replicas; use a transactional database repository with cross-process compare-and-swap before scaling horizontally.
 
 Archiving retains the record with an `archivedAt` marker. Archived records are hidden from normal get/list operations and their IDs remain reserved.
+
+
+## Execution-plan hierarchy metadata
+
+The deterministic plan retains a per-army `army_limits` entry containing that
+army’s own `max_concurrency`, `budget_units`, and nesting `depth`. Each agent
+step also carries `parent_army_id` and `depth`. The legacy root-level
+`max_concurrency` field remains for compatibility. A future scheduler must
+enforce each army's limit independently; these plan fields describe limits and
+do not themselves execute or schedule work.
