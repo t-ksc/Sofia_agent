@@ -134,15 +134,15 @@ class SQLiteApprovalStore:
             } for row in rows]
         return await asyncio.to_thread(read)
 
-    async def decide(self, request_id: str, principal_id: str, *, approve: bool) -> bool:
+    async def decide(self, request_id: str, principal_id: str, *, input_hash: str, approve: bool) -> bool:
         now = time.time()
         def write() -> bool:
             with self._connect() as db:
                 db.execute("BEGIN IMMEDIATE")
                 cursor = db.execute(
                     """UPDATE sofia_tool_approvals SET status=?,decided_at=?
-                       WHERE id=? AND principal_id=? AND status='pending' AND expires_at>?""",
-                    ("approved" if approve else "denied", now, request_id, principal_id, now),
+                       WHERE id=? AND principal_id=? AND input_hash=? AND status='pending' AND expires_at>?""",
+                    ("approved" if approve else "denied", now, request_id, principal_id, input_hash, now),
                 )
                 db.commit()
                 return cursor.rowcount == 1
