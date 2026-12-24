@@ -258,6 +258,12 @@ def create_app(
             missing.append("model_provider")
         if gateway is None:
             missing.append("tool_gateway")
+        if (
+            effective_tool_policy.allow_shell
+            and project_runtime is not None
+            and project_runtime.process_runner is None
+        ):
+            missing.append("isolated_process_sandbox")
         if runtime_settings.worker_enabled and active_worker is None:
             missing.append("durable_worker_requires_brain_and_tool_gateway")
         if composed_brain is None:
