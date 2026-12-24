@@ -219,7 +219,7 @@ class SofiaBrain:
                         # The gateway converts adapter exceptions into ok=False.
                         # Reconcile browser navigation through a separate read-only
                         # observation; accept only an exact normalized destination match.
-                        if (not observation["ok"] and
+                        if (not observation["ok"] and observation.get("outcome") != "not_started" and
                                 step.call.tool in {"browser.goto", "browser.navigate"}):
                             page_id = step.call.input.get("page_id", step.call.input.get("pageId"))
                             target_url = _canonical_browser_url(step.call.input.get("url"))
