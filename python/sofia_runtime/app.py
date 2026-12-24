@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import hashlib
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -502,6 +503,56 @@ def create_app(
             )
         except (OSError, ValueError) as exc:
             raise HTTPException(status_code=422, detail="Repository scan could not be completed") from exc
+
+
+    @application.post("/v1/development/analyze", tags=["development"])
+    async def analyze_repository(
+        authorization: str | None = Header(default=None),
+        max_proposals: int = Query(default=25, ge=1, le=50),
+    ) -> dict[str, Any]:
+        """Turn bounded repository markers into owner-approved development proposals."""
+        principal_id = authenticated_principal(authorization)
+        if not runtime_settings.tool_root.strip():
+            raise HTTPException(status_code=503, detail="Repository scan root is not configured")
+        try:
+            inventory = await asyncio.to_thread(
+                RepositoryScanner().scan, runtime_settings.tool_root,
+            )
+        except (OSError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail="Repository analysis could not be completed") from exc
+
+        proposals: list[dict[str, Any]] = []
+        for finding in inventory["findings"][:max_proposals]:
+            kind = str(finding["kind"]).upper()
+            relative_path = str(finding["path"])
+            line_number = int(finding["line"])
+            summary = str(finding["summary"])[:240]
+            fingerprint = hashlib.sha256(
+                f"{inventory['root_name']}:{relative_path}:{line_number}:{kind}:{summary}".encode("utf-8")
+            ).hexdigest()
+            risk = "high" if kind == "HACK" else "medium"
+            proposals.append(await get_development_store().propose(
+                owner_id=principal_id,
+                source="repository-intelligence",
+                title=f"Review {kind} in {relative_path}:{line_number}",
+                description=(
+                    f"Repository marker {kind} at {relative_path}:{line_number}. "
+                    f"Context: {summary or 'No additional context.'} "
+                    "Inspect the surrounding code, propose a minimal change, and add regression tests."
+                ),
+                risk=risk,
+                requires_approval=True,
+                idempotency_key=f"repo-marker:{fingerprint}",
+            ))
+        return {
+            "root_name": inventory["root_name"],
+            "scanned_files": inventory["scanned_files"],
+            "finding_count": len(inventory["findings"]),
+            "proposal_count": len(proposals),
+            "truncated": inventory["truncated"] or len(inventory["findings"]) > max_proposals,
+            "proposals": proposals,
+            "execution_started": False,
+        }
 
     @application.post("/v1/development/proposals", status_code=201, tags=["development"])
     async def propose_development_task(
