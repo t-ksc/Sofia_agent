@@ -66,6 +66,8 @@ class BubblewrapProcessRunner:
             "--tmpfs", "/",
             "--dir", "/usr",
             "--ro-bind", "/usr", "/usr",
+            "--symlink", "usr/bin", "/bin",
+            "--symlink", "usr/sbin", "/sbin",
             "--dir", "/etc",
             "--tmpfs", "/etc",
             "--dir", "/tmp",
@@ -130,6 +132,7 @@ class BubblewrapProcessRunner:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             start_new_session=True,
+            env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"},
         )
         stdout_task = asyncio.create_task(self._read_limited(process.stdout))
         stderr_task = asyncio.create_task(self._read_limited(process.stderr))
