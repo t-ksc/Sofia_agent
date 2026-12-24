@@ -148,9 +148,11 @@ def create_app(
             raise HTTPException(status_code=404, detail="Run not found") from None
         if job["principal_id"] != principal:
             raise HTTPException(status_code=404, detail="Run not found")
-        return {key: job[key] for key in (
-            "id", "status", "created_at", "updated_at", "result", "error",
-        )}
+        return {
+            key: job[key] for key in (
+                "id", "status", "created_at", "updated_at", "result", "error",
+            )
+        } | {"cancel_requested": job.get("cancel_requested_at") is not None}
 
     @application.post("/v1/jobs/{run_id}/cancel", tags=["agent"])
     async def cancel_job(
@@ -168,11 +170,17 @@ def create_app(
                 raise HTTPException(status_code=404, detail="Run not found") from None
             if job["principal_id"] != principal:
                 raise HTTPException(status_code=404, detail="Run not found")
-            return {"run_id": run_id, "status": job["status"], "cancel_requested": False}
+            return {
+                "run_id": run_id,
+                "status": job["status"],
+                "cancelled": job["status"] == "cancelled",
+                "cancel_requested": job.get("cancel_requested_at") is not None,
+            }
         job = await job_store.get(run_id)
         return {
             "run_id": run_id,
             "status": job["status"],
+            "cancelled": job["status"] == "cancelled",
             "cancel_requested": job.get("cancel_requested_at") is not None,
         }
 
