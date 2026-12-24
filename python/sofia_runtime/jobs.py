@@ -144,6 +144,7 @@ class SQLiteJobStore:
     async def claim_next(
         self, *, worker_id: str, lease_seconds: float = 30,
         max_running_per_army: int = 4,
+        max_reserved_budget_units: int = 100_000_000,
     ) -> dict[str, Any] | None:
         """Claim the oldest eligible job while applying owner/Army concurrency admission.
 
@@ -158,6 +159,8 @@ class SQLiteJobStore:
             raise ValueError("lease_seconds must be positive")
         if not 1 <= max_running_per_army <= 64:
             raise ValueError("max_running_per_army must be between 1 and 64")
+        if not 1 <= max_reserved_budget_units <= 100_000_000:
+            raise ValueError("max_reserved_budget_units must be between 1 and 100000000")
         now = time.time()
 
         def write() -> dict[str, Any] | None:
@@ -174,6 +177,7 @@ class SQLiteJobStore:
                     "SELECT principal_id,payload_json FROM sofia_jobs WHERE status='running'"
                 ).fetchall()
                 running_by_army: dict[tuple[str | None, str], int] = {}
+                reserved_budget_by_owner: dict[str | None, int] = {}
                 for running in running_rows:
                     try:
                         running_payload = json.loads(running["payload_json"] or "{}")
@@ -182,9 +186,13 @@ class SQLiteJobStore:
                     if running_payload.get("kind") != "army_execution":
                         continue
                     running_army = running_payload.get("army_id")
+                    owner = running["principal_id"]
                     if isinstance(running_army, str) and running_army:
-                        key = (running["principal_id"], running_army)
+                        key = (owner, running_army)
                         running_by_army[key] = running_by_army.get(key, 0) + 1
+                    reserved = running_payload.get("scheduler_budget_units", 0)
+                    if isinstance(reserved, int) and not isinstance(reserved, bool) and reserved > 0:
+                        reserved_budget_by_owner[owner] = reserved_budget_by_owner.get(owner, 0) + reserved
 
                 candidates = db.execute(
                     "SELECT id,principal_id,payload_json FROM sofia_jobs "
@@ -198,10 +206,32 @@ class SQLiteJobStore:
                         candidate_payload = {}
                     if candidate_payload.get("kind") == "army_execution":
                         candidate_army = candidate_payload.get("army_id")
+                        owner = candidate["principal_id"]
                         if isinstance(candidate_army, str) and candidate_army:
-                            key = (candidate["principal_id"], candidate_army)
-                            if running_by_army.get(key, 0) >= max_running_per_army:
+                            key = (owner, candidate_army)
+                            configured_limit = candidate_payload.get(
+                                "scheduler_max_concurrency", max_running_per_army,
+                            )
+                            if (
+                                not isinstance(configured_limit, int)
+                                or isinstance(configured_limit, bool)
+                                or not 1 <= configured_limit <= 64
+                            ):
+                                configured_limit = max_running_per_army
+                            if running_by_army.get(key, 0) >= min(
+                                configured_limit, max_running_per_army,
+                            ):
                                 continue
+                        reservation = candidate_payload.get("scheduler_budget_units", 0)
+                        if (
+                            not isinstance(reservation, int)
+                            or isinstance(reservation, bool)
+                            or reservation < 0
+                            or reservation > max_reserved_budget_units
+                        ):
+                            continue
+                        if reserved_budget_by_owner.get(owner, 0) + reservation > max_reserved_budget_units:
+                            continue
                     selected_id = candidate["id"]
                     break
 
