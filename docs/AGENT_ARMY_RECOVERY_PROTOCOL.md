@@ -4,7 +4,7 @@ Status: design contract; implementation is intentionally not enabled yet.
 
 ## Current implementation boundary
 
-The SQLite message bus now exposes `recover_delivered(...)` for a single previously acknowledged message. It requires the inbox delivery timestamp and matching replay-guard row in the same database, checks that the replay expiry matches the signed envelope, checks the delivery/replay timestamps, and re-verifies the original HMAC and exact tenant/army/run/sender/recipient scope. It does not consume the nonce again and can recover a message after its original validity window only when the durable first-delivery receipt proves it was accepted within that window.
+The SQLite message bus now exposes `recover_delivered(...)` for a single previously acknowledged message. It requires the inbox delivery timestamp and matching replay-guard row in the same database, checks that the replay expiry matches the signed envelope, checks the delivery/replay timestamps, and re-verifies the original HMAC and exact tenant/army/run/sender/recipient scope. It does not consume the nonce again and can recover a message after its original validity window only when the durable first-delivery receipt proves it was accepted within that window. Replay records are retained for a bounded seven-day recovery window rather than being deleted immediately at message expiry.
 
 This method is not yet wired into the worker's checkpoint-resume path. The worker still fails closed when both a checkpoint and authenticated message delivery are present. The method is a transport primitive, not an exactly-once execution guarantee.
 
