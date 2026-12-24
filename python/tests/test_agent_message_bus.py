@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from sofia_runtime.agent_identity import AgentMessageKeyring
+from sofia_runtime.agent_identity import AgentMessageError, AgentMessageKeyring
 from sofia_runtime.agent_message_bus import SQLiteAgentMessageBus, keyring_from_json
 
 
@@ -60,12 +60,14 @@ class AgentMessageBusTests(unittest.TestCase):
             {"army_id": "army-2"},
             {"run_id": "run-2"},
             {"recipient_id": "agent-a"},
+            {"sender_id": "agent-b"},
         ):
             with self.subTest(values=values):
                 result = self.bus.receive(
                     tenant_id=values.get("tenant_id", "tenant-1"),
                     army_id=values.get("army_id", "army-1"),
                     run_id=values.get("run_id", "run-1"),
+                    sender_id=values.get("sender_id", "agent-a"),
                     recipient_id=values.get("recipient_id", "agent-b"),
                 )
                 self.assertEqual(result, [])
