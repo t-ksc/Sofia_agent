@@ -201,10 +201,10 @@ class SofiaBrain:
                         if step.call.tool == "browser.screenshot" and observation["ok"]:
                             screenshot_data = observation.get("data")
                             observer = getattr(self.planner, "inspect_screenshot", None)
-                            if isinstance(screenshot_data, dict) and callable(observer):
+                            if isinstance(screenshot_data, dict):
                                 image_base64 = screenshot_data.get("image_base64")
                                 media_type = screenshot_data.get("media_type", "image/png")
-                                if isinstance(image_base64, str):
+                                if callable(observer) and isinstance(image_base64, str):
                                     try:
                                         visual = await _await_or_cancel(
                                             observer(image_base64, media_type=media_type), cancellation,
