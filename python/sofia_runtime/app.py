@@ -13,7 +13,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from .army import ArmyConflictError, ArmyDefinition, ArmyNotFoundError, SQLiteArmyStore
 from .audit import SQLiteHMACAuditSink
 from .approvals import SQLiteApprovalStore
-from .audit import SQLiteHMACAuditSink
 from .brain import PlanVerifier
 from .config import Settings
 from .events import SQLiteRunEventStore
@@ -169,7 +168,6 @@ def create_app(
     application.state.project_runtime = project_runtime
     application.state.security_audit = persistent_audit
     application.state.tool_approvals = persistent_approvals
-    application.state.security_audit = persistent_audit
     application.state.brain = composed_brain
     application.state.job_store = store
     application.state.worker = active_worker
