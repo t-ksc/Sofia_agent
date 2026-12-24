@@ -26,7 +26,8 @@ class FileCheckpointStore implements CheckpointStore {
   }
 
   async save(checkpoint: Checkpoint): Promise<void> {
-    await fs.mkdir(this.directory, { recursive: true });
+    await fs.mkdir(this.directory, { recursive: true, mode: 0o700 });
+    await fs.chmod(this.directory, 0o700);
     if (!/^[0-9a-f-]{36}$/i.test(checkpoint.id)) throw new Error("Invalid checkpoint ID");
     const target = path.join(this.directory, checkpoint.id + ".json");
     const temporary = target + "." + randomBytes(8).toString("hex") + ".tmp";
