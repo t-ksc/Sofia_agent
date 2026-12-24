@@ -106,3 +106,27 @@ AgentTask("reviewer", "Review the patch", task_key="review",
 
 Retries, deadlines, resource-aware placement, and leader result synthesis are
 not implemented by this scheduler yet.
+
+## Agent liveness and supervision
+
+The durable Agent Directory records an owner-scoped heartbeat for each active
+agent. DurableWorker refreshes that heartbeat while an agent job is running.
+Pausing or revoking an agent prevents subsequent heartbeats; a running worker
+signals cooperative cancellation when its next heartbeat is rejected.
+
+Inspect health without changing lifecycle state:
+
+```python
+from sofia_runtime.supervisor import JobSupervisor
+
+supervisor = JobSupervisor(
+    job_store,
+    agent_directory=agent_directory,
+    stale_after_seconds=90,
+)
+health = await supervisor.inspect_agents(owner_principal_id="owner-123")
+```
+
+Health is reported as `healthy`, `stale`, `not_seen`, `paused`, or
+`revoked`. A never-started agent is `not_seen`, not falsely marked stale.
+The supervisor does not automatically restart, resume, or reassign agents.
