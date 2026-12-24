@@ -65,16 +65,27 @@ def create_app(
         composed_brain = create_brain(
             runtime_settings, gateway, verifier=verifier, on_event=persist_brain_event,
         )
-    elif composed_brain is not None:
-        previous_observer = getattr(composed_brain, "on_event", None)
+    def attach_event_observer(target_brain: Any | None) -> None:
+        if target_brain is None or getattr(target_brain, "_sofia_event_store_attached", False):
+            return
+        previous_observer = getattr(target_brain, "on_event", None)
 
         async def combined_observer(event: dict[str, Any]) -> None:
             if previous_observer is not None:
                 await previous_observer(event)
             await persist_brain_event(event)
 
-        if hasattr(composed_brain, "on_event"):
-            composed_brain.on_event = combined_observer
+        if hasattr(target_brain, "on_event"):
+            target_brain.on_event = combined_observer
+            target_brain._sofia_event_store_attached = True
+
+    if composed_brain is not None and not getattr(composed_brain, "on_event", None):
+        # Model-composed Brain already receives the callback at construction.
+        composed_brain._sofia_event_store_attached = True
+    else:
+        attach_event_observer(composed_brain)
+    if worker is not None and getattr(worker, "brain", None) is not composed_brain:
+        attach_event_observer(worker.brain)
 
     if worker_poll_interval <= 0:
         raise ValueError("worker_poll_interval must be positive")
