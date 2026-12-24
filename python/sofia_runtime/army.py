@@ -171,8 +171,11 @@ class AgentArmy:
         owner = owner_principal_id.strip()
         if not owner or not team_id.strip():
             raise ValueError("owner_principal_id and team_id are required")
-        records = await self.store.list(principal_id=owner, limit=500)
-        team_jobs = [item for item in records if (item.get("payload") or {}).get("team_id") == team_id]
+        if hasattr(self.store, "list_team"):
+            team_jobs = await self.store.list_team(principal_id=owner, team_id=team_id)
+        else:
+            records = await self.store.list(principal_id=owner, limit=500)
+            team_jobs = [item for item in records if (item.get("payload") or {}).get("team_id") == team_id]
         counts = {"queued": 0, "running": 0, "completed": 0, "failed": 0, "cancelled": 0}
         by_agent: dict[str, dict[str, Any]] = {}
         for item in team_jobs:
