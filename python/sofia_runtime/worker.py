@@ -158,9 +158,14 @@ class DurableWorker:
                 job["id"], worker_id=self.worker_id, result=serialized, error=error,
                 retryable=error is not None,
             )
+            if not finished:
+                state = "lease_lost"
+            else:
+                final_record = await self.store.get(job["id"])
+                state = "retry_scheduled" if final_record["status"] == "queued" else "finished"
             return {
                 "job_id": job["id"],
-                "state": "finished" if finished else "lease_lost",
+                "state": state,
                 "result": serialized,
             }
         except asyncio.CancelledError:
@@ -173,9 +178,14 @@ class DurableWorker:
                 job["id"], worker_id=self.worker_id, error=f"{type(exc).__name__}: {exc}",
                 retryable=True,
             )
+            if not finished:
+                state = "lease_lost"
+            else:
+                final_record = await self.store.get(job["id"])
+                state = "retry_scheduled" if final_record["status"] == "queued" else "failed"
             return {
                 "job_id": job["id"],
-                "state": "failed" if finished else "lease_lost",
+                "state": state,
                 "error": str(exc),
             }
         finally:
