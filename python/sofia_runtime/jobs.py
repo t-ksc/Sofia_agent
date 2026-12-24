@@ -285,7 +285,7 @@ class SQLiteJobStore:
 
     @staticmethod
     def _reserve_resources_in_transaction(
-        db: sqlite3.Connection, job_id: str, worker_id: str, capacity: Any, now: float,
+        db: sqlite3.Connection, job_id: str, resource_pool_id: str, capacity: Any, now: float,
     ) -> bool:
         from .resource_pool import ResourceVector
         row = db.execute(
@@ -299,7 +299,7 @@ class SQLiteJobStore:
             return False
         rows = db.execute(
             "SELECT resources_json FROM sofia_job_resource_reservations WHERE worker_id=?",
-            (worker_id,),
+            (resource_pool_id,),
         ).fetchall()
         used = ResourceVector()
         for item in rows:
@@ -310,19 +310,27 @@ class SQLiteJobStore:
             """INSERT INTO sofia_job_resource_reservations
                (job_id,worker_id,resources_json,state,created_at,updated_at)
                VALUES(?,?,?,'active',?,?)""",
-            (job_id, worker_id, json.dumps(request.as_dict(), sort_keys=True), now, now),
+            (job_id, resource_pool_id, json.dumps(request.as_dict(), sort_keys=True), now, now),
         )
         return True
 
     async def claim_next(self, *, worker_id: str, lease_seconds: float = 30,
                          worker_labels: tuple[str, ...] | list[str] = (),
-                         worker_capacity: Any = None) -> dict[str, Any] | None:
+                         worker_capacity: Any = None,
+                         resource_pool_id: str | None = None) -> dict[str, Any] | None:
         """Claim the highest-priority job compatible with this worker's resource labels."""
         if not worker_id.strip():
             raise ValueError("worker_id must not be empty")
         if lease_seconds <= 0:
             raise ValueError("lease_seconds must be positive")
         available_labels = json.dumps(self._normalize_labels(worker_labels))
+        from .resource_pool import ResourceVector
+        capacity = worker_capacity if worker_capacity is not None else ResourceVector()
+        if not isinstance(capacity, ResourceVector):
+            raise ValueError("worker_capacity must be a ResourceVector")
+        pool_id = resource_pool_id or worker_id
+        if not isinstance(pool_id, str) or not pool_id.strip():
+            raise ValueError("resource_pool_id must be a non-empty string")
         now = time.time()
         def write() -> dict[str, Any] | None:
             with self._connect() as db:
@@ -382,12 +390,10 @@ class SQLiteJobStore:
                        ORDER BY owner_running ASC,priority DESC,created_at ASC,j.id ASC""",
                     (now, self.max_running_per_owner, available_labels)
                 ).fetchall()
-                from .resource_pool import ResourceVector
-                capacity = worker_capacity or ResourceVector()
                 selected_id = None
                 for candidate in candidates:
                     if not self._reserve_resources_in_transaction(
-                        db, candidate["id"], worker_id, capacity, now,
+                        db, candidate["id"], pool_id, capacity, now,
                     ):
                         continue
                     cursor = db.execute(
@@ -411,12 +417,20 @@ class SQLiteJobStore:
 
     async def claim(self, job_id: str, *, worker_id: str, lease_seconds: float = 30,
                     worker_labels: tuple[str, ...] | list[str] = (),
-                    worker_capacity: Any = None) -> dict[str, Any] | None:
+                    worker_capacity: Any = None,
+                    resource_pool_id: str | None = None) -> dict[str, Any] | None:
         if not worker_id.strip():
             raise ValueError("worker_id must not be empty")
         if lease_seconds <= 0:
             raise ValueError("lease_seconds must be positive")
         available_labels = set(self._normalize_labels(worker_labels))
+        from .resource_pool import ResourceVector
+        capacity = worker_capacity if worker_capacity is not None else ResourceVector()
+        if not isinstance(capacity, ResourceVector):
+            raise ValueError("worker_capacity must be a ResourceVector")
+        pool_id = resource_pool_id or worker_id
+        if not isinstance(pool_id, str) or not pool_id.strip():
+            raise ValueError("resource_pool_id must be a non-empty string")
         now = time.time()
         def write() -> dict[str, Any] | None:
             with self._connect() as db:
@@ -481,10 +495,8 @@ class SQLiteJobStore:
                     else:
                         db.rollback()
                     return None
-                from .resource_pool import ResourceVector
-                capacity = worker_capacity or ResourceVector()
                 if not self._reserve_resources_in_transaction(
-                    db, job_id, worker_id, capacity, now,
+                    db, job_id, pool_id, capacity, now,
                 ):
                     db.rollback()
                     return None
@@ -556,8 +568,8 @@ class SQLiteJobStore:
                     )
                 if cursor.rowcount == 1:
                     db.execute(
-                        "DELETE FROM sofia_job_resource_reservations WHERE job_id=? AND worker_id=? AND state='active'",
-                        (job_id, worker_id),
+                        "DELETE FROM sofia_job_resource_reservations WHERE job_id=? AND state='active'",
+                        (job_id,),
                     )
                 db.commit()
                 return cursor.rowcount == 1
