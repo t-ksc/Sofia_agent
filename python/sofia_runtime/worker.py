@@ -140,6 +140,7 @@ class DurableWorker:
             result = await agent_brain.run(
                 agent_task, principal_id=principal_id,
                 run_id=f"{job['id']}:army:{index}", cancelled=cancelled,
+                agent_id=step["agent_id"],
             )
             serialized = asdict(result) if hasattr(result, "__dataclass_fields__") else result
             summary = getattr(result, "summary", None)
@@ -196,6 +197,7 @@ class DurableWorker:
         review = await commander_brain.run(
             review_task, principal_id=principal_id,
             run_id=f"{job['id']}:army:supervision", cancelled=cancelled,
+            agent_id=commander["agent_id"],
         )
         review_serialized = (
             asdict(review) if hasattr(review, "__dataclass_fields__") else review
