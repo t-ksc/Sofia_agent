@@ -141,7 +141,7 @@ class SQLiteJobStore:
                 # Recover a completed result if the worker crashed before finalizing the row.
                 # Never replay a Brain/browser task whose side effects may be uncertain.
                 expired = db.execute(
-                    """SELECT id,checkpoint_json FROM sofia_jobs
+                    """SELECT id,checkpoint_json,cancel_requested_at FROM sofia_jobs
                        WHERE status='running' AND (lease_expires_at IS NULL OR lease_expires_at<=?)""",
                     (now,),
                 ).fetchall()
@@ -152,7 +152,11 @@ class SQLiteJobStore:
                         checkpoint = {}
                     if checkpoint.get("phase") == "brain_completed" and "result" in checkpoint:
                         recovery_error = checkpoint.get("error")
-                        recovery_status = "failed" if recovery_error else "completed"
+                        if item["cancel_requested_at"] is not None:
+                            recovery_status = "cancelled"
+                            recovery_error = "Cancellation requested; worker stopped"
+                        else:
+                            recovery_status = "failed" if recovery_error else "completed"
                         db.execute(
                             """UPDATE sofia_jobs SET status=?,result_json=?,updated_at=?,
                                lease_owner=NULL,lease_expires_at=NULL,error=?
