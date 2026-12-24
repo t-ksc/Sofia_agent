@@ -11,3 +11,9 @@ def test_health_reports_python_runtime() -> None:
         "runtime": "python",
         "migration": "in-progress",
     }
+
+
+def test_root_identifies_python_service() -> None:
+    response = TestClient(app).get("/")
+    assert response.status_code == 200
+    assert response.json() == {"service": "Sofia Agent", "runtime": "python"}
