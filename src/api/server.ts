@@ -13,6 +13,7 @@ import { CronScheduler, type CronScheduleInput } from "../brain/cron-scheduler.j
 import { createUserMemoryEntry, type UserMemoryKind } from "../brain/user-memory.js";
 import { ArmyService, ArmyConflictError, ArmyValidationError } from "../army/army-service.js";
 import type { ArmyCreateInput, ArmyUpdateInput } from "../army/types.js";
+import { ArmyExecutionService } from "../army/army-execution.js";
 
 interface ActiveRun {
   id: string;
@@ -138,6 +139,7 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
   const maxRunsPerKeyPerDay = integerSetting("maxRunsPerKeyPerDay", config.maxRunsPerKeyPerDay, 100, 0, 1_000_000);
   const maxToolCallsPerKeyPerDay = integerSetting("maxToolCallsPerKeyPerDay", config.maxToolCallsPerKeyPerDay, 1000, 0, 1_000_000);
   const usage = new UsageLimiter(maxRunsPerKeyPerDay, maxToolCallsPerKeyPerDay, config.usageStorePath);
+  const armyExecution = armyService && deps.brainFactory ? new ArmyExecutionService(armyService, deps.brainFactory) : undefined;
   const countToolCall = (keyId: string, controller: AbortController, event: { type: string }): boolean => {
     if (event.type !== "tool.started") return true;
     try { usage.consumeToolCall(keyId); return true; }
@@ -301,6 +303,39 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
       const requestUrl = new URL(req.url ?? "/", "http://sofia.local");
       if (requestUrl.pathname === "/v1/armies" || requestUrl.pathname.startsWith("/v1/armies/")) {
         if (!armyService) return json(res, 503, { error: "army_service_unavailable" }, origin, config);
+        const executeMatch = requestUrl.pathname.match(/^\/v1\/armies\/([^/]+)\/execute$/);
+        if (executeMatch && req.method === "POST") {
+          if (!auth.scopes.includes("army:execute")) return json(res, 403, { error: "forbidden", requiredScope: "army:execute" }, origin, config);
+          if (!armyExecution) return json(res, 503, { error: "army_execution_unavailable" }, origin, config);
+          let id: string;
+          try { id = decodeURIComponent(executeMatch[1]!); } catch { return json(res, 400, { error: "invalid_army_id" }, origin, config); }
+          const raw = await body(req, maxBytes);
+          if (!raw || typeof raw !== "object" || Array.isArray(raw) || typeof (raw as Record<string, unknown>).task !== "string") {
+            return json(res, 400, { error: "task_required" }, origin, config);
+          }
+          const task = (raw as Record<string, unknown>).task as string;
+          if (!task.trim() || task.length > 20_000) return json(res, 400, { error: "invalid_task" }, origin, config);
+          try { usage.consume(auth.keyId); }
+          catch { return json(res, 429, { error: "quota_exceeded" }, origin, config); }
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(new Error("Army execution timed out.")), requestTimeoutMs);
+          try {
+            const result = await armyExecution.execute(auth.keyId, id, task, {
+              signal: controller.signal,
+              onEvent: (event) => {
+                if (event.type === "brain.tool.started") countToolCall(auth.keyId, controller, { type: "tool.started" });
+              },
+            });
+            if (controller.signal.aborted) return json(res, 429, { error: "army_execution_aborted", message: controller.signal.reason instanceof Error ? controller.signal.reason.message : "Army execution aborted." }, origin, config);
+            return json(res, result.status === "completed" ? 200 : 502, { execution: result }, origin, config);
+          } catch (error) {
+            const message = error instanceof Error ? error.message : "Army execution failed.";
+            const status = message === "Army not found." ? 404 : controller.signal.aborted ? 504 : 502;
+            return json(res, status, { error: status === 404 ? "army_not_found" : status === 504 ? "army_execution_timeout" : "army_execution_failed", message }, origin, config);
+          } finally {
+            clearTimeout(timer);
+          }
+        }
         const itemMatch = requestUrl.pathname.match(/^\/v1\/armies\/([^/]+)$/);
         if (requestUrl.pathname !== "/v1/armies" && !itemMatch) return json(res, 404, { error: "army_not_found" }, origin, config);
         const requireScope = (scope: string): boolean => auth.scopes.includes(scope);
