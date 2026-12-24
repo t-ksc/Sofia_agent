@@ -74,10 +74,8 @@ class DurableWorker:
                 # Durable job ownership remains the authenticated owner so
                 # owner-scoped list/cancel semantics are preserved. Agent
                 # identity is carried separately and is the Brain's authority.
-                principal_id=job.get("payload", {}).get(
-                    "agent_principal_id", job.get("principal_id"),
-                ),
-                capability_scope=job.get("payload", {}).get("capability_scope", "default"),
+                principal_id=job.get("execution_principal_id") or job.get("principal_id"),
+                capability_scope=job.get("capability_scope", "default"),
                 run_id=job["id"],
                 cancelled=cancelled,
             )
