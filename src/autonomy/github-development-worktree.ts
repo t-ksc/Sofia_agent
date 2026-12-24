@@ -31,10 +31,10 @@ function canonicalGitHubRemote(value: string): string {
   try { url = new URL(value); } catch { throw new Error("Expected repository remote must be a valid HTTPS GitHub URL."); }
   if (url.protocol !== "https:" || url.hostname !== "github.com" || url.port ||
       url.username || url.password || url.search || url.hash ||
-      !/^\\/[^/]+\\/[^/]+(?:\\.git)?$/.test(url.pathname)) {
+      !/^\/[^/]+\/[^/]+(?:\.git)?$/.test(url.pathname)) {
     throw new Error("Only credential-free HTTPS remotes on github.com are allowed.");
   }
-  return "https://github.com" + url.pathname.replace(/\\.git$/, "");
+  return "https://github.com" + url.pathname.replace(/\.git$/, "");
 }
 
 export function createGitHubDevelopmentWorktreeResolver(options: GitHubDevelopmentWorktreeOptions) {
