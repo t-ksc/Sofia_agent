@@ -67,33 +67,71 @@ def build_agent_allocation(
     task_type: str,
     *,
     max_agents: int = 16,
+    metrics: list[dict[str, Any]] | None = None,
+    min_attempts: int = 3,
 ) -> dict[str, Any]:
-    """Select a bounded set of declared-capability agents; retain the root commander."""
+    """Select declared-capability specialists using sufficiently observed outcomes as a tie-breaker."""
     if not isinstance(task_type, str) or not task_type.strip() or len(task_type) > 100:
         raise ValueError("task_type must be a non-empty string of at most 100 characters")
     if not 2 <= max_agents <= 64:
         raise ValueError("max_agents must be between 2 and 64")
+    if not 1 <= min_attempts <= 100:
+        raise ValueError("min_attempts must be between 1 and 100")
     if not steps:
         raise ValueError("execution plan has no agents")
 
     requested = " ".join(task_type.casefold().split())
     commander = steps[0]
     selected = [commander]
+    metric_by_key = {
+        (item.get("army_id"), item.get("agent_id")): item
+        for item in (metrics or [])
+        if isinstance(item, dict)
+        and isinstance(item.get("army_id"), str)
+        and isinstance(item.get("agent_id"), str)
+    }
     matched: list[dict[str, Any]] = []
-    for step in steps[1:]:
+    for position, step in enumerate(steps[1:]):
         labels = step.get("capability_labels", [])
         if not isinstance(labels, list):
             continue
-        if any(
+        if not any(
             isinstance(label, str)
             and " ".join(label.casefold().split()) == requested
             for label in labels
         ):
-            matched.append(step)
+            continue
+        observed = metric_by_key.get((step.get("army_id"), step.get("agent_id")), {})
+        attempts = observed.get("attempts", 0)
+        if not isinstance(attempts, int) or isinstance(attempts, bool) or attempts < 0:
+            attempts = 0
+        evidence = attempts >= min_attempts
+        rate = observed.get("completion_rate", 0.0)
+        duration = observed.get("average_duration_ms", 0)
+        if not isinstance(rate, (int, float)) or isinstance(rate, bool) or not 0 <= rate <= 1:
+            rate = 0.0
+        if not isinstance(duration, int) or isinstance(duration, bool) or duration < 0:
+            duration = 0
+        matched.append({
+            "step": step,
+            "position": position,
+            "attempts": attempts,
+            "has_evidence": evidence,
+            "completion_rate": float(rate),
+            "average_duration_ms": duration,
+        })
     if not matched:
         raise ValueError(f"no agent declares the requested capability: {task_type.strip()}")
+    matched.sort(key=lambda item: (
+        not item["has_evidence"],
+        -item["completion_rate"] if item["has_evidence"] else 0,
+        item["average_duration_ms"] if item["has_evidence"] else 0,
+        -item["attempts"] if item["has_evidence"] else 0,
+        item["position"],
+    ))
     capacity = max_agents - 1
-    selected.extend(matched[:capacity])
+    chosen = matched[:capacity]
+    selected.extend(item["step"] for item in chosen)
     return {
         "task_type": task_type.strip(),
         "steps": selected,
@@ -103,7 +141,17 @@ def build_agent_allocation(
         "omitted_specialist_count": len(matched) - (len(selected) - 1),
         "max_agents": max_agents,
         "commander_retained": True,
-        "selection_policy": "exact_declared_capability_and_plan_order",
+        "selection_policy": "exact_declared_capability_then_observed_performance",
+        "performance_minimum_attempts": min_attempts,
+        "selected_specialists": [
+            {
+                "army_id": item["step"]["army_id"],
+                "agent_id": item["step"]["agent_id"],
+                "observed_attempts": item["attempts"],
+                "performance_used": item["has_evidence"],
+            }
+            for item in chosen
+        ],
         "automatic_permission_changes": False,
         "advisory_only": False,
     }
