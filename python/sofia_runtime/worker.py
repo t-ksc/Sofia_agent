@@ -11,6 +11,7 @@ from .jobs import SQLiteJobStore
 from .capabilities import CapabilityPolicy
 from .capability_registry import SQLiteCapabilityRegistry
 from .agent_directory import SQLiteAgentDirectory
+from .resource_pool import ResourceVector
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +36,7 @@ class DurableWorker:
         owner_capability_policy: CapabilityPolicy | None = None,
         agent_directory: SQLiteAgentDirectory | None = None,
         worker_labels: tuple[str, ...] = (),
+        worker_capacity: ResourceVector | None = None,
     ) -> None:
         if lease_seconds <= 0:
             raise ValueError("lease_seconds must be positive")
@@ -53,6 +55,9 @@ class DurableWorker:
         ):
             raise ValueError("worker_labels must be a tuple of up to 32 non-empty labels")
         self.worker_labels = tuple(sorted(set(worker_labels)))
+        if worker_capacity is not None and not isinstance(worker_capacity, ResourceVector):
+            raise ValueError("worker_capacity must be a ResourceVector")
+        self.worker_capacity = worker_capacity or ResourceVector()
         capability_configured = any((
             capability_registry is not None,
             owner_principal_id is not None,
@@ -77,6 +82,7 @@ class DurableWorker:
         job = await self.store.claim_next(
             worker_id=self.worker_id, lease_seconds=self.lease_seconds,
             worker_labels=self.worker_labels,
+            worker_capacity=self.worker_capacity,
         )
         if job is None:
             return None
