@@ -1238,7 +1238,7 @@ test("Brain reconciles a persisted in-flight browser navigation before resuming 
       strategy: "initial", reason: "Navigate to example.com",
       steps: [{
         id: "goto-example", objective: "Open example.com", dependencies: [],
-        call: { tool: "browser.goto", input: { pageId: "page-1", url: target } },
+        call: { tool: "browser.goto", input: { page_id: "page-1", url: target } },
       }],
     },
     acceptanceCriteria: [],
