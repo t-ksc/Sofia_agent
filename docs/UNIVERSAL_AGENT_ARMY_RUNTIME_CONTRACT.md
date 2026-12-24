@@ -10,7 +10,12 @@ so callers do not mistake declarative fields for active runtime controls.
   authenticated owner in SQLite.
 - Nested Army graphs reject missing children and cycles.
 - Execution plans expand deterministically, put each Army commander first, and
-  enforce the aggregate agent-count and budget-unit admission limits.
+  enforce aggregate agent-count and budget-unit admission limits. Within each
+  Army, declared agent dependencies are validated for missing references, self
+  references, duplicates, and cycles; plans use a stable topological order.
+  Capability-based allocation includes the full prerequisite dependency closure
+  before selecting a specialist, and the worker executes sequentially so every
+  prerequisite must complete before its dependent is started.
 - DurableWorker executes the expanded plan sequentially through Sofia Brain.
   When a server-side `brain_resolver` is injected, each agent's `model_profile`
   selects an allowlisted Brain. Every selected Brain must share the exact same
@@ -21,9 +26,9 @@ so callers do not mistake declarative fields for active runtime controls.
   and final supervision are also bounded. The durable job lifecycle completion
   is reported separately from the supervisor's `task_status` (`complete`,
   `partial`, `blocked`, or `unknown`), so a successfully executed job cannot
-  silently turn an incomplete task verdict into a claim of task success. Rework directives identify nested
-  agents by the composite `army_id` + `agent_id`; legacy agent-only references
-  are accepted only when globally unambiguous. Rework, initial execution, and
+  silently turn an incomplete task verdict into a claim of task success. Rework
+  directives use `rework_targets` with the composite `army_id` + `agent_id`;
+  legacy agent-only references are accepted only when globally unambiguous. Rework, initial execution, and
   final supervision retain owner/run/agent attribution through the same Brain
   adapter path.
 - Capability-based dynamic allocation keeps the root commander and selects only
