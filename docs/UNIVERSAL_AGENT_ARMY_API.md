@@ -84,25 +84,19 @@ not make external side effects exactly-once: expired worker leases remain
 uncertain and require explicit owner reconciliation before requeue.
 
 
-## Durable task queue foundation
 
-`SQLiteArmyTaskStore` provides an owner-scoped durable queue in the same SQLite
-database as Army definitions:
+## Durable execution integration
 
-- Idempotent enqueue keyed by owner + idempotency key; reusing a key with a
-  different Army or payload is rejected.
-- Atomic worker claims with bounded leases and monotonically increasing attempt
-  counts.
-- Heartbeats extend only a live lease owned by the claiming worker.
-- Expired running leases can be reclaimed by another worker; stale workers
-  cannot heartbeat or finish after losing the lease.
-- Completion/failure is conditional on owner, task, worker, state, and an
-  unexpired lease. Task reads are owner-scoped.
+Army execution uses the existing `SQLiteJobStore` and `DurableWorker`, not a
+second competing queue. The worker resolves the Army graph under the
+authenticated principal, builds a bounded deterministic plan, runs each
+commander before its specialists, and bounds specialist concurrency using the
+current Army's own `max_concurrency`. All agent work still passes through the
+existing Brain. The task plan carries per-army limits and hierarchy metadata for
+auditing and future scheduling improvements.
 
-This is queue/persistence infrastructure, not yet a production scheduler
-integration. It does not launch Brain runs, dispatch tools, enforce nested
-Army concurrency at runtime, or guarantee exactly-once external side effects.
-Workers must use the existing Brain and RegistryToolGateway. Side-effecting
-operations need idempotency at the operation/tool boundary before retrying.
-The SQLite adapter is for a single API process/host; multi-replica scheduling
-requires a shared transactional database and distributed lease semantics.
+The existing durable job store provides idempotent submission, worker leases,
+heartbeats, cancellation, and conservative expired-lease handling. An expired
+job is marked uncertain and is not automatically replayed, because external
+side effects may already have occurred. This is at-least-once queue submission
+with replay blocked on uncertainty, not exactly-once external execution.
