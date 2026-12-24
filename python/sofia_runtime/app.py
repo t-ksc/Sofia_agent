@@ -561,9 +561,11 @@ def create_app(
     @application.get("/v1/development/proposals", tags=["development"])
     async def list_development_proposals(
         authorization: str | None = Header(default=None),
+        owner_token_header: str | None = Header(default=None, alias="X-Sofia-Owner-Token"),
         limit: int = Query(default=50, ge=1, le=100),
     ) -> dict[str, Any]:
         principal_id = authenticated_principal(authorization)
+        require_development_owner(owner_token_header)
         proposals = get_proposal_store().list(principal_id, limit=limit)
         return {"count": len(proposals), "proposals": proposals}
 
@@ -571,8 +573,10 @@ def create_app(
     async def get_development_proposal(
         proposal_id: str,
         authorization: str | None = Header(default=None),
+        owner_token_header: str | None = Header(default=None, alias="X-Sofia-Owner-Token"),
     ) -> dict[str, Any]:
         principal_id = authenticated_principal(authorization)
+        require_development_owner(owner_token_header)
         proposal = get_proposal_store().get(proposal_id, principal_id)
         if proposal is None:
             raise HTTPException(status_code=404, detail="Proposal not found")
