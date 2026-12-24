@@ -195,3 +195,38 @@ def test_dynamic_agent_allocation_rejects_no_match_and_invalid_limits():
             {"agent_id": "lead", "capability_labels": []},
             {"agent_id": "analyst", "capability_labels": ["research"]},
         ], "research", max_agents=0)
+
+
+
+def test_dynamic_agent_allocation_uses_observed_performance_only_after_minimum_evidence():
+    from sofia_runtime.army import build_agent_allocation
+
+    steps = [
+        {"army_id": "root", "agent_id": "lead", "capability_labels": ["planning"]},
+        {"army_id": "root", "agent_id": "first", "capability_labels": ["research"]},
+        {"army_id": "child", "agent_id": "second", "capability_labels": ["research"]},
+        {"army_id": "child", "agent_id": "new", "capability_labels": ["research"]},
+    ]
+    metrics = [
+        {"army_id": "root", "agent_id": "first", "attempts": 8, "completion_rate": 0.75, "average_duration_ms": 80},
+        {"army_id": "child", "agent_id": "second", "attempts": 5, "completion_rate": 1.0, "average_duration_ms": 120},
+        {"army_id": "child", "agent_id": "new", "attempts": 2, "completion_rate": 1.0, "average_duration_ms": 1},
+    ]
+    result = build_agent_allocation(steps, "research", max_agents=3, metrics=metrics)
+    assert result["selected_agent_ids"] == ["lead", "second", "first"]
+    assert result["selected_specialists"][0]["performance_used"] is True
+    assert result["performance_minimum_attempts"] == 3
+    assert result["omitted_specialist_count"] == 1
+
+
+def test_dynamic_agent_allocation_is_stable_without_metrics_and_scopes_duplicate_ids_by_army():
+    from sofia_runtime.army import build_agent_allocation
+
+    steps = [
+        {"army_id": "root", "agent_id": "lead", "capability_labels": ["planning"]},
+        {"army_id": "root", "agent_id": "same", "capability_labels": ["research"]},
+        {"army_id": "child", "agent_id": "same", "capability_labels": ["research"]},
+    ]
+    result = build_agent_allocation(steps, "research", max_agents=3)
+    assert result["selected_agent_ids"] == ["lead", "same", "same"]
+    assert [item["performance_used"] for item in result["selected_specialists"]] == [False, False]
