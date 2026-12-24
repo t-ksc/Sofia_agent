@@ -1,0 +1,156 @@
+"""Linux process runner using Bubblewrap namespaces and util-linux rlimits.
+
+This is opt-in and fail-closed. It is not a substitute for a dedicated VM for
+untrusted multi-tenant workloads. Network access is always disabled.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import shutil
+import signal
+from pathlib import Path
+from typing import Any
+
+
+class SandboxUnavailableError(RuntimeError):
+    pass
+
+
+class SandboxOutputLimitError(RuntimeError):
+    pass
+
+
+class BubblewrapProcessRunner:
+    def __init__(
+        self,
+        *,
+        bwrap_path: str | None = None,
+        prlimit_path: str | None = None,
+        max_output_bytes: int = 1_000_000,
+        max_memory_bytes: int = 1_073_741_824,
+        max_processes: int = 64,
+        max_file_bytes: int = 67_108_864,
+        max_cpu_seconds: int = 30,
+    ) -> None:
+        self.bwrap_path = bwrap_path or shutil.which("bwrap") or ""
+        self.prlimit_path = prlimit_path or shutil.which("prlimit") or ""
+        if not self.bwrap_path or not Path(self.bwrap_path).is_file():
+            raise SandboxUnavailableError("Bubblewrap (bwrap) is required; process execution remains disabled")
+        if not self.prlimit_path or not Path(self.prlimit_path).is_file():
+            raise SandboxUnavailableError("util-linux prlimit is required; process execution remains disabled")
+        if os.name != "posix" or not Path("/proc").is_dir():
+            raise SandboxUnavailableError("Linux process namespaces are required")
+        if min(max_output_bytes, max_memory_bytes, max_processes, max_file_bytes, max_cpu_seconds) <= 0:
+            raise ValueError("Sandbox resource limits must be positive")
+        self.max_output_bytes = max_output_bytes
+        self.max_memory_bytes = max_memory_bytes
+        self.max_processes = max_processes
+        self.max_file_bytes = max_file_bytes
+        self.max_cpu_seconds = max_cpu_seconds
+
+    def build_command(self, argv: list[str], cwd: str, *, network_allowed: bool = False) -> list[str]:
+        if network_allowed:
+            raise PermissionError("Shell sandbox never grants network access; use the controlled egress gateway")
+        root = Path(cwd).resolve(strict=True)
+        if not root.is_dir():
+            raise NotADirectoryError(str(root))
+        if not argv or any(not isinstance(part, str) or "\x00" in part for part in argv):
+            raise ValueError("Command must be a non-empty argument array without NUL bytes")
+
+        sandbox = [
+            self.bwrap_path,
+            "--die-with-parent",
+            "--new-session",
+            "--unshare-all",
+            "--tmpfs", "/",
+            "--dir", "/usr",
+            "--ro-bind", "/usr", "/usr",
+            "--dir", "/etc",
+            "--tmpfs", "/etc",
+            "--dir", "/tmp",
+            "--tmpfs", "/tmp",
+            "--dir", "/workspace",
+            "--bind", str(root), "/workspace",
+            "--proc", "/proc",
+            "--dev", "/dev",
+        ]
+        # Hide common host locations that can contain credentials or service state.
+        for target in ("/root", "/home", "/run", "/var", "/opt", "/mnt", "/media", "/srv"):
+            sandbox.extend(["--tmpfs", target])
+        sandbox.extend([
+            "--chdir", "/workspace",
+            "--clearenv",
+            "--setenv", "PATH", "/usr/local/bin:/usr/bin",
+            "--setenv", "HOME", "/tmp",
+            "--setenv", "LANG", "C.UTF-8",
+            "--",
+            *argv,
+        ])
+        return [
+            self.prlimit_path,
+            f"--cpu={self.max_cpu_seconds}",
+            f"--as={self.max_memory_bytes}",
+            f"--nproc={self.max_processes}",
+            f"--fsize={self.max_file_bytes}",
+            "--nofile=64",
+            "--",
+            *sandbox,
+        ]
+
+    async def _read_limited(self, stream: asyncio.StreamReader) -> bytes:
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = await stream.read(64 * 1024)
+            if not chunk:
+                return b"".join(chunks)
+            total += len(chunk)
+            if total > self.max_output_bytes:
+                raise SandboxOutputLimitError("Sandbox output exceeded configured limit")
+            chunks.append(chunk)
+
+    async def run(
+        self,
+        *,
+        argv: list[str],
+        cwd: str,
+        timeout_seconds: float,
+        network_allowed: bool,
+    ) -> dict[str, Any]:
+        command = self.build_command(argv, cwd, network_allowed=network_allowed)
+        process = await asyncio.create_subprocess_exec(
+            *command,
+            cwd="/",
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
+        )
+        stdout_task = asyncio.create_task(self._read_limited(process.stdout))
+        stderr_task = asyncio.create_task(self._read_limited(process.stderr))
+        wait_task = asyncio.create_task(process.wait())
+        try:
+            stdout, stderr, return_code = await asyncio.wait_for(
+                asyncio.gather(stdout_task, stderr_task, wait_task),
+                timeout=max(1.0, float(timeout_seconds)),
+            )
+        except (TimeoutError, SandboxOutputLimitError, asyncio.CancelledError):
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            await asyncio.gather(process.wait(), return_exceptions=True)
+            for task in (stdout_task, stderr_task, wait_task):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(stdout_task, stderr_task, wait_task, return_exceptions=True)
+            raise
+        return {
+            "argv": argv,
+            "return_code": return_code,
+            "stdout": stdout.decode("utf-8", errors="replace"),
+            "stderr": stderr.decode("utf-8", errors="replace"),
+            "sandbox": "bubblewrap",
+            "network": "disabled",
+        }
