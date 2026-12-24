@@ -172,7 +172,8 @@ export async function runGitHubDevelopmentAgent(
 
     const patch = await adapters.propose({ issue, failure, finding }, signal);
     if (!safePatch(patch) ||
-        !patch.evidenceIds.every((id) => finding.evidence.some((item) => item.id === id))) {
+        !patch.evidenceIds.every((id) => finding.evidence.some((item) => item.id === id)) ||
+        patch.files.reduce((total, file) => total + file.content.length, 0) > 1_000_000) {
       return fail("rejected", "Patch is unsafe or not grounded in the inspected evidence.");
     }
 
@@ -183,7 +184,12 @@ export async function runGitHubDevelopmentAgent(
     evidence.push(...validation.evidence);
     if (!validation.passed) return fail("rejected", validation.detail || "Patch validation failed.");
 
-    if (finding.severity === "high") {
+    const touchesProtectedSurface = patch.files.some((file) =>
+      file.path.replaceAll("\\\\", "/").startsWith(".github/workflows/") ||
+      file.path === "package.json" || file.path === "pyproject.toml" ||
+      file.path.startsWith("rust/") || file.path.startsWith("python/sofia_runtime/security/"),
+    );
+    if (finding.severity === "high" || touchesProtectedSurface) {
       if (!adapters.authorizeHighRisk) return fail("rejected", "High-risk patch requires explicit host approval.");
       const approval = await adapters.authorizeHighRisk(finding, patch, signal);
       if (!trustedEvidence(approval.evidence)) return fail("rejected", "High-risk approval lacks trusted host evidence.");
