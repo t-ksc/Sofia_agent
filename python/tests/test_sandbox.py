@@ -61,10 +61,10 @@ def test_sandbox_masks_existing_secret_files_and_metadata_dirs(tmp_path):
     (tmp_path / ".git").mkdir()
     runner = _runner(tmp_path)
     command = runner.build_command(["python", "-V"], str(tmp_path))
-    assert ["/ro-bind", "/dev/null", "/workspace/.env"] == [
-        command[i:i + 4] for i in range(len(command) - 3)
-        if command[i:i + 4] == ["/ro-bind", "/dev/null", "/workspace/.env"]
-    ][0]
+    assert any(
+        command[i:i + 4] == ["--ro-bind", "/dev/null", "/workspace/.env"]
+        for i in range(len(command) - 3)
+    )
     assert "--tmpfs" in command
     assert "/workspace/.git" in command
 
