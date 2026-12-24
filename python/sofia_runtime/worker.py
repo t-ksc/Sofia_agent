@@ -119,6 +119,10 @@ class DurableWorker:
                         tenant_id=principal_id, army_id=army_id, run_id=army_run_id,
                         recipient_id=step["agent_id"],
                     )
+                    if not received:
+                        raise RuntimeError(
+                            "Authenticated Agent Army handoff is missing; refusing to continue without verified context"
+                        )
                     context_items = [item["payload"] for item in received]
             if context_items:
                 context_text = (
