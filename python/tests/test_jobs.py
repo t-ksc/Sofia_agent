@@ -267,7 +267,7 @@ def test_durable_worker_executes_army_through_owner_scoped_brain_sequentially(tm
             await asyncio.sleep(0)
             self.active -= 1
             summary = '{"status":"complete","findings":"All assigned work reviewed","rework_agent_ids":[]}'
-            return _FakeBrainResult(summary=summary)
+            return {"completed": True, "summary": summary}
 
     async def scenario():
         jobs = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
