@@ -1,0 +1,62 @@
+# Sofia Open Capability Architecture
+
+Status: implementation foundation (not a claim of unrestricted production execution).
+
+## Goal
+
+Remove unnecessary global restrictions from Sofia's capability model. A tool may be
+registered and discoverable without being globally enabled or globally blocked.
+Actual execution is determined by an explicit, principal-scoped grant at the
+capability boundary.
+
+## Principles
+
+1. **Capability breadth is open-ended.** New tools and capability names can be
+   added without editing a central hard-coded allowlist.
+2. **Authority is explicit.** A principal receives only capabilities, effects,
+   and scopes granted to it. Missing grants deny execution.
+3. **No privilege inheritance by accident.** A child agent receives a subset of
+   its parent's grants; it cannot create authority for itself or siblings.
+4. **Low-risk work stays autonomous.** Explicitly granted read operations and
+   local writes can proceed without repeated prompts unless the grant requires
+   approval.
+5. **Consequential effects remain reviewable.** External side effects and
+   destructive operations require an approval decision even when the capability
+   is available. This is not a blanket block: it is an execution checkpoint.
+6. **Resource limits are operational, not intelligence limits.** Agent count,
+   concurrency, tokens, time, storage, and spend are configured budgets that
+   can be raised by the owner and available infrastructure.
+7. **Auditable decisions.** Every gateway decision should record principal,
+   capability, scope, effect, decision, and reason without recording secrets.
+
+## Implemented foundation
+
+`python/sofia_runtime/capabilities.py` provides immutable grants, open-ended
+capability names, exact principal/scope/effect matching, explicit approval
+decisions, and strict parent-to-child delegation intersection.
+
+The policy is intentionally a primitive. It must be composed into the existing
+Python Tool Gateway and Brain host; it does not bypass those components or
+silently enable browser, shell, desktop, network, or account integrations.
+
+## Integration sequence
+
+- Integrate the policy into the Python Tool Gateway as the single authorization
+  decision point, preserving input validation, audit events, cancellation,
+  timeouts, and tool-specific sandboxing.
+- Add an owner-facing grant management API with authenticated principal
+  binding, revocation, expiry, and audit history.
+- Carry the same principal and delegated grant set through Agent Army creation,
+  nested armies, and worker execution.
+- Expose owner-configurable concurrency and budget ceilings; never interpret
+  "unlimited" as permission to exhaust infrastructure or incur unbounded cost.
+- Add end-to-end tests for grant -> tool discovery -> execution -> audit ->
+  revocation, plus cross-tenant and child-escalation tests.
+
+## Non-goals
+
+This architecture does not disable authentication, tenant isolation, sandboxing,
+secret redaction, or auditability. It does not grant access to third-party
+accounts, private systems, or destructive actions without the relevant owner
+authorization. These controls protect the owner's authority rather than limit
+the AI's reasoning or the kinds of tasks it can plan.
