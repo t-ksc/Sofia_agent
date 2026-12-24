@@ -50,14 +50,14 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
     {
       name: "browser.goto",
       description: "Navigate an existing browser page.",
-      inputSchema: { type: "object", properties: { pageId: { type: "string" }, url: { type: "string" } }, required: ["pageId", "url"], additionalProperties: false },
-      async execute(input) { const p = page(String(input.pageId)); await p.goto(String(input.url)); return { url: await p.url(), title: await p.title() }; },
+      inputSchema: { type: "object", properties: { pageId: { type: "string" }, page_id: { type: "string" }, url: { type: "string" } }, required: ["url"], additionalProperties: false },
+      async execute(input) { const pageId = input.pageId ?? input.page_id; if (typeof pageId !== "string" || !pageId) throw new Error("browser.goto requires pageId or page_id"); const p = page(pageId); await p.goto(String(input.url)); return { url: await p.url(), title: await p.title() }; },
     },
     {
       name: "browser.navigate",
       description: "Compatibility alias for browser.goto: navigate an existing browser page.",
-      inputSchema: { type: "object", properties: { pageId: { type: "string" }, url: { type: "string" } }, required: ["pageId", "url"], additionalProperties: false },
-      async execute(input) { const p = page(String(input.pageId)); await p.goto(String(input.url)); return { url: await p.url(), title: await p.title() }; },
+      inputSchema: { type: "object", properties: { pageId: { type: "string" }, page_id: { type: "string" }, url: { type: "string" } }, required: ["url"], additionalProperties: false },
+      async execute(input) { const pageId = input.pageId ?? input.page_id; if (typeof pageId !== "string" || !pageId) throw new Error("browser.navigate requires pageId or page_id"); const p = page(pageId); await p.goto(String(input.url)); return { url: await p.url(), title: await p.title() }; },
     },
     {
       name: "browser.click",
