@@ -47,6 +47,10 @@ class SQLiteJobStore:
                 )
             """)
             columns = {row["name"] for row in db.execute("PRAGMA table_info(sofia_jobs)")}
+            if "execution_principal_id" not in columns:
+                db.execute("ALTER TABLE sofia_jobs ADD COLUMN execution_principal_id TEXT")
+            if "capability_scope" not in columns:
+                db.execute("ALTER TABLE sofia_jobs ADD COLUMN capability_scope TEXT NOT NULL DEFAULT 'default'")
             if "cancel_requested_at" not in columns:
                 db.execute("ALTER TABLE sofia_jobs ADD COLUMN cancel_requested_at REAL")
             if "reconciled_at" not in columns:
@@ -77,7 +81,7 @@ class SQLiteJobStore:
         """Insert a batch atomically so a team is never half-enqueued."""
         if not jobs:
             return []
-        prepared: list[tuple[str, str | None, str]] = []
+        prepared: list[tuple[str, str | None, str | None, str, str]] = []
         for item in jobs:
             task = item.get("task")
             if not isinstance(task, str) or not task.strip():
@@ -85,8 +89,16 @@ class SQLiteJobStore:
             payload = item.get("payload") or {}
             if not isinstance(payload, dict):
                 raise ValueError("Job payload must be an object")
+            execution_principal_id = item.get("execution_principal_id")
+            capability_scope = item.get("capability_scope", "default")
+            if execution_principal_id is not None and (
+                not isinstance(execution_principal_id, str) or not execution_principal_id.strip()
+            ):
+                raise ValueError("execution_principal_id must be a non-empty string")
+            if not isinstance(capability_scope, str) or not capability_scope.strip():
+                raise ValueError("capability_scope must be a non-empty string")
             prepared.append((
-                task, item.get("principal_id"),
+                task, item.get("principal_id"), execution_principal_id, capability_scope,
                 json.dumps(payload, separators=(",", ":"), default=str),
             ))
 
@@ -98,11 +110,14 @@ class SQLiteJobStore:
                 db.execute("BEGIN IMMEDIATE")
                 db.executemany(
                     """INSERT INTO sofia_jobs
-                       (id,status,task,principal_id,created_at,updated_at,payload_json)
-                       VALUES(?,'queued',?,?,?,?,?)""",
+                       (id,status,task,principal_id,execution_principal_id,capability_scope,
+                        created_at,updated_at,payload_json)
+                       VALUES(?,'queued',?,?,?,?,?,?,?)""",
                     [
-                        (job_id, task, principal_id, now, now, payload_json)
-                        for job_id, (task, principal_id, payload_json)
+                        (job_id, task, principal_id, execution_principal_id,
+                         capability_scope, now, now, payload_json)
+                        for job_id, (task, principal_id, execution_principal_id,
+                                     capability_scope, payload_json)
                         in zip(identifiers, prepared, strict=True)
                     ],
                 )
