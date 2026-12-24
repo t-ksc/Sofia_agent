@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import json
+import hashlib
 import inspect
 import uuid
 import time
@@ -202,7 +203,90 @@ class DurableWorker:
             }
         outcomes: list[dict[str, Any]] = []
         shared_context: list[dict[str, str]] = []
+        plan_identity = [
+            {
+                "army_id": step["army_id"],
+                "agent_id": step["agent_id"],
+                "name": step["name"],
+                "role": step["role"],
+                "objective": step["objective"],
+                "depends_on_agent_ids": step.get("depends_on_agent_ids", []),
+                "capability_labels": step.get("capability_labels", []),
+                "model_profile": step.get("model_profile", "default"),
+            }
+            for step in plan["steps"]
+        ]
+        task_fingerprint = hashlib.sha256(task.encode("utf-8")).hexdigest()
+        checkpoint = await self.store.get_checkpoint(job["id"], principal_id=principal_id)
+        completed_keys: set[tuple[str, str]] = set()
+        if checkpoint is not None:
+            if (
+                checkpoint.get("version") != 2
+                or checkpoint.get("task_fingerprint") != task_fingerprint
+                or checkpoint.get("plan_identity") != plan_identity
+            ):
+                raise ValueError("Army definition or task changed since checkpoint; owner review required")
+            raw_completed = checkpoint.get("completed_agents", [])
+            if not isinstance(raw_completed, list):
+                raise ValueError("Checkpoint completed_agents must be a list")
+            for item in raw_completed:
+                if not isinstance(item, dict):
+                    raise ValueError("Checkpoint contains an invalid completed agent")
+                key = (item.get("army_id"), item.get("agent_id"))
+                if not all(isinstance(value, str) and value for value in key):
+                    raise ValueError("Checkpoint contains an invalid completed agent identity")
+                completed_keys.add(key)
+            known_keys = {(item["army_id"], item["agent_id"]) for item in plan_identity}
+            if not completed_keys.issubset(known_keys):
+                raise ValueError("Checkpoint contains agents outside the current plan")
+            raw_reports = checkpoint.get("reports", [])
+            if not isinstance(raw_reports, list):
+                raise ValueError("Checkpoint reports must be a list")
+            report_by_key: dict[tuple[str, str], dict[str, str]] = {}
+            for item in raw_reports:
+                if not isinstance(item, dict):
+                    continue
+                key = (item.get("army_id"), item.get("agent_id"))
+                summary = item.get("summary")
+                if (
+                    all(isinstance(value, str) and value for value in key)
+                    and isinstance(summary, str)
+                    and key in completed_keys
+                ):
+                    report_by_key[key] = {
+                        "army_id": key[0], "agent_id": key[1],
+                        "summary": summary[:3000],
+                    }
+            if set(report_by_key) != completed_keys:
+                raise ValueError("Checkpoint is missing a report for a completed agent")
+            for identity in plan_identity:
+                key = (identity["army_id"], identity["agent_id"])
+                if key not in completed_keys:
+                    continue
+                dependencies = {
+                    (identity["army_id"], dependency)
+                    for dependency in identity["depends_on_agent_ids"]
+                }
+                if not dependencies.issubset(completed_keys):
+                    raise ValueError("Checkpoint violates agent dependency ordering")
+            shared_context = [
+                report_by_key[(item["army_id"], item["agent_id"])]
+                for item in plan_identity
+                if (item["army_id"], item["agent_id"]) in completed_keys
+            ][-16:]
+            outcomes = [
+                {
+                    "army_id": report["army_id"],
+                    "agent_id": report["agent_id"],
+                    "resumed": True,
+                    "result": {"summary": report["summary"], "resumed_from_checkpoint": True},
+                }
+                for report in shared_context
+            ]
         for index, step in enumerate(plan["steps"]):
+            step_key = (step["army_id"], step["agent_id"])
+            if step_key in completed_keys:
+                continue
             if cancelled.is_set():
                 return {
                     "completed": False, "state": "cancelled", "army_id": army_id,
@@ -269,6 +353,26 @@ class DurableWorker:
                     "completed": False, "state": "cancelled", "army_id": army_id,
                     "failed_agent_id": step["agent_id"], "outcomes": outcomes,
                 }
+            if not failed:
+                completed_keys.add(step_key)
+                saved = await self.store.save_checkpoint(
+                    job["id"], worker_id=self.worker_id,
+                    checkpoint={
+                        "version": 2,
+                        "task_fingerprint": task_fingerprint,
+                        "plan_identity": plan_identity,
+                        "completed_agents": [
+                            {"army_id": army, "agent_id": agent}
+                            for army, agent in sorted(completed_keys)
+                        ],
+                        "reports": shared_context[-16:],
+                    },
+                )
+                if not saved:
+                    return {
+                        "completed": False, "state": "lease_lost",
+                        "army_id": army_id, "outcomes": outcomes,
+                    }
             if failed:
                 return {
                     "completed": False, "state": "failed", "army_id": army_id,
