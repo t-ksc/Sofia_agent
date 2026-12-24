@@ -109,3 +109,45 @@ def test_model_verifier_fails_closed_on_malformed_response() -> None:
             )
         await client.aclose()
     asyncio.run(scenario())
+
+
+def test_provider_accepts_inline_screenshot_image_content() -> None:
+    async def scenario():
+        async def handler(request):
+            body = json.loads(request.content)
+            content = body["messages"][0]["content"]
+            assert content[0] == {"type": "text", "text": "Describe this browser screenshot"}
+            assert content[1]["type"] == "image_url"
+            assert content[1]["image_url"]["url"] == "data:image/png;base64,cG5n"
+            return httpx.Response(200, json={"choices": [{"message": {"content": "A page with a button"}}]})
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        provider = OpenAICompatibleProvider(
+            ModelConfig("test", "https://example.test/v1", "key", "vision-model"), client=client
+        )
+        result = await provider.complete([{
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "Describe this browser screenshot"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,cG5n"}},
+            ],
+        }])
+        assert result == "A page with a button"
+        await client.aclose()
+    asyncio.run(scenario())
+
+
+def test_provider_rejects_remote_image_urls_in_multimodal_messages() -> None:
+    async def scenario():
+        client = httpx.AsyncClient(transport=httpx.MockTransport(
+            lambda _request: httpx.Response(500)
+        ))
+        provider = OpenAICompatibleProvider(
+            ModelConfig("test", "https://example.test/v1", "key", "model"), client=client
+        )
+        with pytest.raises(ValueError, match="inline PNG"):
+            await provider.complete([{
+                "role": "user",
+                "content": [{"type": "image_url", "image_url": {"url": "https://example.com/image.png"}}],
+            }])
+        await client.aclose()
+    asyncio.run(scenario())
