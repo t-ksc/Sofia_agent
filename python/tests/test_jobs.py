@@ -536,3 +536,14 @@ def test_resource_labels_are_validated_and_persisted_in_batch(tmp_path):
         assert jobs[0]["required_labels_json"] == '["cuda", "gpu"]'
         assert jobs[0]["priority"] == 20
     asyncio.run(scenario())
+
+
+def test_explicit_claim_cannot_bypass_resource_label_matching(tmp_path):
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        job = await store.submit("gpu work", required_labels=("gpu",))
+        assert await store.claim(job["id"], worker_id="cpu-worker") is None
+        assert (await store.get(job["id"]))["status"] == "queued"
+        claimed = await store.claim(job["id"], worker_id="gpu-worker", worker_labels=("gpu",))
+        assert claimed and claimed["status"] == "running"
+    asyncio.run(scenario())
