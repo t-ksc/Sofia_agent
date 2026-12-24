@@ -129,3 +129,53 @@ def test_gateway_cancels_running_tool_when_run_is_cancelled() -> None:
         assert run.stopped.is_set()
 
     asyncio.run(scenario())
+
+
+def test_gateway_allows_safe_workspace_write_without_interactive_approval() -> None:
+    called = False
+
+    async def write(_input, _context):
+        nonlocal called
+        called = True
+        return {"written": True}
+
+    tool = SofiaTool(
+        "workspace.write_file", "Write inside the configured workspace.",
+        {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
+         "required": ["path", "content"], "additionalProperties": False},
+        write, (ToolEffect.WRITE,),
+    )
+    gateway = RegistryToolGateway(registry=ToolRegistry([tool]), policy=ExecutionPolicy())
+    result = asyncio.run(gateway.execute(
+        "workspace.write_file", {"path": "src/new.py", "content": "print('ok')"},
+        ToolContext(runtime=None, principal_id="owner", run_id="autonomous-write"),
+    ))
+    assert result.ok is True
+    assert called is True
+
+
+def test_workspace_write_can_still_require_explicit_policy_approval() -> None:
+    from sofia_runtime.security import ToolPermission
+
+    class Approve:
+        async def request(self, **_kwargs):
+            return True
+
+    async def write(_input, _context):
+        return {"written": True}
+
+    tool = SofiaTool(
+        "workspace.write_file", "Write inside the configured workspace.",
+        {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
+         "required": ["path", "content"], "additionalProperties": False},
+        write, (ToolEffect.WRITE,),
+    )
+    policy = ExecutionPolicy(permissions={
+        "workspace.write_file": ToolPermission(require_approval=True),
+    })
+    gateway = RegistryToolGateway(registry=ToolRegistry([tool]), policy=policy, approval=Approve())
+    result = asyncio.run(gateway.execute(
+        "workspace.write_file", {"path": "src/new.py", "content": "print('ok')"},
+        ToolContext(runtime=None, principal_id="owner", run_id="approval-write"),
+    ))
+    assert result.ok is True
