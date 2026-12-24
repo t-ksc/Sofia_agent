@@ -233,3 +233,63 @@ def test_dynamic_agent_allocation_is_stable_without_metrics_and_scopes_duplicate
     result = build_agent_allocation(steps, "research", max_agents=3)
     assert result["selected_agent_ids"] == ["lead", "same", "same"]
     assert [item["performance_used"] for item in result["selected_specialists"]] == [False, False]
+
+
+
+def test_agent_dependencies_validate_and_order_topologically():
+    lead = ArmyAgent(id="lead", name="Lead", role="commander", objective="Coordinate")
+    writer = ArmyAgent(
+        id="writer", name="Writer", role="writer", objective="Write report",
+        depends_on_agent_ids=["analyst"],
+    )
+    analyst = ArmyAgent(id="analyst", name="Analyst", role="analyst", objective="Analyze")
+    army = ArmyDefinition(
+        id="workflow", name="Workflow", commander_agent_id="lead",
+        agents=[lead, writer, analyst],
+    )
+    plan = build_execution_plan("workflow", {"workflow": army})
+    assert [step["agent_id"] for step in plan["steps"]] == ["lead", "analyst", "writer"]
+    assert plan["steps"][2]["depends_on_agent_ids"] == ["analyst"]
+
+
+def test_agent_dependencies_reject_missing_self_and_cyclic_references():
+    lead = ArmyAgent(id="lead", name="Lead", role="commander", objective="Coordinate")
+    with pytest.raises(ValidationError, match="same army"):
+        ArmyDefinition(
+            id="missing", name="Missing", commander_agent_id="lead",
+            agents=[lead, ArmyAgent(
+                id="worker", name="Worker", role="worker", objective="Work",
+                depends_on_agent_ids=["absent"],
+            )],
+        )
+    with pytest.raises(ValidationError, match="self"):
+        ArmyDefinition(
+            id="self", name="Self", commander_agent_id="lead",
+            agents=[lead, ArmyAgent(
+                id="worker", name="Worker", role="worker", objective="Work",
+                depends_on_agent_ids=["worker"],
+            )],
+        )
+    with pytest.raises(ValidationError, match="cycle"):
+        ArmyDefinition(
+            id="cycle", name="Cycle", commander_agent_id="lead",
+            agents=[
+                lead,
+                ArmyAgent(id="a", name="A", role="worker", objective="A", depends_on_agent_ids=["b"]),
+                ArmyAgent(id="b", name="B", role="worker", objective="B", depends_on_agent_ids=["a"]),
+            ],
+        )
+
+
+def test_agent_allocation_keeps_dependency_closure_and_execution_order():
+    from sofia_runtime.army import build_agent_allocation
+
+    steps = [
+        {"army_id": "root", "agent_id": "lead", "capability_labels": ["planning"], "depends_on_agent_ids": []},
+        {"army_id": "root", "agent_id": "analyst", "capability_labels": ["analysis"], "depends_on_agent_ids": []},
+        {"army_id": "root", "agent_id": "writer", "capability_labels": ["writing"], "depends_on_agent_ids": ["analyst"]},
+    ]
+    result = build_agent_allocation(steps, "writing", max_agents=3)
+    assert result["selected_agent_ids"] == ["lead", "analyst", "writer"]
+    assert result["required_dependency_agents"] == [{"army_id": "root", "agent_id": "analyst"}]
+    assert [step["agent_id"] for step in result["steps"]] == ["lead", "analyst", "writer"]
