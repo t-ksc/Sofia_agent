@@ -76,6 +76,10 @@ class SQLiteJobStore:
                 db.execute("ALTER TABLE sofia_jobs ADD COLUMN priority INTEGER NOT NULL DEFAULT 0")
             if "required_labels_json" not in columns:
                 db.execute("ALTER TABLE sofia_jobs ADD COLUMN required_labels_json TEXT NOT NULL DEFAULT '[]'")
+            if "resource_requirements_json" not in columns:
+                db.execute("ALTER TABLE sofia_jobs ADD COLUMN resource_requirements_json TEXT NOT NULL DEFAULT '{}'") 
+            db.execute("CREATE TABLE IF NOT EXISTS sofia_job_resource_reservations (job_id TEXT PRIMARY KEY REFERENCES sofia_jobs(id) ON DELETE CASCADE, worker_id TEXT NOT NULL, resources_json TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('active','uncertain')), created_at REAL NOT NULL, updated_at REAL NOT NULL)")
+            db.execute("CREATE INDEX IF NOT EXISTS sofia_job_resource_reservations_worker ON sofia_job_resource_reservations(worker_id,state)")
             db.execute("CREATE INDEX IF NOT EXISTS sofia_jobs_priority_created ON sofia_jobs(status, priority DESC, created_at, id)")
             db.execute("""
                 CREATE TABLE IF NOT EXISTS sofia_job_dependencies (
@@ -90,7 +94,8 @@ class SQLiteJobStore:
     async def submit(self, task: str, *, principal_id: str | None = None,
                      payload: dict[str, Any] | None = None, retry_safe: bool = False,
                      max_attempts: int = 1, timeout_seconds: float | None = None,
-                     priority: int = 0, required_labels: tuple[str, ...] | list[str] = ()) -> dict[str, Any]:
+                     priority: int = 0, required_labels: tuple[str, ...] | list[str] = (),
+                     resource_requirements: dict[str, int] | None = None) -> dict[str, Any]:
         if not isinstance(retry_safe, bool):
             raise ValueError("retry_safe must be a boolean")
         if not isinstance(max_attempts, int) or isinstance(max_attempts, bool) or not 1 <= max_attempts <= 10:
@@ -107,6 +112,7 @@ class SQLiteJobStore:
         if not isinstance(priority, int) or isinstance(priority, bool) or not -100 <= priority <= 100:
             raise ValueError("priority must be an integer between -100 and 100")
         labels = self._normalize_labels(required_labels)
+        resources = self._normalize_resources(resource_requirements)
         now, job_id = time.time(), str(uuid.uuid4())
         def write() -> dict[str, Any]:
             with self._connect() as db:
@@ -114,10 +120,11 @@ class SQLiteJobStore:
                 db.execute(
                     """INSERT INTO sofia_jobs
                        (id,status,task,principal_id,created_at,updated_at,payload_json,
-                        retry_safe,max_attempts,timeout_seconds,priority,required_labels_json)
-                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        retry_safe,max_attempts,timeout_seconds,priority,required_labels_json,resource_requirements_json)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (job_id, "queued", task, principal_id, now, now, json.dumps(payload or {}),
-                     int(retry_safe), max_attempts, timeout_seconds, priority, json.dumps(labels)),
+                     int(retry_safe), max_attempts, timeout_seconds, priority, json.dumps(labels),
+                     json.dumps(resources, sort_keys=True)),
                 )
                 db.commit()
             return self.get_sync(job_id)
@@ -160,11 +167,12 @@ class SQLiteJobStore:
                 item.get("retry_safe", False), item.get("max_attempts", 1),
                 item.get("timeout_seconds"),
                 item.get("priority", 0), self._normalize_labels(item.get("required_labels", ())),
+                self._normalize_resources(item.get("resource_requirements")),
             ))
 
         for item in prepared:
             (_task, _principal, _execution, _scope, _payload, task_key, dependencies,
-             retry_safe, max_attempts, timeout_seconds, priority, _required_labels) = item
+             retry_safe, max_attempts, timeout_seconds, priority, _required_labels, _resources) = item
             if not isinstance(priority, int) or isinstance(priority, bool) or not -100 <= priority <= 100:
                 raise ValueError("priority must be an integer between -100 and 100")
             if not isinstance(retry_safe, bool):
@@ -215,11 +223,11 @@ class SQLiteJobStore:
                 db.executemany(
                     """INSERT INTO sofia_jobs
                        (id,status,task,principal_id,execution_principal_id,capability_scope,
-                        created_at,updated_at,payload_json,retry_safe,max_attempts,timeout_seconds,priority,required_labels_json)
-                       VALUES(?,'queued',?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        created_at,updated_at,payload_json,retry_safe,max_attempts,timeout_seconds,priority,required_labels_json,resource_requirements_json)
+                       VALUES(?,'queued',?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     [
                         (job_id, item[0], item[1], item[2], item[3], now, now, item[4],
-                         int(item[7]), item[8], item[9], item[10], json.dumps(item[11]))
+                         int(item[7]), item[8], item[9], item[10], json.dumps(item[11]), json.dumps(item[12], sort_keys=True))
                         for job_id, item in zip(identifiers, prepared, strict=True)
                     ],
                 )
@@ -250,6 +258,15 @@ class SQLiteJobStore:
 
     async def get(self, job_id: str) -> dict[str, Any]:
         return await asyncio.to_thread(self.get_sync, job_id)
+
+    @staticmethod
+    def _normalize_resources(resources: Any) -> dict[str, int]:
+        from .resource_pool import ResourceVector
+        if resources is None:
+            return ResourceVector().as_dict()
+        if not isinstance(resources, dict):
+            raise ValueError("resource_requirements must be an object")
+        return ResourceVector.from_mapping(resources).as_dict()
 
     @staticmethod
     def _normalize_labels(labels: Any) -> tuple[str, ...]:
