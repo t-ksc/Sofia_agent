@@ -1118,6 +1118,57 @@ test("Brain reconciles browser navigation when the gateway returns an explicit f
   assert.equal(report.completed, true, report.summary);
 });
 
+test("Brain reconciles browser navigation when the plan uses snake-case page_id", async () => {
+  const tools = makeTools();
+  const target = "https://example.com/";
+  let observed = 0;
+  tools.listTools = () => [
+    { name: "browser.goto", description: "Navigate", effects: ["network", "read"] as const },
+    { name: "browser.observe", description: "Observe", effects: ["read"] as const },
+  ];
+  tools.describe = (name) => name === "browser.goto"
+    ? { effects: ["network", "read"] }
+    : name === "browser.observe" ? { effects: ["read"] } : undefined;
+  tools.execute = async (call) => {
+    if (call.tool === "browser.goto") {
+      return {
+        ok: false,
+        outcome: "uncertain",
+        data: null,
+        evidenceId: "goto-failed-ack",
+        error: { category: "network_error", message: "Navigation acknowledgement timed out" },
+      };
+    }
+    if (call.tool === "browser.observe") {
+      observed += 1;
+      return { ok: true, data: { url: target, title: "Example Domain" }, evidenceId: "observe-confirmed" };
+    }
+    return { ok: false, data: null, evidenceId: "unknown", error: { category: "tool_error", message: "unknown" } };
+  };
+  const brain = createSofiaBrain({
+    dependencies: { reasoner: makeReasoner(), tools, allowShell: false, allowNetwork: true, onRunSnapshot() {} },
+    limits: { maxSteps: 4, maxToolCalls: 10, maxReplans: 1, maxModelCalls: 4, maxTokens: 1000, maxContextTokens: 500, maxOutputTokens: 100, timeoutMs: 5000 },
+  });
+  const report = await brain.run({
+    task: "Open the example website",
+    plan: {
+      strategy: "initial",
+      reason: "Navigate and verify the current page.",
+      steps: [{ id: "goto-example", objective: "Open example.com", dependencies: [], call: { tool: "browser.goto", input: { page_id: "page-1", url: target } } }],
+    },
+    acceptanceCriteria: [{
+      id: "page-open",
+      description: "The browser is on example.com",
+      probe: { tool: "browser.observe", input: { pageId: "page-1" } },
+      evaluate(data) {
+        return { passed: !!data && typeof data === "object" && (data as { url?: string }).url === target, detail: "Browser URL matches requested destination." };
+      },
+    }],
+  });
+  assert.equal(observed, 1, "failed navigation acknowledgement must trigger read-only reconciliation");
+  assert.equal(report.completed, true, report.summary);
+});
+
 test("Brain blocks automatic replan when a tool outcome is uncertain", async () => {
   const phases: string[] = [];
   const tools = makeTools();
