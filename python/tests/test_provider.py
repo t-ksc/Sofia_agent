@@ -109,3 +109,95 @@ def test_model_verifier_fails_closed_on_malformed_response() -> None:
             )
         await client.aclose()
     asyncio.run(scenario())
+
+
+def test_provider_reports_only_trusted_usage_with_brain_attribution():
+    from sofia_runtime.usage import (
+        UsageAttribution, reset_usage_attribution, set_usage_attribution,
+    )
+
+    async def scenario():
+        captured = []
+
+        async def handler(_request):
+            return httpx.Response(
+                200,
+                headers={"x-request-id": "req-usage-123"},
+                json={
+                    "id": "completion-123",
+                    "model": "provider-model",
+                    "choices": [{"message": {"content": "hello"}}],
+                    "usage": {
+                        "prompt_tokens": 120,
+                        "completion_tokens": 30,
+                        "total_tokens": 150,
+                        "cost": "0.0025",
+                        "currency": "USD",
+                    },
+                },
+            )
+
+        async def observe(event):
+            captured.append(event)
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        provider = OpenAICompatibleProvider(
+            ModelConfig("test-provider", "https://example.test/v1", "secret", "configured-model"),
+            client=client,
+            on_usage=observe,
+        )
+        token = set_usage_attribution(
+            UsageAttribution("owner-1", "run-usage-1", "agent-research"),
+        )
+        try:
+            assert await provider.complete([{"role": "user", "content": "hi"}]) == "hello"
+        finally:
+            reset_usage_attribution(token)
+            await client.aclose()
+
+        assert len(captured) == 1
+        assert captured[0]["principal_id"] == "owner-1"
+        assert captured[0]["run_id"] == "run-usage-1"
+        assert captured[0]["agent_id"] == "agent-research"
+        assert captured[0]["request_id"] == "req-usage-123"
+        assert captured[0]["input_tokens"] == 120
+        assert captured[0]["output_tokens"] == 30
+        assert captured[0]["total_tokens"] == 150
+        assert captured[0]["cost_amount"] == "0.0025"
+        assert captured[0]["cost_currency"] == "USD"
+
+    asyncio.run(scenario())
+
+
+def test_provider_marks_missing_usage_as_unknown_not_zero():
+    from sofia_runtime.usage import UsageAttribution, reset_usage_attribution, set_usage_attribution
+
+    async def scenario():
+        captured = []
+
+        async def observe(event):
+            captured.append(event)
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(
+            lambda _request: httpx.Response(200, json={
+                "choices": [{"message": {"content": "hello"}}]
+            })
+        ))
+        provider = OpenAICompatibleProvider(
+            ModelConfig("test-provider", "https://example.test/v1", "secret", "model"),
+            client=client, on_usage=observe,
+        )
+        token = set_usage_attribution(UsageAttribution("owner", "run", "agent"))
+        try:
+            await provider.complete([{"role": "user", "content": "hi"}])
+        finally:
+            reset_usage_attribution(token)
+            await client.aclose()
+        assert len(captured) == 1
+        assert captured[0]["input_tokens"] is None
+        assert captured[0]["output_tokens"] is None
+        assert captured[0]["total_tokens"] is None
+        assert captured[0]["cost_amount"] is None
+        assert captured[0]["cost_currency"] is None
+
+    asyncio.run(scenario())
