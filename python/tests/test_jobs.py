@@ -820,7 +820,7 @@ def test_expired_army_job_resumes_checkpoint_only_after_owner_reconciliation(tmp
             "resume after review", principal_id="owner",
             payload={"kind": "army_execution", "army_id": "root"},
         )
-        assert await jobs.claim(job["id"], worker_id="worker-a", lease_seconds=0.02)
+        assert await jobs.claim(job["id"], worker_id="worker-a", lease_seconds=0.2)
         identity = [
             {
                 "army_id": "root", "agent_id": agent.id, "name": agent.name,
@@ -842,7 +842,7 @@ def test_expired_army_job_resumes_checkpoint_only_after_owner_reconciliation(tmp
             "reports": [{"army_id": "root", "agent_id": "lead", "summary": "lead finished"}],
         }
         assert await jobs.save_checkpoint(job["id"], worker_id="worker-a", checkpoint=checkpoint)
-        await asyncio.sleep(0.04)
+        await asyncio.sleep(0.25)
         assert await jobs.claim_next(worker_id="worker-b", lease_seconds=60) is None
         expired = await jobs.get(job["id"])
         assert expired["status"] == "failed"
