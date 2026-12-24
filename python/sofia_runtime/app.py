@@ -25,7 +25,13 @@ from .tools import ApprovalHandler, AuditSink, RegistryToolGateway
 from .worker import DurableWorker
 from .world_intelligence import IntelligenceSource, WorldIntelligence, WorldIntelligenceStore
 from .research_synthesis import ResearchSynthesizer
+from .development_proposals import DevelopmentProposalEngine, ProposalError, SQLiteDevelopmentProposalStore
 from .source_catalog import list_source_candidates
+
+
+class DevelopmentDecisionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    decision: str = Field(pattern="^(approve|reject)$")
 
 
 class RunRequest(BaseModel):
@@ -222,6 +228,18 @@ def create_app(
         raise ValueError("World Intelligence source IDs must be unique")
     application.state.world_intelligence_store = intelligence_store
     application.state.world_intelligence_sources = configured_intelligence_sources
+    proposal_store: SQLiteDevelopmentProposalStore | None = None
+
+    def get_proposal_store() -> SQLiteDevelopmentProposalStore:
+        nonlocal proposal_store
+        if proposal_store is None:
+            proposal_store = SQLiteDevelopmentProposalStore(
+                str(Path(runtime_settings.state_dir) / "development-proposals.sqlite3")
+            )
+            application.state.development_proposal_store = proposal_store
+        return proposal_store
+
+    application.state.development_proposal_store = proposal_store
 
     def get_world_intelligence() -> WorldIntelligence:
         nonlocal intelligence_store
@@ -278,6 +296,11 @@ def create_app(
                 headers={"WWW-Authenticate": "Bearer"},
             )
         return runtime_settings.api_principal_id
+
+    def require_development_owner(principal_id: str) -> None:
+        owner_id = runtime_settings.development_owner_principal_id.strip()
+        if not owner_id or not hmac.compare_digest(principal_id, owner_id):
+            raise HTTPException(status_code=403, detail="Development decisions are restricted to the configured project owner")
 
     async def owned_job(job_id: str, principal_id: str) -> dict[str, Any]:
         try:
@@ -501,6 +524,73 @@ def create_app(
             ],
             "reason": plan.reason,
             "note": "Proposal only. The Brain execution loop and RegistryToolGateway were not invoked.",
+        }
+
+
+    @application.post("/v1/development/proposals", status_code=201, tags=["development"])
+    async def create_development_proposal(
+        q: str = Query(min_length=2, max_length=200),
+        authorization: str | None = Header(default=None),
+        limit: int = Query(default=20, ge=1, le=30),
+    ) -> dict[str, Any]:
+        principal_id = authenticated_principal(authorization)
+        try:
+            evidence = get_world_intelligence().store.search(q, limit=limit)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if not evidence:
+            raise HTTPException(status_code=404, detail="No matching evidence is available")
+        provider = research_provider or getattr(
+            getattr(composed_brain, "planner", None), "provider", None,
+        )
+        if provider is None and runtime_settings.model_is_configured:
+            provider = create_planner(runtime_settings).provider
+        if provider is None:
+            raise HTTPException(status_code=503, detail="Development proposals require the existing configured model provider")
+        try:
+            proposal = await DevelopmentProposalEngine(provider).propose(q, evidence)
+        except ProposalError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return get_proposal_store().create(proposal, principal_id)
+
+    @application.get("/v1/development/proposals", tags=["development"])
+    async def list_development_proposals(
+        authorization: str | None = Header(default=None),
+        limit: int = Query(default=50, ge=1, le=100),
+    ) -> dict[str, Any]:
+        principal_id = authenticated_principal(authorization)
+        proposals = get_proposal_store().list(principal_id, limit=limit)
+        return {"count": len(proposals), "proposals": proposals}
+
+    @application.get("/v1/development/proposals/{proposal_id}", tags=["development"])
+    async def get_development_proposal(
+        proposal_id: str,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal_id = authenticated_principal(authorization)
+        proposal = get_proposal_store().get(proposal_id, principal_id)
+        if proposal is None:
+            raise HTTPException(status_code=404, detail="Proposal not found")
+        return proposal
+
+    @application.post("/v1/development/proposals/{proposal_id}/decision", tags=["development"])
+    async def decide_development_proposal(
+        proposal_id: str,
+        request: DevelopmentDecisionRequest,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal_id = authenticated_principal(authorization)
+        require_development_owner(principal_id)
+        try:
+            proposal = get_proposal_store().decide(proposal_id, principal_id, request.decision)
+        except ProposalError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if proposal is None:
+            raise HTTPException(status_code=404, detail="Proposal not found")
+        return {
+            **proposal,
+            "applied": False,
+            "note": "Decision recorded only. No repository file was changed, committed, merged, or deployed.",
         }
 
     @application.post("/v1/runs", tags=["agent"])
