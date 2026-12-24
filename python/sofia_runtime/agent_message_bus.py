@@ -89,6 +89,8 @@ class SQLiteAgentMessageBus:
                     envelope_json TEXT NOT NULL,
                     created_at INTEGER NOT NULL,
                     delivered_at INTEGER,
+                    rejected_at INTEGER,
+                    rejection_reason TEXT,
                     UNIQUE (tenant_id, army_id, run_id, sender_id, recipient_id, idempotency_key)
                 )"""
             )
@@ -158,7 +160,7 @@ class SQLiteAgentMessageBus:
             rows = db.execute(
                 """SELECT message_id, envelope_json FROM sofia_agent_messages
                    WHERE tenant_id=? AND army_id=? AND run_id=? AND recipient_id=?
-                     AND delivered_at IS NULL
+                     AND delivered_at IS NULL AND rejected_at IS NULL
                    ORDER BY created_at, message_id LIMIT ?""",
                 (tenant_id, army_id, run_id, recipient_id, limit),
             ).fetchall()
@@ -168,11 +170,23 @@ class SQLiteAgentMessageBus:
                 envelope = json.loads(encoded)
             except (TypeError, json.JSONDecodeError) as exc:
                 raise AgentMessageError("Stored Agent Army envelope is corrupt") from exc
-            payload = verify_and_consume_agent_message(
-                envelope, keyring=self.keyring, replay_guard=self.replay_guard,
-                expected_tenant_id=tenant_id, expected_army_id=army_id,
-                expected_run_id=run_id, recipient_id=recipient_id,
-            )
+            try:
+                payload = verify_and_consume_agent_message(
+                    envelope, keyring=self.keyring, replay_guard=self.replay_guard,
+                    expected_tenant_id=tenant_id, expected_army_id=army_id,
+                    expected_run_id=run_id, recipient_id=recipient_id,
+                )
+            except AgentMessageError as exc:
+                # Quarantine invalid or already-consumed envelopes so a poison row
+                # cannot block every later message in this recipient's inbox.
+                with self._connect() as db:
+                    db.execute(
+                        """UPDATE sofia_agent_messages
+                           SET rejected_at=?, rejection_reason=?
+                           WHERE message_id=? AND delivered_at IS NULL AND rejected_at IS NULL""",
+                        (int(time.time()), str(exc)[:300], message_id),
+                    )
+                raise
             with self._connect() as db:
                 changed = db.execute(
                     """UPDATE sofia_agent_messages SET delivered_at=?
