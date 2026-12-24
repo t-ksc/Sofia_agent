@@ -78,6 +78,32 @@ class SQLiteJobStore:
     async def get(self, job_id: str) -> dict[str, Any]:
         return await asyncio.to_thread(self.get_sync, job_id)
 
+    async def claim_next(self, *, worker_id: str, lease_seconds: float = 60) -> dict[str, Any] | None:
+        """Atomically lease the oldest queued job; never replay an expired running job."""
+        if not worker_id.strip() or lease_seconds <= 0:
+            raise ValueError("worker_id and positive lease_seconds are required")
+        now = time.time()
+        def write() -> dict[str, Any] | None:
+            with self._connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                row = db.execute(
+                    "SELECT id FROM sofia_jobs WHERE status='queued' ORDER BY created_at,id LIMIT 1"
+                ).fetchone()
+                if row is None:
+                    db.rollback()
+                    return None
+                cursor = db.execute(
+                    """UPDATE sofia_jobs SET status='running',lease_owner=?,lease_expires_at=?,
+                       updated_at=?,error=NULL WHERE id=? AND status='queued'""",
+                    (worker_id, now + lease_seconds, now, row["id"]),
+                )
+                if cursor.rowcount != 1:
+                    db.rollback()
+                    return None
+                db.commit()
+            return self.get_sync(row["id"])
+        return await asyncio.to_thread(write)
+
     async def claim(self, job_id: str, *, worker_id: str, lease_seconds: float = 30) -> dict[str, Any] | None:
         now = time.time()
         def write() -> dict[str, Any] | None:
