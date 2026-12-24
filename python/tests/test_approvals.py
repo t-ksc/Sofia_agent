@@ -1,6 +1,8 @@
 import asyncio
 import time
 
+import pytest
+
 from sofia_runtime.approvals import SQLiteApprovalStore
 from sofia_runtime.security import ToolEffect
 
@@ -48,4 +50,17 @@ def test_approval_requires_principal(tmp_path):
         principal_id=None, tool="workspace.write_file",
         input_hash="c" * 64, input_preview={},
         effects=(ToolEffect.WRITE,),
+    )) is False
+
+
+def test_approval_rejects_malformed_action_hash(tmp_path):
+    store = SQLiteApprovalStore(str(tmp_path / "approvals.sqlite3"))
+    with pytest.raises(ValueError, match="64-character SHA-256"):
+        asyncio.run(store.request(
+            principal_id="owner", tool="workspace.write_file",
+            input_hash="not-a-hash", input_preview={},
+            effects=(ToolEffect.WRITE,),
+        ))
+    assert asyncio.run(store.decide(
+        "unknown", "owner", input_hash="malformed", approve=True,
     )) is False
