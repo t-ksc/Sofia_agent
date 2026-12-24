@@ -445,8 +445,20 @@ class DurableWorker:
                 }
             final_supervision_run_id = f"{job['id']}:army:supervision:final"
 
+        final_summary = getattr(final_supervision, "summary", None)
+        if not isinstance(final_summary, str) and isinstance(final_supervision, dict):
+            final_summary = final_supervision.get("summary")
+        task_status = "unknown"
+        if isinstance(final_summary, str):
+            try:
+                parsed_final = json.loads(final_summary)
+                if isinstance(parsed_final, dict) and parsed_final.get("status") in {"complete", "partial", "blocked"}:
+                    task_status = parsed_final["status"]
+            except (json.JSONDecodeError, TypeError):
+                pass
         return {
-            "completed": True, "state": "completed", "army_id": army_id,
+            "completed": True, "state": "completed", "task_status": task_status,
+            "army_id": army_id,
             "plan": {key: value for key, value in plan.items() if key != "steps"},
             "outcomes": outcomes,
             "rework": {
