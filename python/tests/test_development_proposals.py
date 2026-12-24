@@ -89,10 +89,10 @@ def test_store_decision_never_applies_code(tmp_path):
     assert approved["applied"] is False
 
 
-def make_settings(tmp_path, principal="owner"):
+def make_settings(tmp_path, principal="owner", owner_token="owner-secret"):
     return Settings(
         _env_file=None, api_bearer_token="test-secret",
-        api_principal_id=principal, development_owner_token="owner-secret",
+        api_principal_id=principal, development_owner_token=owner_token,
         state_dir=str(tmp_path),
     )
 
@@ -127,14 +127,14 @@ def test_proposal_api_requires_authentication_and_owner_for_decisions(tmp_path):
     assert client.get(f"/v1/development/proposals/{proposal_id}", headers=headers).status_code == 200
     decision = client.post(
         f"/v1/development/proposals/{proposal_id}/decision",
-        json={"decision": "approve"}, headers=headers,
+        json={"decision": "approve"}, headers={**headers, "X-Sofia-Owner-Token": "owner-secret"},
     )
     assert decision.status_code == 200
     assert decision.json()["applied"] is False
 
 
 def test_proposal_decision_fails_closed_without_owner_configuration(tmp_path):
-    settings = make_settings(tmp_path)
+    settings = make_settings(tmp_path, owner_token="")
     store = SQLiteDevelopmentProposalStore(tmp_path / "proposals.sqlite3")
     store.create({
         "proposal_id": "proposal-2", "created_at": "2026-12-24T00:00:00+00:00",
