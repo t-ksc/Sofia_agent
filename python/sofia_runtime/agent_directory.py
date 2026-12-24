@@ -127,11 +127,31 @@ class SQLiteAgentDirectory:
                 if row is None or (row["status"] == "revoked" and status != "revoked"):
                     db.rollback()
                     return False
-                db.execute(
-                    """UPDATE sofia_agents SET status=?,updated_at=?
-                       WHERE owner_principal_id=? AND agent_id=?""",
-                    (status, now, owner_principal_id.strip(), agent_id.strip()),
-                )
+                if status in ("paused", "revoked") and row["status"] != "revoked":
+                    db.execute(
+                        """WITH RECURSIVE descendants(agent_id) AS (
+                               SELECT ?
+                               UNION
+                               SELECT child.agent_id FROM sofia_agents AS child
+                               JOIN descendants AS parent ON child.parent_agent_id=parent.agent_id
+                               WHERE child.owner_principal_id=?
+                                 AND child.team_id=(SELECT team_id FROM sofia_agents
+                                                    WHERE owner_principal_id=? AND agent_id=?)
+                           )
+                           UPDATE sofia_agents SET status=?,updated_at=?
+                           WHERE owner_principal_id=?
+                             AND agent_id IN (SELECT agent_id FROM descendants)
+                             AND (?='revoked' OR status!='revoked')""",
+                        (agent_id.strip(), owner_principal_id.strip(),
+                         owner_principal_id.strip(), agent_id.strip(), status, now,
+                         owner_principal_id.strip(), status),
+                    )
+                else:
+                    db.execute(
+                        """UPDATE sofia_agents SET status=?,updated_at=?
+                           WHERE owner_principal_id=? AND agent_id=?""",
+                        (status, now, owner_principal_id.strip(), agent_id.strip()),
+                    )
                 db.commit()
                 return True
         return await asyncio.to_thread(write)
