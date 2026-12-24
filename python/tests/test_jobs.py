@@ -872,6 +872,10 @@ def test_expired_army_job_resumes_checkpoint_only_after_owner_reconciliation(tmp
         ]
         completed = await jobs.get(job["id"])
         assert completed["status"] == "completed"
+        history = await jobs.get_attempts(job["id"], principal_id="owner")
+        assert [item["event"] for item in history] == [
+            "started", "lease_expired", "reconciled_requeue", "started", "completed",
+        ]
 
     asyncio.run(scenario())
 
