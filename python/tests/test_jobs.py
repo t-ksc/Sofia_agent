@@ -402,3 +402,30 @@ def test_job_timeout_policy_is_validated_and_persisted(tmp_path):
         job = await store.submit("bounded task", timeout_seconds=12.5)
         assert job["timeout_seconds"] == 12.5
     asyncio.run(scenario())
+
+
+
+def test_durable_worker_enforces_job_timeout_without_unsafe_retry(tmp_path):
+    from sofia_runtime.worker import DurableWorker
+
+    class HangingBrain:
+        async def run(self, task, *, principal_id=None, capability_scope="default", run_id=None, cancelled=None):
+            await asyncio.sleep(5)
+            return _FakeBrainResult()
+
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        job = await store.submit(
+            "bounded execution", principal_id="owner", timeout_seconds=0.1,
+        )
+        worker = DurableWorker(
+            store, HangingBrain(), worker_id="worker-timeout",
+            lease_seconds=2, heartbeat_interval=0.2,
+        )
+        outcome = await worker.run_once()
+        persisted = await store.get(job["id"])
+        assert outcome and outcome["state"] == "failed"
+        assert persisted["status"] == "failed"
+        assert "TimeoutError" in persisted["error"]
+        assert persisted["attempt_count"] == 1
+    asyncio.run(scenario())
