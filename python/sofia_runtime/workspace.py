@@ -157,5 +157,5 @@ def create_workspace_tools(runtime: WorkspaceRuntime) -> list[SofiaTool]:
         SofiaTool("terminal.run", "Run a process using an argument array without a shell.",
                   {"type":"object","properties":{"argv":{"type":"array","items":{"type":"string"}},
                    "timeout_seconds":{"type":"number"}}, "required":["argv"],"additionalProperties":False},
-                  run, (ToolEffect.SHELL, ToolEffect.NETWORK)),
+                  run, (ToolEffect.SHELL,)),
     ]
