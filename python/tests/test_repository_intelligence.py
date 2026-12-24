@@ -72,3 +72,19 @@ def test_scanner_redacts_secret_assignments_and_reports_no_test_signal(tmp_path)
     assert result["test_files"] == 0
     assert result["source_files"] == 1
     assert result["test_coverage_signal"] == "no_test_files_detected"
+
+
+
+def test_scanner_recognizes_test_directory_conventions(tmp_path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "service.py").write_text("def serve(): pass\n", encoding="utf-8")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "service_cases.py").write_text(
+        "def verify_service(): pass\n", encoding="utf-8",
+    )
+
+    report = RepositoryScanner().scan(tmp_path)
+
+    assert report["source_files"] == 1
+    assert report["test_files"] == 1
+    assert report["test_coverage_signal"] == "tests_present"
