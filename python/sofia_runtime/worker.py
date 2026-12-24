@@ -10,6 +10,7 @@ from typing import Any
 from .jobs import SQLiteJobStore
 from .capabilities import CapabilityPolicy
 from .capability_registry import SQLiteCapabilityRegistry
+from .agent_directory import SQLiteAgentDirectory
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +33,7 @@ class DurableWorker:
         capability_registry: SQLiteCapabilityRegistry | None = None,
         owner_principal_id: str | None = None,
         owner_capability_policy: CapabilityPolicy | None = None,
+        agent_directory: SQLiteAgentDirectory | None = None,
     ) -> None:
         if lease_seconds <= 0:
             raise ValueError("lease_seconds must be positive")
@@ -43,6 +45,7 @@ class DurableWorker:
         self.worker_id = worker_id or str(uuid.uuid4())
         self.lease_seconds = lease_seconds
         self.heartbeat_interval = interval
+        self.agent_directory = agent_directory
         capability_configured = any((
             capability_registry is not None,
             owner_principal_id is not None,
@@ -93,12 +96,26 @@ class DurableWorker:
 
         monitor_task = asyncio.create_task(monitor())
         try:
+            execution_principal = job.get("execution_principal_id") or job.get("principal_id")
+            if (
+                self.agent_directory is not None
+                and execution_principal != job.get("principal_id")
+                and not await self.agent_directory.is_active(
+                    owner_principal_id=job.get("principal_id") or "",
+                    agent_id=execution_principal or "",
+                )
+            ):
+                finished = await self.store.finish(
+                    job["id"], worker_id=self.worker_id,
+                    error="Agent identity is missing, paused, or revoked; execution denied.",
+                )
+                return {"job_id": job["id"], "state": "failed" if finished else "lease_lost"}
             result = await self.brain.run(
                 job["task"],
                 # Durable job ownership remains the authenticated owner so
                 # owner-scoped list/cancel semantics are preserved. Agent
                 # identity is carried separately and is the Brain's authority.
-                principal_id=job.get("execution_principal_id") or job.get("principal_id"),
+                principal_id=execution_principal,
                 capability_scope=job.get("capability_scope", "default"),
                 run_id=job["id"],
                 cancelled=cancelled,
