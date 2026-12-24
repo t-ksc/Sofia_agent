@@ -211,21 +211,36 @@ class WorldIntelligence:
     async def collect(self, client: httpx.AsyncClient | None = None) -> list[IngestionResult]:
         owns_client = client is None
         http = client or httpx.AsyncClient(
-            timeout=httpx.Timeout(12, connect=5), follow_redirects=False,
-            headers={"User-Agent": USER_AGENT, "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml"})
+            timeout=httpx.Timeout(12, connect=5),
+            follow_redirects=False,
+            headers={
+                "User-Agent": USER_AGENT,
+                "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml",
+            },
+        )
         results: list[IngestionResult] = []
         try:
+            # A caller-supplied client must not silently weaken the redirect policy.
+            if http.follow_redirects:
+                raise ValueError("HTTP client must disable redirects for feed collection")
             for source in self.sources:
                 if not source.enabled:
                     continue
                 checked = datetime.now(UTC).isoformat()
                 try:
                     source.validate()
-                    response = await http.get(source.feed_url)
-                    response.raise_for_status()
-                    if len(response.content) > MAX_FEED_BYTES:
-                        raise ValueError("Feed exceeds maximum size")
-                    entries = parse_feed(response.content)
+                    chunks: list[bytes] = []
+                    total = 0
+                    async with http.stream("GET", source.feed_url) as response:
+                        response.raise_for_status()
+                        if response.is_redirect or response.is_error:
+                            raise ValueError("Feed response is not an accepted success response")
+                        async for chunk in response.aiter_bytes():
+                            total += len(chunk)
+                            if total > MAX_FEED_BYTES:
+                                raise ValueError("Feed exceeds maximum size")
+                            chunks.append(chunk)
+                    entries = parse_feed(b"".join(chunks))
                     inserted, skipped = self.store.add_items(source, entries, checked)
                     self.store.record_source(source, checked)
                     results.append(IngestionResult(source.source_id, len(entries), inserted, skipped))
