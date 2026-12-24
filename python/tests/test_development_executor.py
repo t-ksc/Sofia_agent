@@ -160,3 +160,18 @@ async def test_validate_existing_workspace_stops_on_failure(tmp_path):
 
     assert report["passed"] is False
     assert len(runner.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_validate_workspace_refuses_source_repository(tmp_path):
+    runner = FakeSandboxRunner()
+    executor = SandboxedValidationExecutor(
+        source_root=tmp_path,
+        runner=runner,
+        validation_commands=[["pytest", "--version"]],
+    )
+    with pytest.raises(DevelopmentWorkspaceError, match="source repository"):
+        await executor.validate_workspace(
+            tmp_path, task_id="unsafe", timeout_seconds=10,
+        )
+    assert runner.calls == []
