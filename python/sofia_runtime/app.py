@@ -181,7 +181,8 @@ def create_app(
     composed_brain = brain
     if composed_brain is None and gateway is not None and runtime_settings.model_is_configured:
         composed_brain = create_brain(
-            runtime_settings, gateway, verifier=verifier, on_event=persist_brain_event,\n            on_usage=persist_provider_usage,
+            runtime_settings, gateway, verifier=verifier, on_event=persist_brain_event,
+            on_usage=persist_provider_usage,
         )
     def attach_event_observer(target_brain: Any | None) -> None:
         if target_brain is None:
