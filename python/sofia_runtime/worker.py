@@ -401,7 +401,7 @@ class DurableWorker:
                 isinstance(result, dict) and result.get("completed") is False
             ):
                 error = getattr(result, "summary", None) or (
-                    result.get("summary", "Army execution did not complete")
+                    result.get("error") or result.get("summary", "Army execution did not complete")
                     if isinstance(result, dict) else "Brain execution did not complete"
                 )
             finished = await self.store.finish(
