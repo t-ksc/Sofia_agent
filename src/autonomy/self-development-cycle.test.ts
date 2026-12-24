@@ -70,3 +70,72 @@ test("self-development cycle rejects malformed verification evidence and rolls b
   assert.equal(result.stage, "rolled-back");
   assert.equal(rollbackCalled, true);
 });
+
+
+
+test("self-development cycle requires host approval before applying high-risk changes", async () => {
+  let applyCalled = false;
+  const result = await runSelfDevelopmentCycle(adapters({
+    analyze: async () => ({
+      objective: "change production security policy",
+      severity: "high",
+      evidence: [evidence("finding-high")],
+    }),
+    apply: async () => {
+      applyCalled = true;
+      return { checkpointId: "checkpoint-high", evidence: [evidence("apply-high")] };
+    },
+  }), new AbortController().signal);
+
+  assert.equal(result.stage, "rejected");
+  assert.match(result.detail, /explicit host approval/);
+  assert.equal(applyCalled, false);
+});
+
+test("self-development cycle applies high-risk changes only with host approval evidence", async () => {
+  let applyCalled = false;
+  const result = await runSelfDevelopmentCycle(adapters({
+    analyze: async () => ({
+      objective: "change production security policy",
+      severity: "high",
+      evidence: [evidence("finding-high")],
+    }),
+    authorizeHighRisk: async () => ({
+      approved: true,
+      evidence: [evidence("approval-host-1")],
+      detail: "Approved by repository owner",
+    }),
+    apply: async () => {
+      applyCalled = true;
+      return { checkpointId: "checkpoint-high", evidence: [evidence("apply-high")] };
+    },
+  }), new AbortController().signal);
+
+  assert.equal(result.stage, "completed");
+  assert.equal(applyCalled, true);
+  assert.equal(result.verificationEvidence.some((item) => item.id === "approval-host-1"), true);
+});
+
+test("self-development cycle rejects high-risk changes denied by host approval", async () => {
+  let applyCalled = false;
+  const result = await runSelfDevelopmentCycle(adapters({
+    analyze: async () => ({
+      objective: "change production security policy",
+      severity: "high",
+      evidence: [evidence("finding-high")],
+    }),
+    authorizeHighRisk: async () => ({
+      approved: false,
+      evidence: [evidence("approval-denied-1")],
+      detail: "Owner approval denied",
+    }),
+    apply: async () => {
+      applyCalled = true;
+      return { checkpointId: "checkpoint-high", evidence: [evidence("apply-high")] };
+    },
+  }), new AbortController().signal);
+
+  assert.equal(result.stage, "rejected");
+  assert.match(result.detail, /denied/);
+  assert.equal(applyCalled, false);
+});
