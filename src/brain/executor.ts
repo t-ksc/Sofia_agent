@@ -1142,7 +1142,7 @@ export class SofiaBrain {
           if (!step) throw new Stop("Cannot reconcile missing in-flight step: " + stepId);
 
           if (step.call.tool === "browser.goto" || step.call.tool === "browser.navigate") {
-            const pageId = step.call.input.pageId;
+            const pageId = step.call.input.pageId ?? step.call.input.page_id;
             const requestedUrl = canonicalHttpUrl(step.call.input.url);
             if (typeof pageId !== "string" || !requestedUrl) {
               throw new Stop("Cannot safely reconcile browser navigation with incomplete page or URL data: " + stepId);
