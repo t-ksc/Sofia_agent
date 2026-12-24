@@ -148,36 +148,6 @@ def create_app(
                 str(Path(runtime_settings.state_dir) / "run-events.sqlite3")
             )
             application.state.run_events = run_events
-    intelligence_store = world_intelligence_store
-    configured_intelligence_sources = tuple(world_intelligence_sources)
-    if len(configured_intelligence_sources) > 100:
-        raise ValueError("At most 100 World Intelligence sources may be configured")
-    if len({source.source_id for source in configured_intelligence_sources}) != len(configured_intelligence_sources):
-        raise ValueError("World Intelligence source IDs must be unique")
-    application.state.world_intelligence_store = intelligence_store
-    application.state.world_intelligence_sources = configured_intelligence_sources
-    proposal_store: SQLiteDevelopmentProposalStore | None = None
-
-    def get_proposal_store() -> SQLiteDevelopmentProposalStore:
-        nonlocal proposal_store
-        if proposal_store is None:
-            proposal_store = SQLiteDevelopmentProposalStore(
-                str(Path(runtime_settings.state_dir) / "development-proposals.sqlite3")
-            )
-            application.state.development_proposal_store = proposal_store
-        return proposal_store
-
-    application.state.development_proposal_store = proposal_store
-
-    def get_world_intelligence() -> WorldIntelligence:
-        nonlocal intelligence_store
-        if intelligence_store is None:
-            intelligence_store = WorldIntelligenceStore(
-                str(Path(runtime_settings.state_dir) / "world-intelligence.sqlite3")
-            )
-            application.state.world_intelligence_store = intelligence_store
-        return WorldIntelligence(intelligence_store, configured_intelligence_sources)
-
         return run_events
 
     async def persist_brain_event(event: dict[str, Any]) -> None:
@@ -249,6 +219,38 @@ def create_app(
     application.state.job_store = store
     application.state.worker = active_worker
     application.state.run_events = run_events
+    intelligence_store = world_intelligence_store
+    configured_intelligence_sources = tuple(world_intelligence_sources)
+    if len(configured_intelligence_sources) > 100:
+        raise ValueError("At most 100 World Intelligence sources may be configured")
+    if len({source.source_id for source in configured_intelligence_sources}) != len(configured_intelligence_sources):
+        raise ValueError("World Intelligence source IDs must be unique")
+    application.state.world_intelligence_store = intelligence_store
+    application.state.world_intelligence_sources = configured_intelligence_sources
+    proposal_store: SQLiteDevelopmentProposalStore | None = None
+
+    def get_proposal_store() -> SQLiteDevelopmentProposalStore:
+        nonlocal proposal_store
+        if proposal_store is None:
+            proposal_store = SQLiteDevelopmentProposalStore(
+                str(Path(runtime_settings.state_dir) / "development-proposals.sqlite3")
+            )
+            application.state.development_proposal_store = proposal_store
+        return proposal_store
+
+    application.state.development_proposal_store = proposal_store
+
+    def get_world_intelligence() -> WorldIntelligence:
+        nonlocal intelligence_store
+        if intelligence_store is None:
+            intelligence_store = WorldIntelligenceStore(
+                str(Path(runtime_settings.state_dir) / "world-intelligence.sqlite3")
+            )
+            application.state.world_intelligence_store = intelligence_store
+        return WorldIntelligence(intelligence_store, configured_intelligence_sources)
+
+        return run_events
+
     worker_stop = asyncio.Event()
     worker_task: asyncio.Task | None = None
 
