@@ -199,3 +199,80 @@ def test_apply_approved_cleans_workspace_when_validation_fails(tmp_path):
         ))
     assert not list(tmp_path.glob("sofia-patch-*"))
     assert not (source / "new.py").exists()
+
+
+@pytest.mark.asyncio
+async def test_apply_from_ledger_uses_owner_approval_and_workspace_validator(tmp_path):
+    from sofia_runtime.development import DevelopmentTaskStore
+
+    source = tmp_path / "ledger-source"
+    source.mkdir()
+    (source / "module.py").write_text("VALUE = 1\\n", encoding="utf-8")
+    store = DevelopmentTaskStore(str(tmp_path / "ledger.sqlite3"))
+    task = await store.propose(
+        owner_id="owner-1",
+        source="patch-proposal",
+        title="Update module",
+        description="Apply a structured patch in a disposable copy.",
+    )
+    await store.approve(task["id"], owner_id="owner-1", approved_by="owner-1")
+    expected = hashlib.sha256(b"VALUE = 1\\n").hexdigest()
+    observed = {}
+
+    class ValidationExecutor:
+        async def validate_workspace(self, workspace, *, task_id, timeout_seconds):
+            observed["task_id"] = task_id
+            observed["content"] = (workspace / "module.py").read_text(encoding="utf-8")
+            observed["timeout"] = timeout_seconds
+            return {"passed": True, "network": "disabled"}
+
+    result = await IsolatedPatchApplier().apply_from_ledger(
+        source,
+        {"edits": [{"operation": "update", "path": "module.py",
+                    "expected_sha256": expected, "content": "VALUE = 2\\n"}]},
+        task_store=store,
+        validation_executor=ValidationExecutor(),
+        owner_id="owner-1",
+        task_id=task["id"],
+        approved_by="owner-1",
+        workspace_parent=tmp_path,
+    )
+    assert result["approval_verified"] is True
+    assert result["passed"] is True
+    assert result["persisted"] is False
+    assert observed["task_id"] == task["id"]
+    assert observed["content"] == "VALUE = 2\\n"
+    assert (source / "module.py").read_text(encoding="utf-8") == "VALUE = 1\\n"
+    assert not list(tmp_path.glob("sofia-patch-*"))
+
+
+@pytest.mark.asyncio
+async def test_apply_from_ledger_rejects_unapproved_task(tmp_path):
+    from sofia_runtime.development import DevelopmentTaskStore
+
+    source = tmp_path / "ledger-source-unapproved"
+    source.mkdir()
+    store = DevelopmentTaskStore(str(tmp_path / "ledger.sqlite3"))
+    task = await store.propose(
+        owner_id="owner-1",
+        source="patch-proposal",
+        title="Unapproved patch",
+        description="Must not be applied.",
+    )
+
+    class NeverRunValidator:
+        async def validate_workspace(self, *_args, **_kwargs):
+            raise AssertionError("Validation must not run without approval")
+
+    with pytest.raises(IsolatedPatchApplyError, match="approval"):
+        await IsolatedPatchApplier().apply_from_ledger(
+            source,
+            {"edits": [{"operation": "create", "path": "new.py", "content": "x"}]},
+            task_store=store,
+            validation_executor=NeverRunValidator(),
+            owner_id="owner-1",
+            task_id=task["id"],
+            approved_by="owner-1",
+            workspace_parent=tmp_path,
+        )
+    assert not list(tmp_path.glob("sofia-patch-*"))
