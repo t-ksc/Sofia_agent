@@ -32,7 +32,7 @@ def test_browser_tools_are_network_effects_and_fail_closed_without_proxy() -> No
 
     tools = create_browser_tools(Runtime())
     assert {tool.name for tool in tools} >= {
-        "browser.open", "browser.goto", "browser.observe", "browser.close_session",
+        "browser.open", "browser.goto", "browser.navigate", "browser.observe", "browser.close_session",
         "browser.select", "browser.scroll", "browser.press", "browser.history", "browser.screenshot",
     }
     assert all(tool.effects == (ToolEffect.BROWSER, ToolEffect.NETWORK) for tool in tools)
@@ -134,6 +134,10 @@ async def test_browser_tool_lifecycle_uses_runtime_and_closes_session() -> None:
         {"page_id": page_id, "url": "https://example.com/"}, context
     )
     assert result == {"url": "https://example.com/", "title": "Example"}
+    alias_result = await tools["browser.navigate"].execute(
+        {"page_id": page_id, "url": "https://example.com/"}, context
+    )
+    assert alias_result == result
     observed = await tools["browser.observe"].execute({"page_id": page_id}, context)
     assert observed["content"] == "Example domain"
     await tools["browser.select"].execute({"page_id": page_id, "selector": "select", "value": "one"}, context)
