@@ -96,7 +96,7 @@ class SQLiteAgentMessageBus:
             )
             db.execute(
                 "CREATE INDEX IF NOT EXISTS sofia_agent_messages_inbox "
-                "ON sofia_agent_messages(tenant_id, army_id, run_id, recipient_id, delivered_at, created_at)"
+                "ON sofia_agent_messages(tenant_id, army_id, run_id, sender_id, recipient_id, delivered_at, created_at)"
             )
 
     def _connect(self) -> sqlite3.Connection:
@@ -168,8 +168,15 @@ class SQLiteAgentMessageBus:
         for message_id, encoded in rows:
             try:
                 envelope = json.loads(encoded)
-            except (TypeError, json.JSONDecodeError) as exc:
-                raise AgentMessageError("Stored Agent Army envelope is corrupt") from exc
+            except (TypeError, json.JSONDecodeError):
+                with self._connect() as db:
+                    db.execute(
+                        """UPDATE sofia_agent_messages
+                           SET rejected_at=?, rejection_reason=?
+                           WHERE message_id=? AND delivered_at IS NULL AND rejected_at IS NULL""",
+                        (int(time.time()), "stored envelope JSON is corrupt", message_id),
+                    )
+                continue
             try:
                 payload = verify_and_consume_agent_message(
                     envelope, keyring=self.keyring, replay_guard=self.replay_guard,
