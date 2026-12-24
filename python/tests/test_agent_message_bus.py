@@ -2,7 +2,7 @@ import base64
 import json
 import sqlite3
 import tempfile
-import time
+from unittest.mock import patch
 import unittest
 from pathlib import Path
 
@@ -188,18 +188,18 @@ class AgentMessageBusTests(unittest.TestCase):
         ))
 
     def test_recovery_remains_bound_to_original_delivery_after_expiry(self):
-        message_id = self.bus.send(
-            tenant_id="tenant-1", army_id="army-1", run_id="run-1",
-            sender_id="agent-a", recipient_id="agent-b",
-            payload={"summary": "accepted before expiry"},
-            idempotency_key="short-lived", ttl_seconds=1,
-        )
-        delivered = self.bus.receive(
-            tenant_id="tenant-1", army_id="army-1", run_id="run-1",
-            sender_id="agent-a", recipient_id="agent-b",
-        )
+        with patch("time.time", return_value=100):
+            message_id = self.bus.send(
+                tenant_id="tenant-1", army_id="army-1", run_id="run-1",
+                sender_id="agent-a", recipient_id="agent-b",
+                payload={"summary": "accepted before expiry"},
+                idempotency_key="short-lived", ttl_seconds=1,
+            )
+            delivered = self.bus.receive(
+                tenant_id="tenant-1", army_id="army-1", run_id="run-1",
+                sender_id="agent-a", recipient_id="agent-b",
+            )
         self.assertEqual(delivered[0]["message_id"], message_id)
-        time.sleep(1.1)
         recovered = self.bus.recover_delivered(
             tenant_id="tenant-1", army_id="army-1", run_id="run-1",
             sender_id="agent-a", recipient_id="agent-b", message_id=message_id,
