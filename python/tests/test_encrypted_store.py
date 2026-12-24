@@ -58,7 +58,7 @@ def test_encrypted_blob_store_supports_key_rotation(tmp_path) -> None:
     store = EncryptedBlobStore(tmp_path, keyring=rotated)
     assert store.get("memory", "owner", "one") == b"old data"
     store.put("memory", "owner", "two", b"new data")
-    stored = json.loads(next(p for p in tmp_path.rglob("*.json") if store.get("memory", "owner", "two") == b"new data").read_text())
+    stored = json.loads(store._path("memory", "owner", "two").read_text())
     assert stored["key_id"] == "new"
 
 
