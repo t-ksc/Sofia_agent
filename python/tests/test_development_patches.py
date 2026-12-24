@@ -34,6 +34,7 @@ def test_validates_and_normalizes_structured_edits():
     "../escape.py", "/etc/passwd", "src//bad.py", "src/./bad.py",
     r"src\\bad.py", ".git/config", ".ssh/id_rsa",
     ".env.production", "src/private.pem", ".github/workflows/release.yml",
+    "secrets/token.py", ".env.production/runtime.json", ".aws/config",
     "pyproject.toml", "railway.json",
 ])
 def test_rejects_unsafe_or_protected_paths(path):
