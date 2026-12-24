@@ -36,12 +36,14 @@ class BubblewrapProcessRunner:
     ) -> None:
         self.bwrap_path = bwrap_path or shutil.which("bwrap") or ""
         self.prlimit_path = prlimit_path or shutil.which("prlimit") or ""
-        if not self.bwrap_path or not Path(self.bwrap_path).is_file():
-            raise SandboxUnavailableError("Bubblewrap (bwrap) is required; process execution remains disabled")
-        if not self.prlimit_path or not Path(self.prlimit_path).is_file():
-            raise SandboxUnavailableError("util-linux prlimit is required; process execution remains disabled")
+        if not self.bwrap_path or not Path(self.bwrap_path).is_file() or not os.access(self.bwrap_path, os.X_OK):
+            raise SandboxUnavailableError("Executable Bubblewrap (bwrap) is required; process execution remains disabled")
+        if not self.prlimit_path or not Path(self.prlimit_path).is_file() or not os.access(self.prlimit_path, os.X_OK):
+            raise SandboxUnavailableError("Executable util-linux prlimit is required; process execution remains disabled")
         if os.name != "posix" or not Path("/proc").is_dir():
             raise SandboxUnavailableError("Linux process namespaces are required")
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            raise SandboxUnavailableError("The Sofia service must run as a non-root user for process limits to apply")
         if min(max_output_bytes, max_memory_bytes, max_processes, max_file_bytes, max_cpu_seconds) <= 0:
             raise ValueError("Sandbox resource limits must be positive")
         self.max_output_bytes = max_output_bytes
