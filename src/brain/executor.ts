@@ -1125,7 +1125,7 @@ export class SofiaBrain {
         const previousObservationsLength = this.observations.length;
         const previousEvidenceLength = this.evidenceIndex.length;
         const reconciledBrowserSteps: Array<{ stepId: string; tool: string; evidenceId: string; data: unknown }> = [];
-        const safeReadSteps: string[] = [];
+        const clearInFlightStepIds: string[] = [];
         const stepsById = new Map(currentPlan.steps.map((step) => [step.id, step]));
 
         // Validate every pending intent first. Do not mutate durable state until
@@ -1134,7 +1134,7 @@ export class SofiaBrain {
           // A completion marker is authoritative if a stale in-flight marker
           // survived an older/non-atomic snapshot writer.
           if (completedStepIds.has(stepId)) {
-            safeReadSteps.push(stepId);
+            clearInFlightStepIds.push(stepId);
             continue;
           }
           const step = stepsById.get(stepId);
@@ -1181,10 +1181,10 @@ export class SofiaBrain {
           if (!safeReadOnly) {
             throw new Stop("A persisted tool outcome is uncertain and cannot be replayed safely: " + stepId + " (" + step.call.tool + ")");
           }
-          safeReadSteps.push(stepId);
+          clearInFlightStepIds.push(stepId);
         }
 
-        for (const stepId of safeReadSteps) inFlightStepIds.delete(stepId);
+        for (const stepId of clearInFlightStepIds) inFlightStepIds.delete(stepId);
         for (const reconciled of reconciledBrowserSteps) {
           completedStepIds.add(reconciled.stepId);
           inFlightStepIds.delete(reconciled.stepId);
