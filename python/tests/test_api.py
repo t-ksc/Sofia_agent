@@ -154,3 +154,39 @@ def test_durable_job_api_owner_can_cancel_and_cannot_cancel_terminal_job(tmp_pat
     assert cancelled.status_code == 200
     assert cancelled.json()["status"] == "cancelled"
     assert client.delete(f"/v1/jobs/{job_id}", headers=auth()).status_code == 409
+
+
+def test_injected_durable_worker_starts_and_stops_with_api_lifespan(tmp_path):
+    import asyncio
+
+    class FakeWorker:
+        def __init__(self, store):
+            self.store = store
+            self.started = False
+
+        async def serve(self, *, poll_interval, stop):
+            self.started = True
+            await stop.wait()
+
+    store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+    worker = FakeWorker(store)
+    app = create_app(settings(state_dir=str(tmp_path)), job_store=store, worker=worker)
+    with TestClient(app):
+        assert worker.started is True
+        assert app.state.worker is worker
+    assert app.state.worker is worker
+
+
+def test_api_rejects_worker_with_different_job_store(tmp_path):
+    first = SQLiteJobStore(str(tmp_path / "first.sqlite3"))
+    second = SQLiteJobStore(str(tmp_path / "second.sqlite3"))
+
+    class FakeWorker:
+        store = second
+
+    try:
+        create_app(settings(state_dir=str(tmp_path)), job_store=first, worker=FakeWorker())
+    except ValueError as exc:
+        assert "same SQLiteJobStore" in str(exc)
+    else:
+        raise AssertionError("API and worker must share the same job store")
