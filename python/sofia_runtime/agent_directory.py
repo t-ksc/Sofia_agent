@@ -11,7 +11,7 @@ AgentStatus = Literal["active", "paused", "revoked"]
 
 
 class SQLiteAgentDirectory:
-    """Persist agent identity separately from untrusted task payloads."""
+    """Persist owner-scoped agent identities and their team hierarchy."""
 
     def __init__(self, database: str) -> None:
         self.database = database
@@ -23,11 +23,21 @@ class SQLiteAgentDirectory:
                     agent_id TEXT NOT NULL,
                     role TEXT NOT NULL,
                     status TEXT NOT NULL CHECK(status IN ('active','paused','revoked')),
+                    team_id TEXT,
+                    parent_agent_id TEXT,
                     created_at REAL NOT NULL,
                     updated_at REAL NOT NULL,
                     PRIMARY KEY(owner_principal_id, agent_id)
                 )
             """)
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(sofia_agents)")}
+            if "team_id" not in columns:
+                db.execute("ALTER TABLE sofia_agents ADD COLUMN team_id TEXT")
+            if "parent_agent_id" not in columns:
+                db.execute("ALTER TABLE sofia_agents ADD COLUMN parent_agent_id TEXT")
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS sofia_agents_team ON sofia_agents(owner_principal_id, team_id)"
+            )
 
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.database, timeout=15, isolation_level=None)
@@ -39,27 +49,63 @@ class SQLiteAgentDirectory:
 
     async def register(
         self, *, owner_principal_id: str, agent_id: str, role: str,
+        team_id: str | None = None, parent_agent_id: str | None = None,
     ) -> dict[str, object]:
-        owner, identity, title = owner_principal_id.strip(), agent_id.strip(), role.strip()
-        if not owner or not identity or not title:
-            raise ValueError("owner, agent_id, and role are required")
-        if len(identity) > 256 or len(title) > 128:
-            raise ValueError("agent_id or role exceeds its length limit")
+        records = await self.register_many(
+            owner_principal_id=owner_principal_id,
+            agents=[{"agent_id": agent_id, "role": role,
+                     "team_id": team_id, "parent_agent_id": parent_agent_id}],
+        )
+        return records[0]
+
+    async def register_many(
+        self, *, owner_principal_id: str, agents: list[dict[str, str | None]],
+    ) -> list[dict[str, object]]:
+        owner = owner_principal_id.strip()
+        if not owner or not agents:
+            raise ValueError("owner and at least one agent are required")
+        prepared: list[tuple[str, str, str | None, str | None]] = []
+        seen: set[str] = set()
+        for agent in agents:
+            identity = str(agent.get("agent_id") or "").strip()
+            role = str(agent.get("role") or "").strip()
+            team_id = agent.get("team_id")
+            parent_id = agent.get("parent_agent_id")
+            if not identity or not role:
+                raise ValueError("agent_id and role are required")
+            if len(identity) > 256 or len(role) > 128:
+                raise ValueError("agent_id or role exceeds its length limit")
+            if identity in seen:
+                raise ValueError("agent IDs must be unique within a registration batch")
+            if parent_id is not None and (not isinstance(parent_id, str) or not parent_id.strip()):
+                raise ValueError("parent_agent_id must be a non-empty string")
+            if team_id is not None and (not isinstance(team_id, str) or not team_id.strip()):
+                raise ValueError("team_id must be a non-empty string")
+            seen.add(identity)
+            prepared.append((identity, role, team_id, parent_id))
+        if any(parent is not None and parent not in seen for _, _, _, parent in prepared):
+            raise ValueError("parent_agent_id must reference an agent in the same registration batch")
         now = time.time()
 
-        def write() -> dict[str, object]:
+        def write() -> list[dict[str, object]]:
             with self._connect() as db:
-                db.execute(
+                db.execute("BEGIN IMMEDIATE")
+                db.executemany(
                     """INSERT INTO sofia_agents
-                       (owner_principal_id,agent_id,role,status,created_at,updated_at)
-                       VALUES(?,?,?,'active',?,?)""",
-                    (owner, identity, title, now, now),
+                       (owner_principal_id,agent_id,role,status,team_id,parent_agent_id,created_at,updated_at)
+                       VALUES(?,?,?,'active',?,?,?,?)""",
+                    [(owner, identity, role, team, parent, now, now)
+                     for identity, role, team, parent in prepared],
                 )
-                row = db.execute(
-                    """SELECT agent_id,role,status,created_at,updated_at FROM sofia_agents
-                       WHERE owner_principal_id=? AND agent_id=?""", (owner, identity),
-                ).fetchone()
-                return dict(row)
+                rows = db.execute(
+                    """SELECT agent_id,role,status,team_id,parent_agent_id,created_at,updated_at
+                       FROM sofia_agents WHERE owner_principal_id=? AND agent_id IN (%s)"""
+                    % ",".join("?" for _ in prepared),
+                    (owner, *(item[0] for item in prepared)),
+                ).fetchall()
+                db.commit()
+            by_id = {row["agent_id"]: dict(row) for row in rows}
+            return [by_id[identity] for identity, _, _, _ in prepared]
         return await asyncio.to_thread(write)
 
     async def set_status(
@@ -69,12 +115,6 @@ class SQLiteAgentDirectory:
             raise ValueError("invalid agent status")
         if not owner_principal_id.strip() or not agent_id.strip():
             raise ValueError("owner and agent_id are required")
-        if status == "active":
-            # Revocation is terminal; a new identity must be registered instead.
-            return await self._set_non_revoked_status(owner_principal_id, agent_id, status)
-        return await self._set_non_revoked_status(owner_principal_id, agent_id, status)
-
-    async def _set_non_revoked_status(self, owner: str, agent_id: str, status: AgentStatus) -> bool:
         now = time.time()
 
         def write() -> bool:
@@ -82,7 +122,7 @@ class SQLiteAgentDirectory:
                 db.execute("BEGIN IMMEDIATE")
                 row = db.execute(
                     "SELECT status FROM sofia_agents WHERE owner_principal_id=? AND agent_id=?",
-                    (owner.strip(), agent_id.strip()),
+                    (owner_principal_id.strip(), agent_id.strip()),
                 ).fetchone()
                 if row is None or (row["status"] == "revoked" and status != "revoked"):
                     db.rollback()
@@ -90,7 +130,7 @@ class SQLiteAgentDirectory:
                 db.execute(
                     """UPDATE sofia_agents SET status=?,updated_at=?
                        WHERE owner_principal_id=? AND agent_id=?""",
-                    (status, now, owner.strip(), agent_id.strip()),
+                    (status, now, owner_principal_id.strip(), agent_id.strip()),
                 )
                 db.commit()
                 return True
@@ -100,8 +140,8 @@ class SQLiteAgentDirectory:
         def read() -> dict[str, object] | None:
             with self._connect() as db:
                 row = db.execute(
-                    """SELECT agent_id,role,status,created_at,updated_at FROM sofia_agents
-                       WHERE owner_principal_id=? AND agent_id=?""",
+                    """SELECT agent_id,role,status,team_id,parent_agent_id,created_at,updated_at
+                       FROM sofia_agents WHERE owner_principal_id=? AND agent_id=?""",
                     (owner_principal_id.strip(), agent_id.strip()),
                 ).fetchone()
             return dict(row) if row else None
@@ -113,9 +153,21 @@ class SQLiteAgentDirectory:
         def read() -> list[dict[str, object]]:
             with self._connect() as db:
                 rows = db.execute(
-                    """SELECT agent_id,role,status,created_at,updated_at FROM sofia_agents
-                       WHERE owner_principal_id=? ORDER BY created_at DESC LIMIT ?""",
+                    """SELECT agent_id,role,status,team_id,parent_agent_id,created_at,updated_at
+                       FROM sofia_agents WHERE owner_principal_id=? ORDER BY created_at DESC LIMIT ?""",
                     (owner_principal_id.strip(), bounded),
+                ).fetchall()
+            return [dict(row) for row in rows]
+        return await asyncio.to_thread(read)
+
+    async def list_team(self, *, owner_principal_id: str, team_id: str) -> list[dict[str, object]]:
+        def read() -> list[dict[str, object]]:
+            with self._connect() as db:
+                rows = db.execute(
+                    """SELECT agent_id,role,status,team_id,parent_agent_id,created_at,updated_at
+                       FROM sofia_agents WHERE owner_principal_id=? AND team_id=?
+                       ORDER BY created_at,agent_id""",
+                    (owner_principal_id.strip(), team_id),
                 ).fetchall()
             return [dict(row) for row in rows]
         return await asyncio.to_thread(read)
