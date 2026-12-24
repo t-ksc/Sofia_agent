@@ -6,6 +6,7 @@ import type { ChatMessage, ToolDefinition } from "../models/types.js";
 import { assertSafeStep, assertToolAllowed, effectiveToolEffects, loadExecutionPolicyFromEnv, riskRank, toolPermission } from "../security/policy.js";
 import { actionHash, riskFor } from "../security/guard.js";
 import { validateToolInput } from "../tools/types.js";
+import { normalizeSofiaThai } from "../persona/sofia-persona.js";
 
 export class SofiaAgent {
   constructor(private readonly deps: AgentDependencies) {}
@@ -62,7 +63,8 @@ export class SofiaAgent {
       const shouldUseBrain =
         this.deps.brainFactory !== undefined &&
         request.useBrain !== false;
-      const result = shouldUseBrain ? await this.runBrain(activeRequest) : await this.runLegacy(activeRequest);
+      const rawResult = shouldUseBrain ? await this.runBrain(activeRequest) : await this.runLegacy(activeRequest);
+      const result: AgentResult = { ...rawResult, output: normalizeSofiaThai(rawResult.output) };
       if (session && this.deps.sessionStore) {
         session.messages.push(`assistant: ${result.output}`);
         if (session.messages.length > 40) session.messages.splice(0, session.messages.length - 40);
