@@ -808,3 +808,43 @@ def test_worker_executes_only_allocated_capability_agents(tmp_path):
     stored = asyncio.run(jobs.get_owned(queued.json()["id"], principal_id="test-owner"))
     assert stored["result"]["plan"]["allocation"]["selected_agent_ids"] == ["lead", "analyst"]
     assert stored["result"]["plan"]["allocation"]["omitted_specialist_count"] == 1
+
+
+
+def test_rework_targets_require_army_identity_when_agent_ids_are_ambiguous():
+    from sofia_runtime.worker import _select_rework_targets
+
+    steps = [
+        {"army_id": "root", "agent_id": "analyst", "role": "researcher"},
+        {"army_id": "child", "agent_id": "analyst", "role": "writer"},
+    ]
+    assert _select_rework_targets(
+        steps, {"status": "partial", "rework_agent_ids": ["analyst"]},
+    ) == []
+    selected = _select_rework_targets(steps, {
+        "status": "partial",
+        "rework_targets": [{"army_id": "child", "agent_id": "analyst"}],
+    })
+    assert selected == [steps[1]]
+
+
+def test_rework_target_selection_deduplicates_and_caps_requests():
+    import pytest
+    from sofia_runtime.worker import _select_rework_targets
+
+    steps = [
+        {"army_id": "root", "agent_id": "one"},
+        {"army_id": "child", "agent_id": "two"},
+        {"army_id": "child", "agent_id": "three"},
+    ]
+    selected = _select_rework_targets(steps, {
+        "status": "blocked",
+        "rework_targets": [
+            {"army_id": "child", "agent_id": "two"},
+            {"army_id": "child", "agent_id": "two"},
+            {"army_id": "child", "agent_id": "three"},
+        ],
+    })
+    assert selected == steps[1:3]
+    with pytest.raises(ValueError, match="between 1 and 2"):
+        _select_rework_targets(steps, {"status": "partial"}, limit=3)
