@@ -63,3 +63,20 @@ pip install -e '.[dev]'
 pytest python/tests/test_development.py python/tests/test_development_api.py
 ruff check python/sofia_runtime/development.py python/sofia_runtime/app.py python/tests/test_development.py python/tests/test_development_api.py
 ```
+
+
+## Repository analysis to proposal flow
+
+`POST /v1/development/analyze` runs the bounded, read-only repository scanner and
+converts discovered TODO/FIXME/HACK markers into deterministic development proposals.
+Each proposal is scoped to the authenticated principal, uses a stable fingerprint for
+idempotency, and remains in `proposed` status until the owner approves it. HACK markers
+are classified as high risk; TODO/FIXME markers are medium risk. The endpoint caps
+proposal creation per request (1–50), reports truncation, and explicitly returns
+`execution_started: false`.
+
+This is a deterministic first planner, not an LLM deciding to rewrite code. It does not
+infer arbitrary repairs, execute tests, write repository files, or open pull requests.
+The next stage is a bounded planning interface that can attach a proposed patch plan
+and validation requirements to each task, followed by a sandboxed worker that can only
+operate on an isolated branch and must report test evidence.
