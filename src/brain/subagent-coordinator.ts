@@ -14,6 +14,8 @@ export interface SubagentBatchItem {
 export interface SubagentCoordinatorOptions {
   maxConcurrency?: number;
   maxTasks?: number;
+  /** Maximum queued + running tasks across all concurrent batches. */
+  maxOutstandingTasks?: number;
   timeoutMs?: number;
   maxContextBytes?: number;
 }
@@ -38,10 +40,12 @@ function cloneBoundedContext(context: Record<string, unknown> | undefined, maxBy
 export class BoundedSubagentCoordinator {
   private readonly maxConcurrency: number;
   private readonly maxTasks: number;
+  private readonly maxOutstandingTasks: number;
   private readonly timeoutMs: number;
   private readonly maxContextBytes: number;
   // Shared by every runMany() call on this coordinator, not reset per batch.
   private activeTasks = 0;
+  private outstandingTasks = 0;
   private readonly slotWaiters: Array<{
     signal: AbortSignal;
     resolve: () => void;
@@ -93,16 +97,23 @@ export class BoundedSubagentCoordinator {
   constructor(private readonly createRuntime: SubagentRuntimeFactory, options: SubagentCoordinatorOptions = {}) {
     this.maxConcurrency = options.maxConcurrency ?? 3;
     this.maxTasks = options.maxTasks ?? 12;
+    this.maxOutstandingTasks = options.maxOutstandingTasks ?? 256;
     this.timeoutMs = options.timeoutMs ?? 60_000;
     this.maxContextBytes = options.maxContextBytes ?? 32 * 1024;
     if (!Number.isSafeInteger(this.maxConcurrency) || this.maxConcurrency < 1 || this.maxConcurrency > 64) throw new Error("maxConcurrency must be between 1 and 64");
     if (!Number.isSafeInteger(this.maxTasks) || this.maxTasks < 1 || this.maxTasks > 4096) throw new Error("maxTasks must be between 1 and 4096");
+    if (!Number.isSafeInteger(this.maxOutstandingTasks) || this.maxOutstandingTasks < 1 || this.maxOutstandingTasks > 16_384) throw new Error("maxOutstandingTasks must be between 1 and 16384");
     if (!Number.isSafeInteger(this.timeoutMs) || this.timeoutMs < 100 || this.timeoutMs > 300_000) throw new Error("timeoutMs must be between 100 and 300000");
     if (!Number.isSafeInteger(this.maxContextBytes) || this.maxContextBytes < 256 || this.maxContextBytes > 1_048_576) throw new Error("maxContextBytes must be between 256 and 1048576");
   }
 
   async runMany(tasks: readonly SubagentTask[], parentSignal: AbortSignal): Promise<SubagentBatchItem[]> {
     if (tasks.length > this.maxTasks) throw new Error("Subagent batch exceeds configured maxTasks");
+    if (this.outstandingTasks + tasks.length > this.maxOutstandingTasks) {
+      throw new Error("Subagent coordinator is at its outstanding task capacity");
+    }
+    this.outstandingTasks += tasks.length;
+    try {
     const ids = new Set<string>();
     for (const task of tasks) {
       if (!task.id.trim() || !task.task.trim()) throw new Error("Each subagent task requires a non-empty id and task");
@@ -174,5 +185,8 @@ export class BoundedSubagentCoordinator {
       taskId: tasks[index]!.id,
       error: parentSignal.aborted ? "Parent task aborted" : "Subagent task did not produce a result",
     });
+    } finally {
+      this.outstandingTasks -= tasks.length;
+    }
   }
 }
