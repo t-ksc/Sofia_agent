@@ -131,3 +131,21 @@ def test_event_history_endpoint_requires_configured_store():
     response = TestClient(app).get("/v1/runs/run-test/events",
                                    headers={"Authorization": "Bearer test-token"})
     assert response.status_code == 503
+
+
+
+def test_durable_job_submit_status_and_owner_scoped_cancel(tmp_path):
+    jobs = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+    app = create_app(settings(), gateway=object(), brain=FakeBrain(), job_store=jobs)
+    client = TestClient(app)
+    headers = {"Authorization": "Bearer test-token"}
+    submitted = client.post("/v1/jobs", headers=headers, json={"task": "background task"})
+    assert submitted.status_code == 202
+    run_id = submitted.json()["run_id"]
+    status = client.get(f"/v1/jobs/{run_id}", headers=headers)
+    assert status.status_code == 200
+    assert status.json()["status"] == "queued"
+    cancelled = client.post(f"/v1/jobs/{run_id}/cancel", headers=headers)
+    assert cancelled.status_code == 200
+    assert cancelled.json()["status"] == "cancelled"
+    assert client.get(f"/v1/jobs/{run_id}", headers={"Authorization": "Bearer wrong"}).status_code == 401
