@@ -590,3 +590,43 @@ def test_dependency_status_reports_ready_waiting_and_owner_scope(tmp_path):
         assert state[records[0]["id"]]["ready"] is True
         assert await store.dependency_status(principal_id="owner", job_ids=[]) == {}
     asyncio.run(scenario())
+
+
+def test_fair_claiming_rotates_between_owners_and_enforces_per_owner_quota(tmp_path):
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"), max_running_per_owner=1)
+        a1 = await store.submit("owner-a urgent", principal_id="owner-a", priority=100)
+        a2 = await store.submit("owner-a next", principal_id="owner-a", priority=90)
+        b1 = await store.submit("owner-b normal", principal_id="owner-b", priority=0)
+        first = await store.claim_next(worker_id="worker-1")
+        assert first["id"] == a1["id"]
+        second = await store.claim_next(worker_id="worker-2")
+        assert second["id"] == b1["id"]
+        # Both owners have consumed their single running slot.
+        assert await store.claim_next(worker_id="worker-3") is None
+        assert (await store.get(a2["id"]))["status"] == "queued"
+        assert await store.finish(a1["id"], worker_id="worker-1", result={"ok": True})
+        third = await store.claim_next(worker_id="worker-3")
+        assert third["id"] == a2["id"]
+    asyncio.run(scenario())
+
+
+def test_explicit_claim_obeys_owner_concurrency_quota(tmp_path):
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"), max_running_per_owner=1)
+        first = await store.submit("first", principal_id="owner")
+        second = await store.submit("second", principal_id="owner")
+        assert await store.claim(first["id"], worker_id="worker-a")
+        assert await store.claim(second["id"], worker_id="worker-b") is None
+        assert (await store.get(second["id"]))["status"] == "queued"
+    asyncio.run(scenario())
+
+
+def test_owner_quota_configuration_must_be_positive_integer(tmp_path):
+    for invalid in (0, -1, True, 1.5):
+        try:
+            SQLiteJobStore(str(tmp_path / f"jobs-{invalid}.sqlite3"), max_running_per_owner=invalid)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Invalid per-owner quota must be rejected")
