@@ -138,10 +138,11 @@ with replay blocked on uncertainty, not exactly-once external execution.
 - `GET /v1/jobs/{job_id}/recovery` returns an owner-scoped, read-only
   recovery summary. It reports completed receipts, in-flight steps that became
   uncertain after an expired lease, and the append-only reconciliation history.
-- A lease-expired job with uncertain in-flight steps is classified as
-  `needs_reconciliation`; the response indicates whether explicit owner
-  reconciliation can requeue it. Completed receipts are identified as either
-  `completed` or `agent_failed`.
+- A failed job with uncertain in-flight steps is classified as
+  `needs_reconciliation`; an actively running step is shown as
+  `in_progress`. The response separately indicates whether the expired-lease
+  case is eligible for explicit owner reconciliation and requeue. Completed
+  receipts are identified as either `completed` or `agent_failed`.
 - The response deliberately omits the original task, submission payload, raw
   Brain result, and internal error text. Inspection never changes job state.
   The endpoint does not authorize execution or requeue; use the separate
@@ -155,7 +156,7 @@ Before executing any Army member, the DurableWorker persists the deterministic
 agent roster into the existing job checkpoint under its active lease. The
 roster is immutable for that job: a changed Army plan is rejected rather than
 silently reinterpreting prior receipts. Recovery inspection can therefore show
-each planned agent as `not_started`, `uncertain`, `completed`, or
-`agent_failed`. This is metadata only; it does not grant permission to run,
+each planned agent as `not_started`, `in_progress`, `uncertain`,
+`completed`, or `agent_failed`. This is metadata only; it does not grant permission to run,
 retry, or bypass the Brain and ToolGateway. The roster is bounded to 4,096
 steps and shares the existing 256 KiB checkpoint limit.
