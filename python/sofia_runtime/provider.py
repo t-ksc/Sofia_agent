@@ -149,7 +149,7 @@ class OpenAICompatibleProvider:
 
     async def _report_usage(self, response: httpx.Response, data: dict[str, Any], *, reservation_id: str | None = None) -> None:
         """Persist provider-reported metadata without inferring missing values."""
-        if self.on_usage is None:
+        if self.on_usage is None and self.on_budget_settle is None:
             return
         attribution = get_usage_attribution()
         if attribution is None or not attribution.principal_id:
@@ -194,12 +194,13 @@ class OpenAICompatibleProvider:
             "cost_amount": cost_amount,
             "cost_currency": cost_currency,
         }
-        try:
-            await self.on_usage(event)
-        except Exception:
-            # Accounting failures must not turn a successful paid provider response
-            # into a retryable model failure. The run remains usable but unmetered.
-            logger.exception("Could not persist provider usage observation")
+        if self.on_usage is not None:
+            try:
+                await self.on_usage(event)
+            except Exception:
+                # Accounting failures must not turn a successful paid provider response
+                # into a retryable model failure. The run remains usable but unmetered.
+                logger.exception("Could not persist provider usage observation")
         actual_tokens = total_tokens
         if actual_tokens is None and input_tokens is not None and output_tokens is not None:
             actual_tokens = input_tokens + output_tokens
