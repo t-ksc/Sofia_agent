@@ -135,4 +135,5 @@ async def test_patch_approval_verification_is_owner_scoped_and_state_bound(tmp_p
     await store.finish(task["id"], worker_id="worker-a", result={"ok": True})
     assert not await store.verify_patch_approval(
         task["id"], owner_id="owner-a", approved_by="owner-a",
+        artifact_sha256=digest,
     )
