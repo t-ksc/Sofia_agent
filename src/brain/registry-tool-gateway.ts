@@ -128,7 +128,12 @@ export class RegistryToolGateway implements ToolGateway {
     }catch(error){
       const message=String(redactSecrets(error instanceof Error?error.message:String(error)));
       await this.audit?.record({id:randomUUID(),at:new Date().toISOString(),runId:context.runId,principalId:context.principalId,toolName:call.tool,actionHash:assessment.actionHash,risk:assessment.risk,decision:"failed",reason:message,input:redactSecrets(input)});
-      return{ok:false,outcome:executionStarted?"uncertain":"not_started",data:null,evidenceId,error:{category:descriptor.effects.includes("network")?"network_error":"tool_error",message}};
+      const safeReadOnlyTool = descriptor.effects.every((effect) => effect === "read") &&
+        !["browser.open", "browser.goto", "browser.navigate", "browser.close", "browser.close_session",
+          "browser.login", "browser.click", "browser.type", "browser.fill", "browser.action",
+          "browser.profile.revoke"].includes(call.tool);
+      const outcome = !executionStarted ? "not_started" : safeReadOnlyTool ? "safe_to_retry" : "uncertain";
+      return{ok:false,outcome,data:null,evidenceId,error:{category:descriptor.effects.includes("network")?"network_error":"tool_error",message}};
     }
   }
 
