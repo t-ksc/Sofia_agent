@@ -96,7 +96,7 @@ function makeTools(): ToolGateway {
     async execute(call) {
       if (call.tool === "workspace.write_file") return result({ ok: true });
       if (call.tool === "workspace.list_files") return result(["hello.txt"]);
-      return { ok: false, data: null, evidenceId: `e-${++revision}`, error: { category: "tool_error", message: "unknown" } };
+      return { ok: false, outcome: "not_started", data: null, evidenceId: `e-${++revision}`, error: { category: "tool_error", message: "unknown" } };
     },
     async snapshot() {
       return { id: `s-${++revision}`, revision: String(revision), evidenceId: `e-${revision}` };
@@ -288,6 +288,7 @@ test("Brain feeds a failed verification into a specialist and executes its valid
       if (writes === 1) {
         return {
           ok: false,
+          outcome: "not_started",
           data: null,
           evidenceId: "failure-1",
           error: { category: "tool_error", message: "initial write failed" },
@@ -590,6 +591,7 @@ test("Brain re-executes a completed step ID when a replan changes its action", a
         failureCalls += 1;
         return {
           ok: false,
+          outcome: "not_started",
           data: null,
           evidenceId,
           error: { category: "tool_error", message: "recoverable test failure" },
@@ -856,7 +858,7 @@ test("Brain rejects unknown delegated tools and falls back to the primary planne
   tools.execute = async (call, context) => {
     if (call.tool === "workspace.write_file") {
       writes += 1;
-      if (writes === 1) return { ok: false, data: null, evidenceId: "failure-unknown-delegate", error: { category: "tool_error", message: "initial write failed" } };
+      if (writes === 1) return { ok: false, outcome: "not_started", data: null, evidenceId: "failure-unknown-delegate", error: { category: "tool_error", message: "initial write failed" } };
     }
     return originalExecute(call, context);
   };
@@ -1080,6 +1082,7 @@ test("Brain reconciles browser navigation when the gateway returns an explicit f
     if (call.tool === "browser.goto") {
       return {
         ok: false,
+        outcome: "uncertain",
         data: null,
         evidenceId: "goto-failed-ack",
         error: { category: "network_error", message: "Navigation acknowledgement timed out" },
