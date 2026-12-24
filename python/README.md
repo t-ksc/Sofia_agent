@@ -18,7 +18,7 @@ Python is the primary application/runtime target. Rust is a separate native core
 
 ## API configuration
 
-Set `SOFIA_API_BEARER_TOKEN` to a long random secret and optionally set `SOFIA_API_PRINCIPAL_ID` to the authenticated principal identity. Configure the model with `SOFIA_MODEL_BASE_URL`, `SOFIA_MODEL_API_KEY`, and `SOFIA_MODEL_NAME`. The API does not create desktop, browser, or shell capabilities by default; the host must explicitly compose a policy-controlled `RegistryToolGateway`. Check `GET /ready` before sending tasks. `GET /health` is liveness only.
+Set `SOFIA_API_BEARER_TOKEN` to a long random secret and optionally set `SOFIA_API_PRINCIPAL_ID` to the authenticated principal identity. Configure the model with `SOFIA_MODEL_BASE_URL`, `SOFIA_MODEL_API_KEY`, and `SOFIA_MODEL_NAME`. The API does not create desktop or browser capabilities by default. Set `SOFIA_TOOL_ROOT` to an existing project directory to compose the local file/process adapter behind the centralized policy gateway. The default policy blocks shell and network operations; file writes require an injected approval handler, and process execution additionally requires an injected isolated process runner. Production mode also requires the host to inject an audit sink. Alternatively, inject a fully composed `RegistryToolGateway` directly. Check `GET /ready` before sending tasks. `GET /health` is liveness only.
 
 Durable queue example:
 
