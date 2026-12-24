@@ -20,6 +20,8 @@ type Entry = {
   resolve: (approved: boolean) => void;
   timer: ReturnType<typeof setTimeout>;
   settled: boolean;
+  signal?: AbortSignal;
+  abortHandler?: () => void;
 };
 
 /**
@@ -60,6 +62,7 @@ export class ApprovalBroker {
         resolve,
         settled: false,
         timer: setTimeout(() => this.finish(id, false), this.ttlMs),
+        ...(request.signal ? { signal: request.signal } : {}),
       };
       entry.timer.unref?.();
       this.pending.set(id, entry);
@@ -67,7 +70,8 @@ export class ApprovalBroker {
       if (signal?.aborted) {
         this.finish(id, false);
       } else if (signal) {
-        signal.addEventListener("abort", () => this.finish(id, false), { once: true });
+        entry.abortHandler = () => this.finish(id, false);
+        signal.addEventListener("abort", entry.abortHandler, { once: true });
       }
     });
   };
@@ -96,6 +100,7 @@ export class ApprovalBroker {
     if (!entry || entry.settled) return;
     entry.settled = true;
     clearTimeout(entry.timer);
+    if (entry.signal && entry.abortHandler) entry.signal.removeEventListener("abort", entry.abortHandler);
     this.pending.delete(id);
     entry.resolve(approved);
   }
