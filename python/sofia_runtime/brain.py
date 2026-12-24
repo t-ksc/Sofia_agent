@@ -185,7 +185,7 @@ class SofiaBrain:
                         )
                         is_side_effecting = is_browser_stateful or any(
                             effect in effects for effect in (
-                                ToolEffect.WRITE, ToolEffect.SHELL, ToolEffect.NETWORK, ToolEffect.DESTRUCTIVE,
+                                ToolEffect.WRITE, ToolEffect.SHELL, ToolEffect.NETWORK, ToolEffect.BROWSER, ToolEffect.DESTRUCTIVE,
                             )
                         )
                         effect_key = json.dumps(
