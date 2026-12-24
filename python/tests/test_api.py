@@ -848,3 +848,13 @@ def test_rework_target_selection_deduplicates_and_caps_requests():
     assert selected == steps[1:3]
     with pytest.raises(ValueError, match="between 1 and 2"):
         _select_rework_targets(steps, {"status": "partial"}, limit=3)
+
+
+
+def test_army_api_accepts_agent_workflow_dependencies(tmp_path):
+    client = TestClient(create_app(settings(state_dir=str(tmp_path))))
+    payload = _army_payload()
+    payload["agents"][1]["depends_on_agent_ids"] = ["lead"]
+    response = client.post("/v1/armies", headers=auth(), json=payload)
+    assert response.status_code == 201
+    assert response.json()["definition"]["agents"][1]["depends_on_agent_ids"] == ["lead"]
