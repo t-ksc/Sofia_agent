@@ -248,3 +248,95 @@ def test_get_owned_hides_jobs_from_other_principals(tmp_path) -> None:
             raise AssertionError("Missing jobs must remain indistinguishable from unowned jobs")
     asyncio.run(scenario())
 
+
+
+def test_durable_worker_executes_army_through_owner_scoped_brain_sequentially(tmp_path) -> None:
+    from sofia_runtime.army import ArmyAgent, ArmyDefinition, SQLiteArmyStore
+    from sofia_runtime.worker import DurableWorker
+
+    class TrackingBrain:
+        def __init__(self):
+            self.calls = []
+            self.active = 0
+            self.max_active = 0
+
+        async def run(self, task, *, principal_id=None, run_id=None, cancelled=None):
+            self.active += 1
+            self.max_active = max(self.max_active, self.active)
+            self.calls.append((task, principal_id, run_id))
+            await asyncio.sleep(0)
+            self.active -= 1
+            summary = '{"status":"complete","findings":"All assigned work reviewed","rework_agent_ids":[]}'
+            return _FakeBrainResult(summary=summary)
+
+    async def scenario():
+        jobs = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        armies = SQLiteArmyStore(str(tmp_path / "armies.sqlite3"))
+        await armies.create("owner-a", ArmyDefinition(
+            id="research-army", name="Research Army", commander_agent_id="lead",
+            agents=[
+                ArmyAgent(id="worker", name="Researcher", role="researcher",
+                          objective="Gather evidence", model_profile="research"),
+                ArmyAgent(id="lead", name="Commander", role="commander",
+                          objective="Coordinate and review"),
+            ],
+            max_concurrency=4,
+        ))
+        brain = TrackingBrain()
+        job = await jobs.submit(
+            "Investigate the requested topic", principal_id="owner-a",
+            payload={"kind": "army_execution", "army_id": "research-army"},
+        )
+        worker = DurableWorker(
+            jobs, brain, worker_id="army-worker", lease_seconds=3,
+            heartbeat_interval=0.5, army_store=armies,
+        )
+
+        outcome = await worker.run_once()
+        persisted = await jobs.get(job["id"])
+
+        assert outcome and outcome["state"] == "finished"
+        assert persisted["status"] == "completed"
+        assert len(brain.calls) == 3  # commander, worker, final supervision
+        assert [call[1] for call in brain.calls] == ["owner-a"] * 3
+        assert brain.calls[0][2] == f"{job['id']}:army:0"
+        assert brain.calls[1][2] == f"{job['id']}:army:1"
+        assert brain.calls[2][2] == f"{job['id']}:army:supervision"
+        assert "Your assigned role: commander" in brain.calls[0][0]
+        assert "Your assigned role: researcher" in brain.calls[1][0]
+        assert brain.max_active == 1  # max_concurrency is currently declarative only
+        assert persisted["result"]["plan"]["max_concurrency"] == 4
+
+    asyncio.run(scenario())
+
+
+def test_durable_worker_cannot_execute_another_owners_army(tmp_path) -> None:
+    from sofia_runtime.army import ArmyAgent, ArmyDefinition, SQLiteArmyStore
+    from sofia_runtime.worker import DurableWorker
+
+    async def scenario():
+        jobs = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        armies = SQLiteArmyStore(str(tmp_path / "armies.sqlite3"))
+        await armies.create("owner-a", ArmyDefinition(
+            id="private-army", name="Private Army", commander_agent_id="lead",
+            agents=[ArmyAgent(
+                id="lead", name="Lead", role="commander", objective="Coordinate",
+            )],
+        ))
+        job = await jobs.submit(
+            "Attempt cross-owner access", principal_id="owner-b",
+            payload={"kind": "army_execution", "army_id": "private-army"},
+        )
+        worker = DurableWorker(
+            jobs, _FakeBrain(), worker_id="army-worker", lease_seconds=3,
+            heartbeat_interval=0.5, army_store=armies,
+        )
+
+        outcome = await worker.run_once()
+        persisted = await jobs.get(job["id"])
+
+        assert outcome and outcome["state"] == "failed"
+        assert "ArmyNotFoundError" in outcome["error"]
+        assert persisted["status"] == "failed"
+
+    asyncio.run(scenario())
