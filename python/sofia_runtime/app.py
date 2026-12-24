@@ -112,6 +112,17 @@ def create_app(
             missing.append("durable_job_store")
         return {"ready": not missing, "runtime": "python", "missing": missing}
 
+    @application.post("/v1/runs", tags=["agent"])
+    async def run_task(
+        request: RunRequest,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal = authenticate(authorization)
+        if gateway is None or composed_brain is None:
+            raise HTTPException(status_code=503, detail="Brain and Tool Gateway are not ready")
+        result = await composed_brain.run(request.task, principal_id=principal)
+        return asdict(result)
+
     @application.post("/v1/jobs", status_code=202, tags=["agent"])
     async def submit_job(
         request: RunRequest,
