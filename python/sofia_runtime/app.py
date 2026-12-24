@@ -60,7 +60,7 @@ def create_app(
     project_runtime = None
     if gateway is None and runtime_settings.tool_root.strip():
         if runtime_settings.environment.lower() == "production" and tool_audit is None:
-            raise ValueError("Production project tools require an injected durable audit sink")
+            raise ValueError("Production project tools require an injected audit sink")
         project_runtime, gateway = compose_project_gateway(
             runtime_settings.tool_root,
             policy=tool_policy or load_policy_from_env(),
