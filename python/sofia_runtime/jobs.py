@@ -138,15 +138,38 @@ class SQLiteJobStore:
         def write() -> dict[str, Any] | None:
             with self._connect() as db:
                 db.execute("BEGIN IMMEDIATE")
-                # A crashed worker may leave a running row forever. Mark expired leases
-                # as uncertain before polling, but never replay those jobs automatically.
-                db.execute(
-                    """UPDATE sofia_jobs SET status='failed',updated_at=?,lease_owner=NULL,
-                       lease_expires_at=NULL,
-                       error='Worker lease expired; execution outcome is uncertain. Manual reconciliation required; automatic replay blocked.'
+                # Recover a completed result if the worker crashed before finalizing the row.
+                # Never replay a Brain/browser task whose side effects may be uncertain.
+                expired = db.execute(
+                    """SELECT id,checkpoint_json FROM sofia_jobs
                        WHERE status='running' AND (lease_expires_at IS NULL OR lease_expires_at<=?)""",
-                    (now, now),
-                )
+                    (now,),
+                ).fetchall()
+                for item in expired:
+                    try:
+                        checkpoint = json.loads(item["checkpoint_json"] or "{}")
+                    except (TypeError, json.JSONDecodeError):
+                        checkpoint = {}
+                    if checkpoint.get("phase") == "brain_completed" and "result" in checkpoint:
+                        db.execute(
+                            """UPDATE sofia_jobs SET status='completed',result_json=?,updated_at=?,
+                               lease_owner=NULL,lease_expires_at=NULL,error=NULL
+                               WHERE id=? AND status='running'""",
+                            (json.dumps(checkpoint["result"], default=str), now, item["id"]),
+                        )
+                    else:
+                        checkpoint.update({
+                            "phase": "interrupted_uncertain",
+                            "recovery": "manual_reconciliation_required",
+                            "automatic_replay": False,
+                        })
+                        db.execute(
+                            """UPDATE sofia_jobs SET status='failed',updated_at=?,lease_owner=NULL,
+                               lease_expires_at=NULL,checkpoint_json=?,
+                               error='Worker lease expired; execution outcome is uncertain. Manual reconciliation required; automatic replay blocked.'
+                               WHERE id=? AND status='running'""",
+                            (now, json.dumps(checkpoint), item["id"]),
+                        )
                 row = db.execute(
                     "SELECT id FROM sofia_jobs WHERE status='queued' ORDER BY created_at,id LIMIT 1"
                 ).fetchone()
