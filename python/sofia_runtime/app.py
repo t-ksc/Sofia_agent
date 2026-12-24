@@ -17,6 +17,7 @@ from .brain import PlanVerifier
 from .config import Settings
 from .events import SQLiteRunEventStore
 from .development import DevelopmentTaskError, DevelopmentTaskStore
+from .development_patches import PatchProposalError, PatchProposalValidator
 from .repository_intelligence import RepositoryScanner
 from .development_planner import RepositoryDevelopmentPlanner
 from .jobs import SQLiteJobStore
@@ -52,6 +53,11 @@ class ArmyExecuteRequest(BaseModel):
 class JobSubmitRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     task: str = Field(min_length=1, max_length=20_000)
+
+
+class DevelopmentPatchProposalRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    artifact: dict[str, Any]
 
 
 class DevelopmentProposalRequest(BaseModel):
@@ -581,6 +587,37 @@ def create_app(
                 owner_id=principal_id, limit=limit,
             )
         }
+
+    @application.post(
+        "/v1/development/tasks/{task_id}/patch-proposal",
+        status_code=201,
+        tags=["development"],
+    )
+    async def bind_development_patch_proposal(
+        task_id: str,
+        body: DevelopmentPatchProposalRequest,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        """Bind a validated immutable patch artifact to an owner's proposed task."""
+        principal_id = authenticated_principal(authorization)
+        try:
+            digest = PatchProposalValidator().digest(body.artifact)
+            await get_development_store().bind_patch_proposal(
+                task_id,
+                owner_id=principal_id,
+                artifact_sha256=digest,
+            )
+            return {
+                "task_id": task_id,
+                "artifact_sha256": digest,
+                "status": "awaiting_owner_approval",
+                "applied": False,
+            }
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Development task not found") from None
+        except (DevelopmentTaskError, PatchProposalError, ValueError) as exc:
+            raise HTTPException(status_code=409 if isinstance(exc, DevelopmentTaskError)
+                                else 422, detail=str(exc)) from exc
 
     @application.post("/v1/development/tasks/{task_id}/approve", tags=["development"])
     async def approve_development_task(
