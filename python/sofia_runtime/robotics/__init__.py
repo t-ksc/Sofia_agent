@@ -1,7 +1,7 @@
 """Robotics foundation for Sofia Agent.
 
-This package starts with identity, capability, state, and adapter contracts.
-It intentionally exposes no direct actuator or motor-control API.
+The initial package exposes validated domain, event, mission, and safety
+contracts. It intentionally provides no direct actuator or motor-control API.
 """
 
 from sofia_runtime.robotics.contracts import (
@@ -11,11 +11,21 @@ from sofia_runtime.robotics.contracts import (
     RobotState,
     RobotStatus,
 )
+from sofia_runtime.robotics.events import RoboticsEvent, RoboticsEventBus, RoboticsEventType
+from sofia_runtime.robotics.missions import MissionRecord, MissionState
+from sofia_runtime.robotics.safety import SafetyAssessment, SafetyDecision
 
 __all__ = [
+    "MissionRecord",
+    "MissionState",
     "RobotCapability",
     "RobotDescriptor",
     "RobotIdentity",
     "RobotState",
     "RobotStatus",
+    "RoboticsEvent",
+    "RoboticsEventBus",
+    "RoboticsEventType",
+    "SafetyAssessment",
+    "SafetyDecision",
 ]
