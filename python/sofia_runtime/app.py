@@ -17,7 +17,7 @@ from .audit import SQLiteHMACAuditSink
 from .brain import PlanVerifier
 from .config import Settings
 from .events import SQLiteRunEventStore
-from .jobs import SQLiteJobStore
+from .jobs import IdempotencyConflictError, SQLiteJobStore
 from .model import create_brain
 from .runtime import compose_project_gateway
 from .security import ExecutionPolicy, load_policy_from_env
@@ -44,11 +44,13 @@ class ApprovalDecisionRequest(BaseModel):
 class ArmyExecuteRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     task: str = Field(min_length=1, max_length=20_000)
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 class JobSubmitRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     task: str = Field(min_length=1, max_length=20_000)
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 def create_app(
@@ -384,10 +386,14 @@ def create_app(
             await get_army_store().get(principal_id, army_id)
         except ArmyNotFoundError:
             raise HTTPException(status_code=404, detail="Army not found") from None
-        return await get_store().submit(
-            request.task, principal_id=principal_id,
-            payload={"kind": "army_execution", "army_id": army_id},
-        )
+        try:
+            return await get_store().submit(
+                request.task, principal_id=principal_id,
+                payload={"kind": "army_execution", "army_id": army_id},
+                idempotency_key=request.idempotency_key,
+            )
+        except IdempotencyConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @application.post("/v1/jobs", status_code=202, tags=["jobs"])
     async def submit_job(
@@ -396,7 +402,13 @@ def create_app(
     ) -> dict[str, Any]:
         """Persist a task for a separately composed DurableWorker to execute."""
         principal_id = authenticated_principal(authorization)
-        return await get_store().submit(request.task, principal_id=principal_id)
+        try:
+            return await get_store().submit(
+                request.task, principal_id=principal_id,
+                idempotency_key=request.idempotency_key,
+            )
+        except IdempotencyConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @application.get("/v1/tool-approvals", tags=["security"])
     async def list_tool_approvals(
