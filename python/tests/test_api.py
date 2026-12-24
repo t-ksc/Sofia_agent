@@ -690,6 +690,8 @@ def test_army_performance_endpoint_exposes_advisory_ranking_only(tmp_path):
 
 
 def test_army_capability_match_endpoint_is_authenticated_and_owner_scoped(tmp_path):
+    import asyncio
+
     from sofia_runtime.army import SQLiteArmyStore
     from sofia_runtime.army_metrics import SQLiteArmyMetricsStore
 
