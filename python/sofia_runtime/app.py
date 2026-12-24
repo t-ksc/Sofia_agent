@@ -206,12 +206,11 @@ def create_app(
     application.state.worker = active_worker
     application.state.run_events = run_events
     development_tasks = development_store
-    if development_worker is not None and development_tasks is None:
-        development_tasks = DevelopmentTaskStore(
-            str(Path(runtime_settings.state_dir) / "development.sqlite3")
-        )
-    if development_worker is not None and development_worker.store is not development_tasks:
-        raise ValueError("API and DevelopmentWorker must share the same DevelopmentTaskStore instance")
+    if development_worker is not None:
+        if development_tasks is None:
+            development_tasks = development_worker.store
+        elif development_worker.store is not development_tasks:
+            raise ValueError("API and DevelopmentWorker must share the same DevelopmentTaskStore instance")
     application.state.development_store = development_tasks
     application.state.development_worker = development_worker
     worker_stop = asyncio.Event()
