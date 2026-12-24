@@ -352,3 +352,67 @@ def test_recovery_advice_api_requires_durable_job_store(tmp_path):
         json={},
     )
     assert response.status_code == 503
+
+
+
+def test_supervisor_api_reports_owner_agents_without_mutating_lifecycle(tmp_path):
+    import asyncio
+    from sofia_runtime.army import AgentArmy
+    from sofia_runtime.jobs import SQLiteJobStore
+
+    army = AgentArmy(SQLiteJobStore(str(tmp_path / "jobs.sqlite3")))
+    app = create_app(settings(state_dir=str(tmp_path)), brain=FakeBrain(), agent_army=army)
+    client = TestClient(app)
+    headers = {"Authorization": "Bearer test-token"}
+    assert client.post(
+        "/v1/agents", headers=headers,
+        json={"agent_id": "agent-a", "role": "Researcher"},
+    ).status_code == 200
+
+    response = client.get("/v1/supervisor/agents", headers=headers)
+    assert response.status_code == 200
+    report = response.json()
+    assert report["scanned"] == 1
+    assert report["agents"][0]["agent_id"] == "agent-a"
+    assert report["agents"][0]["health"] == "not_seen"
+    assert report["automatic_restart"] is False
+    stored = asyncio.run(army.agent_directory.get(
+        owner_principal_id="test-owner", agent_id="agent-a",
+    ))
+    assert stored["status"] == "active"
+
+
+def test_supervisor_api_reports_expired_worker_lease_as_uncertain(tmp_path):
+    import asyncio
+    import time
+    from sofia_runtime.army import AgentArmy
+    from sofia_runtime.jobs import SQLiteJobStore
+
+    store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+    army = AgentArmy(store)
+    app = create_app(settings(state_dir=str(tmp_path)), brain=FakeBrain(), agent_army=army)
+    client = TestClient(app)
+    headers = {"Authorization": "Bearer test-token"}
+    job = asyncio.run(store.submit("uncertain work", principal_id="test-owner"))
+    claimed = asyncio.run(store.claim_next(worker_id="worker-gone", lease_seconds=0.01))
+    assert claimed["id"] == job["id"]
+    time.sleep(0.03)
+    assert asyncio.run(store.claim_next(worker_id="other-worker")) is None
+
+    response = client.get("/v1/supervisor/jobs", headers=headers)
+    assert response.status_code == 200
+    report = response.json()
+    assert report["scanned"] == 1
+    assert report["uncertain_jobs"][0]["job_id"] == job["id"]
+    assert report["recovery_requires_owner_confirmation"] is True
+    assert asyncio.run(store.get(job["id"]))["status"] == "failed"
+
+
+def test_supervisor_api_requires_auth_and_configured_army(tmp_path):
+    app = create_app(settings(state_dir=str(tmp_path)), brain=FakeBrain())
+    client = TestClient(app)
+    assert client.get("/v1/supervisor/jobs").status_code == 401
+    assert client.get(
+        "/v1/supervisor/agents",
+        headers={"Authorization": "Bearer test-token"},
+    ).status_code == 503
