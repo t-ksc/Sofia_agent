@@ -10,7 +10,7 @@ test("runtime refuses a non-container sandbox before any GitHub operation", () =
   };
   assert.throws(() => createGitHubDevelopmentRuntime({
     github: { owner: "owner", repository: "repo", baseBranch: "main", getInstallationToken: async () => "token-value-long-enough" },
-    worktree: { repoRoot: process.cwd() },
+    worktree: { repoRoot: process.cwd(), expectedRemoteUrl: "https://github.com/owner/repo" },
     sandbox,
     analyze: async () => ({ objective: "x", severity: "low", evidence: [] }),
     propose: async () => ({ summary: "x", files: [], evidenceIds: [] }),
