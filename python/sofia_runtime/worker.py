@@ -218,6 +218,11 @@ class DurableWorker:
                 status="cancelled" if cancelled.is_set() else ("failed" if failed else "completed"),
                 started=started,
             )
+            if cancelled.is_set():
+                return {
+                    "completed": False, "state": "cancelled", "army_id": army_id,
+                    "failed_agent_id": step["agent_id"], "outcomes": outcomes,
+                }
             if failed:
                 return {
                     "completed": False, "state": "failed", "army_id": army_id,
@@ -332,7 +337,6 @@ class DurableWorker:
                     "completed": False, "state": "cancelled", "army_id": army_id,
                     "outcomes": outcomes, "rework_outcomes": rework_outcomes,
                 }
-            step = step_by_id[agent_id]
             rework_task = (
                 f"Bounded rework for Universal Agent Army task: {task}\n\n"
                 f"Your assigned role: {step['role']}\n"
@@ -378,6 +382,11 @@ class DurableWorker:
                 status="cancelled" if cancelled.is_set() else ("failed" if failed else "completed"),
                 started=started,
             )
+            if cancelled.is_set():
+                return {
+                    "completed": False, "state": "cancelled", "army_id": army_id,
+                    "outcomes": outcomes, "rework_outcomes": rework_outcomes,
+                }
             if failed:
                 return {
                     "completed": False, "state": "rework_failed",
