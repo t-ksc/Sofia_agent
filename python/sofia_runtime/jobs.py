@@ -382,6 +382,74 @@ class SQLiteJobStore:
                 return True
         return await asyncio.to_thread(write)
 
+
+    def recovery_view_sync(self, job_id: str, *, principal_id: str) -> dict[str, Any]:
+        """Return a bounded, read-only recovery view without task payload or raw results."""
+        job = self.get_owned_sync(job_id, principal_id=principal_id)
+        checkpoint = job.get("checkpoint") or {}
+        completed = checkpoint.get("completed")
+        completed = completed if isinstance(completed, dict) else {}
+        in_progress = checkpoint.get("in_progress")
+        in_progress = in_progress if isinstance(in_progress, list) else []
+        steps = []
+        for step_id, receipt in completed.items():
+            if not isinstance(step_id, str) or not isinstance(receipt, dict):
+                continue
+            steps.append({
+                "step_id": step_id[:256],
+                "state": "completed" if receipt.get("completed") is True else "agent_failed",
+                "summary": str(receipt.get("summary", ""))[:3000],
+            })
+        uncertain = [
+            item[:256] for item in in_progress
+            if isinstance(item, str)
+        ]
+        eligible = (
+            job["status"] == "failed"
+            and isinstance(job.get("error"), str)
+            and job["error"].startswith(
+                "Worker lease expired; execution outcome is uncertain."
+            )
+        )
+        if uncertain and eligible:
+            classification = "needs_reconciliation"
+        elif job["status"] == "completed":
+            classification = "completed"
+        elif job["status"] in {"failed", "cancelled"}:
+            classification = job["status"]
+        elif job["status"] == "running":
+            classification = "running"
+        else:
+            classification = "queued"
+        history = checkpoint.get("reconciliation_history")
+        history = history if isinstance(history, list) else []
+        safe_history = []
+        for item in history[-64:]:
+            if not isinstance(item, dict):
+                continue
+            safe_history.append({
+                "principal_id": str(item.get("principal_id", ""))[:256],
+                "at": item.get("at"),
+                "confirmed_no_side_effect": item.get("confirmed_no_side_effect") is True,
+                "note": str(item.get("note", ""))[:2000],
+            })
+        return {
+            "id": job_id,
+            "status": job["status"],
+            "classification": classification,
+            "army_id": str(checkpoint.get("army_id", ""))[:256] or None,
+            "checkpoint_version": checkpoint.get("version", 1),
+            "completed_steps": steps[:4096],
+            "uncertain_steps": uncertain[:4096],
+            "reconciliation_history": safe_history,
+            "eligible_for_requeue": bool(eligible and uncertain),
+        }
+
+    async def recovery_view(self, job_id: str, *, principal_id: str) -> dict[str, Any]:
+        return await asyncio.to_thread(
+            self.recovery_view_sync, job_id, principal_id=principal_id,
+        )
+
     async def requeue_after_reconciliation(
         self, job_id: str, *, principal_id: str, confirmed_no_side_effect: bool,
         reconciliation_note: str,
