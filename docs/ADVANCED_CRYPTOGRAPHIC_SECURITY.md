@@ -1,0 +1,81 @@
+# Advanced Cryptographic Security Architecture
+
+Status: Phase 1 foundation; integration into every persistence/transport boundary is staged, not yet complete.
+
+## Design goals
+
+Extend the existing Sofia Agent repository. Keep the current TypeScript API, Python runtime, Brain, Memory, ToolGateway, Browser, Desktop, messaging adapters, and Agent Army. Python owns orchestration, authorization policy, key lifecycle metadata, and integration adapters. Rust owns cryptographic primitives through the existing `sofia-core` PyO3 extension.
+
+## Cryptographic baseline
+
+- Authenticated encryption: IETF ChaCha20-Poly1305 (RFC 8439), 256-bit keys, 96-bit nonces, 128-bit tags.
+- Key derivation: HKDF-SHA-256 (RFC 5869), with explicit domain-separated purpose strings.
+- Message integrity/authentication: HMAC-SHA-256 (RFC 2104); use Ed25519 signatures for independently verifiable identities in a later phase.
+- Randomness: operating-system CSPRNG via Rust `getrandom`.
+- Hashing: SHA-256 for identifiers/checksums only; never treat a bare hash as authentication.
+- Post-quantum readiness: define a versioned crypto-suite/envelope boundary now. Add standardized ML-KEM-768 (FIPS 203) key establishment and ML-DSA-65 (FIPS 204) signatures only after a reviewed, maintained implementation and interoperability tests are selected. Do not invent algorithms or claim the current suite is post-quantum.
+
+## Envelope format
+
+Every encrypted record stores `version`, `algorithm`, `key_id`, `nonce`, and `ciphertext` (base64url). The application must bind tenant/principal, record type, and schema version into the purpose/AAD string. AAD is authenticated but not encrypted. Never reuse a nonce with the same key. The Rust API generates a fresh 96-bit nonce for each encryption.
+
+## Key management and rotation
+
+- Generate independent 256-bit data-encryption keys with the OS CSPRNG.
+- Keep master/wrapping keys in Railway Variables or a dedicated KMS/secret manager; never commit them, log them, or place them in user-controlled config.
+- Derive purpose-specific keys with HKDF and unique salts; do not reuse provider API keys, capability secrets, or audit secrets as encryption keys.
+- Store only key IDs with encrypted records. Maintain old keys as decrypt-only during rotation; make the new key active for writes; re-encrypt records in a controlled migration before retiring old keys.
+- Back up key material separately from ciphertext. Loss of keys means data loss; compromised keys require rotation and incident response.
+- Rust zeroization is applied to transient native key material where feasible; Python immutable bytes cannot guarantee zeroization.
+
+## Platform integration map
+
+| Boundary | Protection target | Required integration |
+|---|---|---|
+| API | bearer credentials, sessions, request context | TLS, hashed/token-vault credentials, owner-bound scopes |
+| Brain | checkpoints, plans, traces | encrypt persisted sensitive fields; authenticate owner/run in AAD |
+| Memory | project/user/agent memories | per-owner or per-tenant keys; encrypt at rest |
+| Agent Army | inter-agent messages and identity | authenticated envelopes, sender/recipient binding, replay protection |
+| Tools | tool credentials and execution evidence | secret references, signed audit records, no secret-bearing logs |
+| Browser | cookies, profiles, session state | per-profile encryption, strict owner binding |
+| Desktop | pairing tokens, device credentials, command queue | envelope encryption, request signatures, replay defense |
+| Messaging | Discord/Telegram tokens and private reports | secret manager, owner-scoped routing, TLS |
+| Jobs/Events | durable events, queues, snapshots | authenticated encryption plus idempotency/replay checks |
+| Backups | database/state snapshots | envelope encryption and independent key custody |
+
+## Operational invariants
+
+1. Authentication and authorization remain separate from encryption.
+2. Unknown tools remain privileged by default; cryptography never bypasses ToolGateway, approvals, or execution policy.
+3. Fail closed on authentication-tag failure, unknown key ID, unsupported envelope version, or missing Rust native core.
+4. Never silently fall back to plaintext or weaker crypto.
+5. Never log plaintext secrets, keys, nonces alongside key material, or decrypted payloads.
+6. Key rotation must support decrypt-old/write-new and be observable/auditable.
+7. TLS remains mandatory for network transport; application-level encryption does not replace TLS.
+8. Tenant/principal identifiers must be verified by the server, never trusted solely from client-supplied AAD.
+
+## Current implementation in Phase 1
+
+- Rust native core: OS CSPRNG, ChaCha20-Poly1305 AEAD, HKDF-SHA-256, HMAC-SHA-256, SHA-256, and PyO3 exports.
+- Python facade: versioned encrypted envelopes, purpose-bound AAD, key IDs, key-ring rotation semantics, and constant-time HMAC verification.
+- Tests: tampering, wrong key/context, rotation compatibility, and native primitive round trips.
+
+## Remaining phases
+
+- Phase 2: integrate encrypted storage adapters for Python Memory, Brain checkpoints/events, audit persistence, Browser profiles, Desktop pairing/device vault, and job snapshots. Add migration/versioning and key-provider interfaces.
+- Phase 3: integrate TypeScript API and Agent Army message signing with interoperable envelope contracts, identity binding, and distributed replay protection.
+- Phase 4: production KMS/secret-manager adapter, key rotation jobs, encrypted backups, incident response and restore drills.
+- Phase 5: evaluate and adopt FIPS 203 ML-KEM / FIPS 204 ML-DSA implementations; interoperability, downgrade prevention, hybrid key establishment, and crypto agility testing.
+
+## Build and test
+
+```bash
+cargo test --manifest-path rust/sofia_core/Cargo.toml
+maturin develop --manifest-path rust/sofia_core/Cargo.toml --features python
+pytest python/tests
+npm run typecheck
+npm test
+npm run build
+```
+
+This phase adds primitives and a facade. It does not claim that every existing store or transport is encrypted until the relevant adapters in Phases 2–4 are implemented and verified.
