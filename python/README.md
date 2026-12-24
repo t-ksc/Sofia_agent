@@ -8,6 +8,7 @@ Python is the primary application/runtime target. Rust is a separate native core
 - Tool registry with the `browser.navigate` compatibility alias.
 - JSON-schema-subset input validation and one centralized asynchronous Tool Gateway.
 - Tool permission enforcement, approval gate for writes/shell/destructive effects, immutable input snapshot, evidence IDs, and audit sink interface.
+- Optional principal-scoped Capability Policy integrated into the Python Tool Gateway; Brain runs propagate principal and capability scope. Legacy ExecutionPolicy mode remains unchanged unless the host opts in.
 - Bounded Brain execution with dependency-ordered plans, cancellation, timeouts, state events, and execution limits.
 - Rust core crate with mirrored effect classification, SHA-256 helper, and unit tests; Python fallback remains available.
 - FastAPI liveness and readiness endpoints plus authenticated `POST /v1/runs`; execution requires an explicit Brain/tool gateway composition and `SOFIA_API_BEARER_TOKEN`.
@@ -17,7 +18,7 @@ Python is the primary application/runtime target. Rust is a separate native core
 
 ## API configuration
 
-Set `SOFIA_API_BEARER_TOKEN` to a long random secret and optionally set `SOFIA_API_PRINCIPAL_ID` to the authenticated principal identity. Configure the model with `SOFIA_MODEL_BASE_URL`, `SOFIA_MODEL_API_KEY`, and `SOFIA_MODEL_NAME`. The API does not create desktop, browser, or shell capabilities by default; the host must explicitly compose a policy-controlled `RegistryToolGateway`. Check `GET /ready` before sending tasks. `GET /health` is liveness only.
+Set `SOFIA_API_BEARER_TOKEN` to a long random secret and optionally set `SOFIA_API_PRINCIPAL_ID` to the authenticated principal identity. Hosts that opt into capability mode must inject a `CapabilityPolicy` into `RegistryToolGateway` and pass the authenticated principal plus scope into `SofiaBrain.run`; do not construct grants from untrusted request fields. Configure the model with `SOFIA_MODEL_BASE_URL`, `SOFIA_MODEL_API_KEY`, and `SOFIA_MODEL_NAME`. The API does not create desktop, browser, or shell capabilities by default; the host must explicitly compose a policy-controlled `RegistryToolGateway`. Check `GET /ready` before sending tasks. `GET /health` is liveness only.
 
 Example:
 
