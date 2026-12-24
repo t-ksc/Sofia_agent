@@ -159,16 +159,26 @@ may be running at once. `DurableWorker` exposes this as
 `army_scheduler_max_concurrency` (1–64). Jobs for an Army already at capacity
 are skipped while the scheduler considers other queued Armies and ordinary
 jobs, so one busy Army does not block unrelated work. The limit is owner-scoped:
-two tenants using the same Army ID do not share capacity.
+two tenants using the same Army ID do not share capacity. At submission time,
+the API snapshots the expanded Army graph's per-Army limits and total
+`budget_units` into the durable job payload. The worker rejects execution if
+the graph has changed since submission, so a queued job cannot silently run
+under a different scheduling policy.
+
+The scheduler uses each job's snapshotted root Army `max_concurrency` (bounded
+by the worker-wide ceiling) and reserves the job's expanded-plan
+`budget_units` against a configurable per-owner in-flight budget capacity
+(default 100,000,000 units). Reservations are acquired atomically with the
+lease and released when the job leaves the running state. Jobs that cannot fit
+are skipped so other eligible Armies can proceed. The budget units are
+application-defined admission units, not tokens, currency, or a claim of
+actual provider-cost metering.
 
 This is a job-level admission limit, distinct from the per-Army
-`max_concurrency` used for specialist execution inside one job. The scheduler
-does not yet dynamically load each Army definition's configured limit, reserve
-or meter `budget_units`, or provide distributed multi-host coordination.
-Budget remains bounded by execution-plan validation; actual token/cost metering
-is a separate capability. SQLite scheduling is intended for the existing
-single-host worker deployment. Expired leases remain uncertain and are not
-replayed automatically.
+`max_concurrency` used for specialist execution inside one job. The
+reservation is an admission ceiling, not a spend ledger. SQLite scheduling is
+intended for the existing single-host worker deployment. Expired leases remain
+uncertain and are not replayed automatically.
 
 ## Agent-level recovery roster
 
