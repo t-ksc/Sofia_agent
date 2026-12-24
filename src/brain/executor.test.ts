@@ -1149,3 +1149,112 @@ test("Brain blocks automatic replan when a tool outcome is uncertain", async () 
   assert.ok(!phases.includes("replan"), "uncertain side effects must bypass automatic replanning");
   assert.match(report.summary, /outcome was not durably confirmed/);
 });
+
+
+test("Brain reconciles a persisted in-flight browser navigation before resuming the graph", async () => {
+  const tools = makeTools();
+  const target = "https://example.com/";
+  let observations = 0;
+  let latestSnapshot: BrainRunSnapshot | undefined;
+  tools.listTools = () => [
+    { name: "browser.goto", description: "Navigate", effects: ["browser", "read"] as const },
+    { name: "browser.observe", description: "Observe", effects: ["read"] as const },
+  ];
+  tools.describe = (name) => name === "browser.goto"
+    ? { effects: ["browser", "read"] }
+    : name === "browser.observe" ? { effects: ["read"] } : undefined;
+  tools.execute = async (call) => {
+    if (call.tool === "browser.observe") {
+      observations += 1;
+      return {
+        ok: true, outcome: "completed", evidenceId: `resume-observe-${observations}`,
+        data: { url: target, title: "Example Domain", content: "Example" },
+      };
+    }
+    throw new Error("A persisted browser navigation must be reconciled, not replayed.");
+  };
+
+  const resumedSnapshot: BrainRunSnapshot = {
+    version: 1,
+    runId: "resume-browser-navigation",
+    task: "Open the example website",
+    understanding: {
+      objective: "Open the example website", constraints: [], assumptions: [],
+      requiredCapabilities: ["browser"], requiredTools: ["browser.goto"],
+      risk: "low", successCriteria: ["The browser is on example.com"], ambiguities: [],
+    },
+    plan: {
+      strategy: "initial", reason: "Navigate to example.com",
+      steps: [{
+        id: "goto-example", objective: "Open example.com", dependencies: [],
+        call: { tool: "browser.goto", input: { pageId: "page-1", url: target } },
+      }],
+    },
+    acceptanceCriteria: [],
+    completedStepIds: [],
+    inFlightStepIds: ["goto-example"],
+    checkpointId: "checkpoint-browser",
+    usage: { steps: 1, toolCalls: 1, modelCalls: 0, reservedOrUsedTokens: 0, replans: 0 },
+    observations: [], diagnoses: [], decisions: [], recoveryRounds: 0, trace: [],
+  };
+
+  const brain = createSofiaBrain({
+    dependencies: {
+      reasoner: makeReasoner(), tools,
+      allowShell: false, allowNetwork: true,
+      onRunSnapshot(snapshot) { latestSnapshot = snapshot; },
+    },
+    limits: { maxSteps: 4, maxToolCalls: 10, maxReplans: 1, maxModelCalls: 4, maxTokens: 1000, maxContextTokens: 500, maxOutputTokens: 100, timeoutMs: 5000 },
+  });
+  const report = await brain.run({
+    task: resumedSnapshot.task,
+    resume: resumedSnapshot,
+    acceptanceCriteria: [{
+      id: "page-open", description: "Browser is on example.com",
+      probe: { tool: "browser.observe", input: { pageId: "page-1" } },
+      evaluate(data) {
+        return { passed: !!data && typeof data === "object" && (data as { url?: string }).url === target,
+          detail: "Observed browser URL matches the requested destination." };
+      },
+    }],
+  });
+
+  assert.equal(report.completed, true, report.summary);
+  assert.equal(observations, 2, "one observation reconciles the old navigation and one verifies the criterion");
+  assert.ok(latestSnapshot?.completedStepIds.includes("goto-example"));
+  assert.deepEqual(latestSnapshot?.inFlightStepIds, []);
+});
+
+test("Brain never replays a persisted uncertain write during resume", async () => {
+  const tools = makeTools();
+  let executions = 0;
+  tools.execute = async () => {
+    executions += 1;
+    return { ok: true, data: {}, evidenceId: "should-not-run" };
+  };
+  const resumedSnapshot: BrainRunSnapshot = {
+    version: 1,
+    runId: "resume-uncertain-write",
+    task: "Write hello.txt",
+    understanding: {
+      objective: "Write hello.txt", constraints: [], assumptions: [],
+      requiredCapabilities: ["file-write"], requiredTools: ["workspace.write_file"],
+      risk: "medium", successCriteria: ["hello.txt exists"], ambiguities: [],
+    },
+    plan: plan as BrainRunSnapshot["plan"],
+    acceptanceCriteria: [],
+    completedStepIds: [],
+    inFlightStepIds: ["write"],
+    checkpointId: "checkpoint-write",
+    usage: { steps: 1, toolCalls: 1, modelCalls: 0, reservedOrUsedTokens: 0, replans: 0 },
+    observations: [], diagnoses: [], decisions: [], recoveryRounds: 0, trace: [],
+  };
+  const brain = createSofiaBrain({
+    dependencies: { reasoner: makeReasoner(), tools, allowShell: false, allowNetwork: false },
+    limits: { maxSteps: 4, maxToolCalls: 10, maxReplans: 1, maxModelCalls: 4, maxTokens: 1000, maxContextTokens: 500, maxOutputTokens: 100, timeoutMs: 5000 },
+  });
+  const report = await brain.run({ task: resumedSnapshot.task, resume: resumedSnapshot });
+  assert.equal(report.completed, false);
+  assert.equal(executions, 0, "uncertain writes must never be replayed automatically");
+  assert.match(report.summary, /cannot be replayed safely/);
+});
