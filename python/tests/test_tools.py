@@ -211,3 +211,40 @@ def test_gateway_enforces_explicit_network_host_allowlist() -> None:
         ToolContext(runtime=None, run_id="allowed-host"),
     ))
     assert accepted.ok is True
+
+
+def test_browser_page_mutations_require_approval() -> None:
+    async def click(_input, _context):
+        return {"clicked": True}
+
+    tool = SofiaTool(
+        "browser.click", "Click a page control.",
+        {"type": "object", "properties": {"page_id": {"type": "string"}, "selector": {"type": "string"}},
+         "required": ["page_id", "selector"], "additionalProperties": False},
+        click, (ToolEffect.BROWSER, ToolEffect.NETWORK),
+    )
+    policy = ExecutionPolicy(
+        allow_network=True, allow_browser=True, allow_destructive=True,
+        allowed_hosts=("example.org",),
+    )
+    denied = RegistryToolGateway(registry=ToolRegistry([tool]), policy=policy)
+    result = asyncio.run(denied.execute(
+        "browser.click", {"page_id": "p1", "selector": "button"},
+        ToolContext(runtime=None, run_id="click-without-approval"),
+    ))
+    assert result.ok is False
+    assert result.error and result.error["category"] == "permission_error"
+    assert "Approval denied or unavailable" in result.error["message"]
+
+    class Approve:
+        async def request(self, **_kwargs):
+            return True
+
+    allowed = RegistryToolGateway(
+        registry=ToolRegistry([tool]), policy=policy, approval=Approve(),
+    )
+    approved = asyncio.run(allowed.execute(
+        "browser.click", {"page_id": "p1", "selector": "button"},
+        ToolContext(runtime=None, run_id="click-approved"),
+    ))
+    assert approved.ok is True
