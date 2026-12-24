@@ -133,6 +133,36 @@ class OpenAICompatiblePlanner:
             "Use only tools listed by the runtime. Never claim a tool ran unless it is in the plan."
         )
 
+    async def inspect_screenshot(self, image_base64: str, *,
+                                 media_type: str = "image/png") -> str:
+        """Describe visible UI from a browser screenshot using a vision-capable model."""
+        import base64
+        import binascii
+
+        if media_type not in {"image/png", "image/jpeg", "image/webp"}:
+            raise ValueError("Screenshot media_type must be PNG, JPEG, or WebP")
+        if not isinstance(image_base64, str) or not image_base64 or len(image_base64) > 11_999_900:
+            raise ValueError("Screenshot data is empty or exceeds the size limit")
+        try:
+            decoded = base64.b64decode(image_base64, validate=True)
+        except (ValueError, binascii.Error) as exc:
+            raise ValueError("Screenshot must be valid base64 data") from exc
+        if not decoded or len(decoded) > 9_000_000:
+            raise ValueError("Screenshot data is empty or exceeds the decoded size limit")
+        return await self.provider.complete([
+            {"role": "system", "content": (
+                "You are Sofia's visual browser observer. Describe only visible UI facts: "
+                "controls, labels, dialogs, page state, and approximate element positions. "
+                "Do not infer that an action has occurred or that hidden content exists."
+            )},
+            {"role": "user", "content": [
+                {"type": "text", "text": "Inspect this browser screenshot and report visible interactive elements."},
+                {"type": "image_url", "image_url": {
+                    "url": f"data:{media_type};base64,{image_base64}"
+                }},
+            ]},
+        ], temperature=0.0, max_tokens=2048)
+
     async def plan(self, task: str, *, available_tools: list[dict[str, Any]]) -> Any:
         from .brain import ExecutionPlan, PlanStep, ToolCall
         raw = await self.provider.complete([
