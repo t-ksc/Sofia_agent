@@ -70,6 +70,8 @@ export interface ToolResult {
   ok: boolean;
   data: unknown;
   evidenceId: string;
+  /** completed = acknowledged; not_started = proven preflight rejection; uncertain = adapter may have acted. */
+  outcome?: "completed" | "not_started" | "uncertain";
   error?: { category: FailureCategory; message: string };
 }
 
