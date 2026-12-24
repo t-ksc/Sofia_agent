@@ -96,3 +96,18 @@ async def test_empty_evidence_does_not_call_provider():
     result = await ResearchSynthesizer(provider).synthesize([])
     assert result.status == "empty"
     assert result.evidence_count == 0
+
+
+@pytest.mark.asyncio
+async def test_synthesis_rejects_uncited_disagreement():
+    provider = FakeProvider(json.dumps({
+        "claims": [],
+        "disagreements": [{
+            "statement": "แหล่งข้อมูลขัดแย้งกัน",
+            "evidence_ids": ["unknown-evidence"],
+        }],
+    }))
+    result = await ResearchSynthesizer(provider).synthesize([make_item()])
+    assert result.status == "degraded"
+    assert result.claims[0].evidence_ids == ("evidence-1",)
+    assert result.provider_error == "ResearchSynthesisError"
