@@ -10,7 +10,7 @@ import sqlite3
 import time
 import uuid
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Iterable
 
 from .capabilities import CapabilityGrant, CapabilityPolicy, Effect
 
