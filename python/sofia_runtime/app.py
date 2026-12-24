@@ -11,7 +11,7 @@ from fastapi import FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from .army import ArmyConflictError, ArmyDefinition, ArmyNotFoundError, SQLiteArmyStore
-from .army_metrics import SQLiteArmyMetricsStore
+from .army_metrics import SQLiteArmyMetricsStore, build_agent_recommendations
 from .audit import SQLiteHMACAuditSink
 from .approvals import SQLiteApprovalStore
 from .brain import PlanVerifier
@@ -404,14 +404,17 @@ def create_app(
         """Return owner-scoped observed execution metrics, never inferred accuracy."""
         principal_id = authenticated_principal(authorization)
         try:
-            await get_army_store().get(principal_id, army_id)
+            record = await get_army_store().get(principal_id, army_id)
         except ArmyNotFoundError:
             raise HTTPException(status_code=404, detail="Army not found") from None
+        metrics = await get_army_metrics_store().summary(
+            owner_id=principal_id, army_id=army_id,
+        )
+        allowed_agent_ids = [agent.id for agent in record["definition"].agents]
         return {
             "army_id": army_id,
-            "metrics": await get_army_metrics_store().summary(
-                owner_id=principal_id, army_id=army_id,
-            ),
+            "metrics": metrics,
+            "recommendations": build_agent_recommendations(metrics, allowed_agent_ids),
             "selection_policy": "advisory_only",
         }
 

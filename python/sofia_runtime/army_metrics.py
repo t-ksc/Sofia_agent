@@ -111,3 +111,63 @@ class SQLiteArmyMetricsStore:
                 })
             return result
         return await asyncio.to_thread(read)
+
+
+def build_agent_recommendations(
+    metrics: list[dict[str, Any]],
+    allowed_agent_ids: list[str],
+    *,
+    min_attempts: int = 3,
+) -> dict[str, Any]:
+    """Rank only explicitly allowed agents with enough observed executions.
+
+    This is advisory metadata only. It never mutates army definitions or execution order.
+    """
+    if not 1 <= min_attempts <= 100:
+        raise ValueError("min_attempts must be between 1 and 100")
+    allowed = list(dict.fromkeys(
+        agent_id for agent_id in allowed_agent_ids
+        if isinstance(agent_id, str) and agent_id
+    ))
+    by_id = {
+        item.get("agent_id"): item for item in metrics
+        if isinstance(item, dict) and item.get("agent_id") in allowed
+    }
+    ranked: list[dict[str, Any]] = []
+    insufficient: list[dict[str, Any]] = []
+    for position, agent_id in enumerate(allowed):
+        item = by_id.get(agent_id)
+        attempts = int(item.get("attempts", 0)) if item else 0
+        if item is None or attempts < min_attempts:
+            insufficient.append({
+                "agent_id": agent_id,
+                "attempts": attempts,
+                "minimum_attempts": min_attempts,
+                "reason": "insufficient_observations",
+                "_position": position,
+            })
+            continue
+        ranked.append({
+            "agent_id": agent_id,
+            "attempts": attempts,
+            "completion_rate": float(item.get("completion_rate", 0.0)),
+            "average_duration_ms": int(item.get("average_duration_ms", 0)),
+            "basis": "observed completion rate, then average duration; not semantic accuracy",
+            "_position": position,
+        })
+    ranked.sort(key=lambda item: (
+        -item["completion_rate"], item["average_duration_ms"],
+        -item["attempts"], item["_position"],
+    ))
+    for rank, item in enumerate(ranked, start=1):
+        item["rank"] = rank
+        item.pop("_position")
+    for item in insufficient:
+        item.pop("_position")
+    return {
+        "ranked": ranked,
+        "insufficient_data": insufficient,
+        "minimum_attempts": min_attempts,
+        "advisory_only": True,
+        "execution_order_changed": False,
+    }

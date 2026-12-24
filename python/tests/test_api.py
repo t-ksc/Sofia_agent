@@ -638,3 +638,51 @@ def test_army_metrics_reject_invalid_values(tmp_path):
             owner_id="owner", army_id="army", agent_id="agent",
             phase="execution", status="completed", duration_ms=-1,
         ))
+
+
+def test_agent_recommendations_rank_only_allowlisted_agents_without_changing_order():
+    from sofia_runtime.army_metrics import build_agent_recommendations
+
+    metrics = [
+        {"agent_id": "analyst", "attempts": 5, "completion_rate": 0.8, "average_duration_ms": 300},
+        {"agent_id": "lead", "attempts": 3, "completion_rate": 1.0, "average_duration_ms": 700},
+        {"agent_id": "foreign-agent", "attempts": 100, "completion_rate": 1.0, "average_duration_ms": 1},
+    ]
+    result = build_agent_recommendations(metrics, ["lead", "analyst", "new-agent"])
+    assert [item["agent_id"] for item in result["ranked"]] == ["lead", "analyst"]
+    assert result["ranked"][0]["rank"] == 1
+    assert result["insufficient_data"] == [{
+        "agent_id": "new-agent", "attempts": 0, "minimum_attempts": 3,
+        "reason": "insufficient_observations",
+    }]
+    assert result["advisory_only"] is True
+    assert result["execution_order_changed"] is False
+    assert all(item["agent_id"] != "foreign-agent" for item in result["ranked"])
+
+
+def test_army_performance_endpoint_exposes_advisory_ranking_only(tmp_path):
+    from sofia_runtime.army import SQLiteArmyStore
+    from sofia_runtime.army_metrics import SQLiteArmyMetricsStore
+
+    army_store = SQLiteArmyStore(str(tmp_path / "armies.sqlite3"))
+    client = TestClient(create_app(
+        settings(state_dir=str(tmp_path)), army_store=army_store,
+    ))
+    assert client.post("/v1/armies", headers=auth(), json=_army_payload()).status_code == 201
+    metrics = SQLiteArmyMetricsStore(str(tmp_path / "armies.sqlite3"))
+    for _ in range(3):
+        asyncio.run(metrics.record(
+            owner_id="test-owner", army_id="army-one", agent_id="analyst",
+            phase="execution", status="completed", duration_ms=100,
+        ))
+    response = client.get("/v1/armies/army-one/performance", headers=auth())
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["selection_policy"] == "advisory_only"
+    assert payload["recommendations"]["execution_order_changed"] is False
+    assert payload["recommendations"]["ranked"][0]["agent_id"] == "analyst"
+    other = TestClient(create_app(
+        settings(api_principal_id="other-owner", state_dir=str(tmp_path / "other")),
+        army_store=army_store,
+    ))
+    assert other.get("/v1/armies/army-one/performance", headers=auth()).status_code == 404
