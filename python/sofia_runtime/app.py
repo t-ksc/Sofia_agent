@@ -1,8 +1,8 @@
 """Authenticated FastAPI composition for the additive Sofia Python runtime."""
 from __future__ import annotations
 
+import asyncio
 import hmac
-import uuid
 from dataclasses import asdict
 from typing import Any
 
@@ -12,8 +12,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from .brain import PlanVerifier
 from .config import Settings
 from .events import SQLiteRunEventStore
+from .jobs import SQLiteJobStore
 from .model import create_brain
 from .tools import RegistryToolGateway
+from .worker import BrainJobWorker
 
 
 class RunRequest(BaseModel):
@@ -28,21 +30,23 @@ def create_app(
     brain: Any | None = None,
     verifier: PlanVerifier | None = None,
     event_store: SQLiteRunEventStore | None = None,
+    job_store: SQLiteJobStore | None = None,
 ) -> FastAPI:
-    """Build an API; execution is unavailable until explicit dependencies exist."""
+    """Build an API with opt-in durable job execution and owner-scoped progress."""
     runtime_settings = settings or Settings()
     composed_brain = brain
     if composed_brain is None and gateway is not None and runtime_settings.model_is_configured:
         composed_brain = create_brain(runtime_settings, gateway, verifier=verifier)
 
-    application = FastAPI(title="Sofia Agent", version="0.4.0")
+    application = FastAPI(title="Sofia Agent", version="0.5.0")
     application.state.settings = runtime_settings
     application.state.gateway = gateway
     application.state.brain = composed_brain
     application.state.event_store = event_store
+    application.state.job_store = job_store
+    worker: BrainJobWorker | None = None
+    worker_task: asyncio.Task[None] | None = None
 
-    # Attach durable progress recording to the Brain callback when the store is
-    # explicitly supplied by the host. Never infer the principal from event data.
     if event_store is not None and composed_brain is not None and hasattr(composed_brain, "on_event"):
         previous_callback = composed_brain.on_event
 
@@ -69,9 +73,26 @@ def create_app(
             raise HTTPException(status_code=503, detail="API principal is not configured")
         return principal
 
+    @application.on_event("startup")
+    async def start_worker() -> None:
+        nonlocal worker, worker_task
+        if job_store is not None and composed_brain is not None and gateway is not None:
+            worker = BrainJobWorker(job_store, composed_brain)
+            worker_task = asyncio.create_task(worker.serve(), name="sofia-brain-job-worker")
+
+    @application.on_event("shutdown")
+    async def stop_worker() -> None:
+        if worker is not None:
+            worker.stop()
+        if worker_task is not None:
+            try:
+                await asyncio.wait_for(worker_task, timeout=5)
+            except TimeoutError:
+                worker_task.cancel()
+                await asyncio.gather(worker_task, return_exceptions=True)
+
     @application.get("/health", tags=["system"])
     async def health() -> dict[str, str]:
-        """Liveness probe; does not imply that execution dependencies are ready."""
         return {"status": "ok", "runtime": "python", "migration": "in-progress"}
 
     @application.get("/ready", tags=["system"])
@@ -87,21 +108,38 @@ def create_app(
             missing.append("brain")
         if event_store is None:
             missing.append("run_event_store")
+        if job_store is None:
+            missing.append("durable_job_store")
         return {"ready": not missing, "runtime": "python", "missing": missing}
 
-    @application.post("/v1/runs", tags=["agent"])
-    async def run_task(
+    @application.post("/v1/jobs", status_code=202, tags=["agent"])
+    async def submit_job(
         request: RunRequest,
         authorization: str | None = Header(default=None),
     ) -> dict[str, Any]:
-        authenticate(authorization)
-        if gateway is None or composed_brain is None:
-            raise HTTPException(status_code=503, detail="Brain and Tool Gateway are not ready")
-        result = await composed_brain.run(
-            request.task,
-            principal_id=runtime_settings.api_principal_id,
-        )
-        return asdict(result)
+        principal = authenticate(authorization)
+        if gateway is None or composed_brain is None or job_store is None:
+            raise HTTPException(status_code=503, detail="Durable Brain worker is not configured")
+        job = await job_store.submit(request.task, principal_id=principal)
+        return {"run_id": job["id"], "status": job["status"], "created_at": job["created_at"]}
+
+    @application.get("/v1/jobs/{run_id}", tags=["agent"])
+    async def get_job(
+        run_id: str,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal = authenticate(authorization)
+        if job_store is None:
+            raise HTTPException(status_code=503, detail="Durable job store is not configured")
+        try:
+            job = await job_store.get(run_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Run not found") from None
+        if job["principal_id"] != principal:
+            raise HTTPException(status_code=404, detail="Run not found")
+        return {key: job[key] for key in (
+            "id", "status", "created_at", "updated_at", "result", "error",
+        )}
 
     @application.get("/v1/runs/{run_id}/events", tags=["agent"])
     async def run_events(
@@ -111,8 +149,14 @@ def create_app(
         limit: int = Query(default=100, ge=1, le=200),
     ) -> dict[str, Any]:
         principal = authenticate(authorization)
-        if event_store is None:
-            raise HTTPException(status_code=503, detail="Run event history is not configured")
+        if event_store is None or job_store is None:
+            raise HTTPException(status_code=503, detail="Run history is not configured")
+        try:
+            job = await job_store.get(run_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Run not found") from None
+        if job["principal_id"] != principal:
+            raise HTTPException(status_code=404, detail="Run not found")
         events = await event_store.list(run_id, principal_id=principal, after=after, limit=limit)
         return {
             "run_id": run_id,
