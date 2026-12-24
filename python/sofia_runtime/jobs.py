@@ -61,6 +61,8 @@ class SQLiteJobStore:
                 db.execute("ALTER TABLE sofia_jobs ADD COLUMN reconciled_by TEXT")
             if "reconciliation_note" not in columns:
                 db.execute("ALTER TABLE sofia_jobs ADD COLUMN reconciliation_note TEXT")
+            if "checkpoint_json" not in columns:
+                db.execute("ALTER TABLE sofia_jobs ADD COLUMN checkpoint_json TEXT NOT NULL DEFAULT '{}'")
             db.execute("CREATE INDEX IF NOT EXISTS sofia_jobs_status_created ON sofia_jobs(status, created_at)")
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS sofia_jobs_owner_idempotency ON sofia_jobs(principal_id,idempotency_key) WHERE idempotency_key IS NOT NULL")
 
@@ -110,6 +112,7 @@ class SQLiteJobStore:
             raise KeyError(job_id)
         value = dict(row)
         value["payload"] = json.loads(value.pop("payload_json"))
+        value["checkpoint"] = json.loads(value.pop("checkpoint_json") or "{}")
         value["result"] = json.loads(value.pop("result_json")) if value["result_json"] else None
         value.pop("result_json")
         return value
@@ -274,6 +277,103 @@ class SQLiteJobStore:
             return row is not None and row["cancel_requested_at"] is not None
         return await asyncio.to_thread(read)
 
+    async def checkpoint_step_started(
+        self, job_id: str, *, worker_id: str, army_id: str, step_id: str,
+    ) -> bool:
+        """Persist an in-flight Army step under the active worker lease."""
+        if not army_id.strip() or not step_id.strip() or len(step_id) > 256:
+            raise ValueError("army_id and a step_id of at most 256 characters are required")
+        now = time.time()
+
+        def write() -> bool:
+            with self._connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                row = db.execute(
+                    "SELECT checkpoint_json FROM sofia_jobs WHERE id=? AND status='running' "
+                    "AND lease_owner=? AND lease_expires_at>?",
+                    (job_id, worker_id, now),
+                ).fetchone()
+                if row is None:
+                    db.rollback()
+                    return False
+                checkpoint = json.loads(row["checkpoint_json"] or "{}")
+                existing_army = checkpoint.get("army_id")
+                if existing_army not in (None, army_id):
+                    db.rollback()
+                    raise ValueError("Checkpoint Army identity does not match this job")
+                checkpoint.setdefault("version", 1)
+                checkpoint["army_id"] = army_id
+                completed = checkpoint.setdefault("completed", {})
+                in_progress = checkpoint.setdefault("in_progress", [])
+                if step_id in completed:
+                    db.commit()
+                    return True
+                if step_id not in in_progress:
+                    if len(in_progress) >= 4096:
+                        db.rollback()
+                        raise ValueError("Checkpoint in-progress step limit exceeded")
+                    in_progress.append(step_id)
+                encoded = json.dumps(checkpoint, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                if len(encoded.encode("utf-8")) > 262144:
+                    db.rollback()
+                    raise ValueError("Army checkpoint exceeds 256 KiB")
+                db.execute(
+                    "UPDATE sofia_jobs SET checkpoint_json=?,updated_at=? WHERE id=? "
+                    "AND status='running' AND lease_owner=? AND lease_expires_at>?",
+                    (encoded, now, job_id, worker_id, now),
+                )
+                db.commit()
+                return True
+        return await asyncio.to_thread(write)
+
+    async def checkpoint_step_completed(
+        self, job_id: str, *, worker_id: str, army_id: str, step_id: str,
+        summary: str, completed: bool,
+    ) -> bool:
+        """Commit a bounded step receipt, fenced by the active worker lease."""
+        if not army_id.strip() or not step_id.strip() or len(step_id) > 256:
+            raise ValueError("army_id and a step_id of at most 256 characters are required")
+        now = time.time()
+
+        def write() -> bool:
+            with self._connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                row = db.execute(
+                    "SELECT checkpoint_json FROM sofia_jobs WHERE id=? AND status='running' "
+                    "AND lease_owner=? AND lease_expires_at>?",
+                    (job_id, worker_id, now),
+                ).fetchone()
+                if row is None:
+                    db.rollback()
+                    return False
+                checkpoint = json.loads(row["checkpoint_json"] or "{}")
+                if checkpoint.get("army_id") != army_id:
+                    db.rollback()
+                    raise ValueError("Checkpoint Army identity does not match this job")
+                completed_steps = checkpoint.setdefault("completed", {})
+                completed_steps[step_id] = {
+                    "summary": str(summary)[:3000],
+                    "completed": bool(completed),
+                }
+                checkpoint["in_progress"] = [
+                    item for item in checkpoint.setdefault("in_progress", []) if item != step_id
+                ]
+                if len(completed_steps) > 4096:
+                    db.rollback()
+                    raise ValueError("Checkpoint completed step limit exceeded")
+                encoded = json.dumps(checkpoint, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                if len(encoded.encode("utf-8")) > 262144:
+                    db.rollback()
+                    raise ValueError("Army checkpoint exceeds 256 KiB")
+                db.execute(
+                    "UPDATE sofia_jobs SET checkpoint_json=?,updated_at=? WHERE id=? "
+                    "AND status='running' AND lease_owner=? AND lease_expires_at>?",
+                    (encoded, now, job_id, worker_id, now),
+                )
+                db.commit()
+                return True
+        return await asyncio.to_thread(write)
+
     async def requeue_after_reconciliation(
         self, job_id: str, *, principal_id: str, confirmed_no_side_effect: bool,
         reconciliation_note: str,
@@ -288,13 +388,26 @@ class SQLiteJobStore:
         def write() -> bool:
             with self._connect() as db:
                 db.execute("BEGIN IMMEDIATE")
+                row = db.execute(
+                    "SELECT checkpoint_json FROM sofia_jobs WHERE id=? AND principal_id=? "
+                    "AND status='failed' AND error LIKE "
+                    "'Worker lease expired; execution outcome is uncertain.%'",
+                    (job_id, principal_id),
+                ).fetchone()
+                if row is None:
+                    db.rollback()
+                    return False
+                checkpoint = json.loads(row["checkpoint_json"] or "{}")
+                # The owner explicitly reconciles every in-flight step before this
+                # requeue. Completed receipts remain and are skipped on continuation.
+                checkpoint["in_progress"] = []
+                encoded = json.dumps(checkpoint, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
                 cursor = db.execute(
                     """UPDATE sofia_jobs SET status='queued',updated_at=?,error=NULL,
                        lease_owner=NULL,lease_expires_at=NULL,cancel_requested_at=NULL,
-                       reconciled_at=?,reconciled_by=?,reconciliation_note=?
-                       WHERE id=? AND principal_id=? AND status='failed'
-                         AND error LIKE 'Worker lease expired; execution outcome is uncertain.%'""",
-                    (now, now, principal_id, note, job_id, principal_id),
+                       checkpoint_json=?,reconciled_at=?,reconciled_by=?,reconciliation_note=?
+                       WHERE id=? AND principal_id=? AND status='failed'""",
+                    (now, encoded, now, principal_id, note, job_id, principal_id),
                 )
                 db.commit()
                 return cursor.rowcount == 1
