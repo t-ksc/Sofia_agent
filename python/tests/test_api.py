@@ -108,3 +108,68 @@ def test_run_fails_closed_without_gateway_even_if_brain_is_injected():
         json={"task": "must not execute"},
     )
     assert response.status_code == 503
+
+
+def test_capability_api_grant_revoke_and_live_policy_refresh(tmp_path):
+    from sofia_runtime.capabilities import CapabilityGrant, CapabilityPolicy, Decision, Effect
+
+    class Gateway:
+        capability_policy_provider = None
+
+    gateway = Gateway()
+    owner_policy = CapabilityPolicy((CapabilityGrant(
+        "test-owner", "repo.read", frozenset({"repo-a"}),
+        frozenset({Effect.READ}),
+    ),))
+    app = create_app(
+        settings(state_dir=str(tmp_path)), gateway=gateway,
+        brain=FakeBrain(), owner_capability_policy=owner_policy,
+    )
+    client = TestClient(app)
+    headers = {"Authorization": "Bearer test-token"}
+
+    created = client.post(
+        "/v1/capabilities/grants", headers=headers,
+        json={
+            "principal_id": "agent-research",
+            "capability": "repo.read",
+            "scopes": ["repo-a"],
+            "effects": ["read"],
+        },
+    )
+    assert created.status_code == 200
+    grant_id = created.json()["grant_ids"][0]
+
+    import asyncio
+    policy = asyncio.run(gateway.capability_policy_provider())
+    assert policy.authorize(
+        principal_id="agent-research", capability="repo.read",
+        scope="repo-a", effect=Effect.READ,
+    ).decision is Decision.ALLOW
+
+    revoked = client.delete(f"/v1/capabilities/grants/{grant_id}", headers=headers)
+    assert revoked.status_code == 200
+    refreshed = asyncio.run(gateway.capability_policy_provider())
+    assert refreshed.authorize(
+        principal_id="agent-research", capability="repo.read",
+        scope="repo-a", effect=Effect.READ,
+    ).decision is Decision.DENY
+
+    audit = client.get("/v1/capabilities/audit", headers=headers)
+    assert audit.status_code == 200
+    assert [entry["action"] for entry in audit.json()["entries"]] == ["revoke", "grant"]
+
+
+def test_capability_api_fails_closed_without_trusted_owner_policy(tmp_path):
+    app = create_app(settings(state_dir=str(tmp_path)), gateway=object(), brain=FakeBrain())
+    response = TestClient(app).post(
+        "/v1/capabilities/grants",
+        headers={"Authorization": "Bearer test-token"},
+        json={
+            "principal_id": "agent",
+            "capability": "repo.read",
+            "scopes": ["repo-a"],
+            "effects": ["read"],
+        },
+    )
+    assert response.status_code == 503
