@@ -206,3 +206,63 @@ test("platform self-development endpoint is restricted to the configured owner k
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }
 });
+
+
+test("platform self-development endpoint stays disabled when no owner runtime is configured", async () => {
+  const server = createSofiaApi({
+    provider: { generate: async () => ({ text: "unused" }) },
+    router: new ModelRouter([route]),
+    reviewer: { review: async () => ({ approved: true, reason: "unused" }) },
+  }, { apiKeys: { "owner-token": ["agent:run", "platform:self-develop"] } });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  try {
+    const response = await fetch("http://127.0.0.1:" + address.port + "/v1/platform/self-development", {
+      method: "POST",
+      headers: { authorization: "Bearer owner-token", "content-type": "application/json" },
+      body: JSON.stringify({ issueId: "42" }),
+    });
+    assert.equal(response.status, 404);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});
+
+test("platform self-development endpoint requires its dedicated scope for the owner", async () => {
+  const ownerToken = "owner-without-scope";
+  const ownerKeyId = createHash("sha256").update(ownerToken).digest("hex").slice(0, 32);
+  let runtimeCalls = 0;
+  const server = createSofiaApi({
+    provider: { generate: async () => ({ text: "unused" }) },
+    router: new ModelRouter([route]),
+    reviewer: { review: async () => ({ approved: true, reason: "unused" }) },
+  }, {
+    apiKeys: { [ownerToken]: ["agent:run"] },
+    selfDevelopment: {
+      ownerKeyId,
+      runtime: {
+        run: async ({ issueId }) => {
+          runtimeCalls += 1;
+          return { stage: "rejected", issueId, evidence: [], detail: "test result" };
+        },
+      },
+    },
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  try {
+    const response = await fetch("http://127.0.0.1:" + address.port + "/v1/platform/self-development", {
+      method: "POST",
+      headers: { authorization: "Bearer " + ownerToken, "content-type": "application/json" },
+      body: JSON.stringify({ issueId: "42" }),
+    });
+    assert.equal(response.status, 403);
+    assert.equal(runtimeCalls, 0);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});
