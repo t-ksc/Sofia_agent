@@ -113,15 +113,37 @@ class SQLiteAgentMessageBus:
     ) -> str:
         if not isinstance(idempotency_key, str) or not idempotency_key.strip() or len(idempotency_key) > 200:
             raise AgentMessageError("A bounded idempotency key is required")
-        with self._connect() as db:
+        def reuse_existing(db: sqlite3.Connection) -> str | None:
             existing = db.execute(
-                """SELECT message_id FROM sofia_agent_messages
+                """SELECT message_id, envelope_json FROM sofia_agent_messages
                    WHERE tenant_id=? AND army_id=? AND run_id=? AND sender_id=?
                      AND recipient_id=? AND idempotency_key=?""",
                 (tenant_id, army_id, run_id, sender_id, recipient_id, idempotency_key),
             ).fetchone()
-            if existing:
-                return str(existing[0])
+            if existing is None:
+                return None
+            try:
+                stored = json.loads(existing[1])
+            except (TypeError, json.JSONDecodeError) as exc:
+                raise AgentMessageError("Existing idempotent message is corrupt") from exc
+            if (
+                not isinstance(stored, dict)
+                or stored.get("tenant_id") != tenant_id
+                or stored.get("army_id") != army_id
+                or stored.get("run_id") != run_id
+                or stored.get("sender_id") != sender_id
+                or stored.get("recipient_id") != recipient_id
+                or stored.get("payload") != payload
+            ):
+                raise AgentMessageError(
+                    "Idempotency key was already used for a different message"
+                )
+            return str(existing[0])
+
+        with self._connect() as db:
+            existing_id = reuse_existing(db)
+            if existing_id is not None:
+                return existing_id
         envelope = create_agent_message(
             keyring=self.keyring, tenant_id=tenant_id, army_id=army_id,
             run_id=run_id, sender_id=sender_id, recipient_id=recipient_id,
@@ -139,14 +161,9 @@ class SQLiteAgentMessageBus:
                      recipient_id, idempotency_key, encoded, int(time.time())),
                 )
             except sqlite3.IntegrityError:
-                row = db.execute(
-                    """SELECT message_id FROM sofia_agent_messages
-                       WHERE tenant_id=? AND army_id=? AND run_id=? AND sender_id=?
-                         AND recipient_id=? AND idempotency_key=?""",
-                    (tenant_id, army_id, run_id, sender_id, recipient_id, idempotency_key),
-                ).fetchone()
-                if row:
-                    return str(row[0])
+                existing_id = reuse_existing(db)
+                if existing_id is not None:
+                    return existing_id
                 raise
         return str(envelope["message_id"])
 
