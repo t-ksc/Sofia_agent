@@ -246,6 +246,29 @@ class SQLiteJobStore:
             with self._connect() as db:
                 db.execute("BEGIN IMMEDIATE")
                 row = db.execute("SELECT status,lease_expires_at FROM sofia_jobs WHERE id=?", (job_id,)).fetchone()
+                if row is not None and row["status"] == "queued":
+                    blocked = db.execute(
+                        """SELECT 1 FROM sofia_job_dependencies d
+                           JOIN sofia_jobs p ON p.id=d.depends_on_job_id
+                           WHERE d.job_id=? AND p.status IN ('failed','cancelled') LIMIT 1""",
+                        (job_id,),
+                    ).fetchone()
+                    waiting = db.execute(
+                        """SELECT 1 FROM sofia_job_dependencies d
+                           JOIN sofia_jobs p ON p.id=d.depends_on_job_id
+                           WHERE d.job_id=? AND p.status<>'completed' LIMIT 1""",
+                        (job_id,),
+                    ).fetchone()
+                    if blocked:
+                        db.execute(
+                            "UPDATE sofia_jobs SET status='failed',updated_at=?,error='Dependency failed or was cancelled; execution blocked.' WHERE id=? AND status='queued'",
+                            (now, job_id),
+                        )
+                        db.commit()
+                        return None
+                    if waiting:
+                        db.rollback()
+                        return None
                 if row is None or row["status"] != "queued":
                     if row is not None and row["status"] == "running":
                         expiry = row["lease_expires_at"]
