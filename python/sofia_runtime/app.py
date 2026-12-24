@@ -16,6 +16,7 @@ from .approvals import SQLiteApprovalStore
 from .brain import PlanVerifier
 from .config import Settings
 from .events import SQLiteRunEventStore
+from .development import DevelopmentTaskError, DevelopmentTaskStore
 from .jobs import SQLiteJobStore
 from .model import create_brain
 from .runtime import compose_project_gateway
@@ -51,6 +52,15 @@ class JobSubmitRequest(BaseModel):
     task: str = Field(min_length=1, max_length=20_000)
 
 
+class DevelopmentProposalRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source: str = Field(min_length=1, max_length=120)
+    title: str = Field(min_length=1, max_length=240)
+    description: str = Field(default="", max_length=20_000)
+    risk: str = Field(default="medium", pattern="^(low|medium|high|critical)$")
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=200)
+
+
 def create_app(
     settings: Settings | None = None,
     *,
@@ -65,6 +75,7 @@ def create_app(
     tool_policy: ExecutionPolicy | None = None,
     tool_approval: ApprovalHandler | None = None,
     tool_audit: AuditSink | None = None,
+    development_store: DevelopmentTaskStore | None = None,
 ) -> FastAPI:
     """Build the authenticated API and durable owner-scoped job queue."""
     runtime_settings = settings or Settings()
@@ -120,6 +131,8 @@ def create_app(
                 str(Path(runtime_settings.state_dir) / "run-events.sqlite3")
             )
             application.state.run_events = run_events
+    development_tasks = development_store
+    application.state.development_store = development_tasks
         return run_events
 
     async def persist_brain_event(event: dict[str, Any]) -> None:
@@ -464,6 +477,78 @@ def create_app(
         if not await active_store.cancel(job_id, principal_id=principal_id):
             raise HTTPException(status_code=409, detail="Job could not be cancelled")
         return await active_store.get(job_id)
+
+
+    def get_development_store() -> DevelopmentTaskStore:
+        nonlocal development_tasks
+        if development_tasks is None:
+            development_tasks = DevelopmentTaskStore(
+                str(Path(runtime_settings.state_dir) / "development.sqlite3")
+            )
+            application.state.development_store = development_tasks
+        return development_tasks
+
+    @application.post("/v1/development/proposals", status_code=201, tags=["development"])
+    async def propose_development_task(
+        body: DevelopmentProposalRequest,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal_id = authenticated_principal(authorization)
+        try:
+            # API callers cannot disable approval or select an owner identity.
+            return await get_development_store().propose(
+                owner_id=principal_id,
+                source=body.source,
+                title=body.title,
+                description=body.description,
+                risk=body.risk,
+                requires_approval=True,
+                idempotency_key=body.idempotency_key,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @application.get("/v1/development/tasks", tags=["development"])
+    async def list_development_tasks(
+        authorization: str | None = Header(default=None),
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> dict[str, Any]:
+        principal_id = authenticated_principal(authorization)
+        return {
+            "tasks": await get_development_store().list(
+                owner_id=principal_id, limit=limit,
+            )
+        }
+
+    @application.post("/v1/development/tasks/{task_id}/approve", tags=["development"])
+    async def approve_development_task(
+        task_id: str,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal_id = authenticated_principal(authorization)
+        try:
+            return await get_development_store().approve(
+                task_id, owner_id=principal_id, approved_by=principal_id,
+            )
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Development task not found") from None
+        except DevelopmentTaskError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @application.post("/v1/development/tasks/{task_id}/reject", tags=["development"])
+    async def reject_development_task(
+        task_id: str,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal_id = authenticated_principal(authorization)
+        try:
+            return await get_development_store().reject(
+                task_id, owner_id=principal_id, rejected_by=principal_id,
+            )
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Development task not found") from None
+        except DevelopmentTaskError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     return application
 
