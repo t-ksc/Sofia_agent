@@ -27,7 +27,7 @@ class IsolatedPatchApplier:
     """Create a disposable copy, apply hash-guarded edits, and return a review diff."""
 
     _SKIP_DIRS = frozenset({
-        ".git", ".venv", "venv", "node_modules", "__pycache__",
+        ".git", ".env", ".venv", "venv", "node_modules", "__pycache__",
         ".pytest_cache", ".mypy_cache", ".ruff_cache", "dist", "build",
         ".next", ".turbo", ".ssh", ".aws", ".kube", ".docker",
     })
@@ -70,7 +70,7 @@ class IsolatedPatchApplier:
             kept_dirs: list[str] = []
             for name in dirs:
                 candidate = root_path / name
-                if name in self._SKIP_DIRS or candidate.is_symlink():
+                if name.lower() in self._SKIP_DIRS or candidate.is_symlink():
                     continue
                 kept_dirs.append(name)
             dirs[:] = kept_dirs
@@ -238,7 +238,7 @@ class IsolatedPatchApplier:
         )
         workspace = Path(result["workspace"])
         try:
-            validation = validation_runner(workspace)
+            validation = await asyncio.to_thread(validation_runner, workspace)
             if inspect.isawaitable(validation):
                 validation = await asyncio.wait_for(validation, timeout=300)
             if not isinstance(validation, Mapping):
