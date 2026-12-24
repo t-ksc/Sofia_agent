@@ -239,3 +239,71 @@ async def test_team_validates_dependency_graph_and_persists_task_keys():
                 AgentTask("lead", "B", task_key="b", depends_on=("a",)),
             ),
         )
+
+
+
+@pytest.mark.asyncio
+async def test_army_schedules_unassigned_task_to_role_and_capability_match():
+    store = FakeStore()
+    grant_lead = CapabilityGrant(
+        "lead", "files.read", frozenset({"repo-a"}), frozenset({Effect.READ}),
+    )
+    grant_research = CapabilityGrant(
+        "researcher", "files.read", frozenset({"repo-a"}), frozenset({Effect.READ}),
+    )
+    parent = CapabilityPolicy((
+        CapabilityGrant("owner", "files.read", frozenset({"repo-a"}), frozenset({Effect.READ})),
+    ))
+    result = await AgentArmy(store).create_team(
+        owner_principal_id="owner",
+        parent_policy=parent,
+        agents=(
+            AgentSpec("lead", "Coordinator", (grant_lead,)),
+            AgentSpec("researcher", "Researcher", (grant_research,), parent_agent_id="lead"),
+        ),
+        tasks=(AgentTask(
+            "", "Research repository", capability_scope="repo-a",
+            required_capabilities=("files.read",), required_effects=(Effect.READ,),
+            preferred_role="Researcher",
+        ),),
+    )
+    assert store.records[0]["execution_principal_id"] == "researcher"
+    assert result.job_ids == ("job-1",)
+
+
+@pytest.mark.asyncio
+async def test_army_scheduler_balances_unassigned_tasks_and_keeps_explicit_assignments():
+    store = FakeStore()
+    parent = CapabilityPolicy()
+    result = await AgentArmy(store).create_team(
+        owner_principal_id="owner", parent_policy=parent,
+        agents=(
+            AgentSpec("lead", "Coordinator"),
+            AgentSpec("worker", "Builder", parent_agent_id="lead"),
+        ),
+        tasks=(
+            AgentTask("", "First automatic task"),
+            AgentTask("", "Second automatic task"),
+            AgentTask("lead", "Explicitly assigned task"),
+        ),
+    )
+    assignments = [item["execution_principal_id"] for item in store.records]
+    assert assignments[0] == "lead"
+    assert assignments[1] == "worker"
+    assert assignments[2] == "lead"
+    assert len(result.job_ids) == 3
+
+
+@pytest.mark.asyncio
+async def test_army_scheduler_rejects_task_when_no_agent_has_required_capability():
+    store = FakeStore()
+    parent = CapabilityPolicy()
+    with pytest.raises(LookupError, match="no eligible agent"):
+        await AgentArmy(store).create_team(
+            owner_principal_id="owner", parent_policy=parent,
+            agents=(AgentSpec("lead", "Coordinator"),),
+            tasks=(AgentTask(
+                "", "Deploy", required_capabilities=("deploy.production",),
+            ),),
+        )
+    assert store.records == []
