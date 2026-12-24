@@ -26,6 +26,9 @@ def test_repository_scan_requires_auth_and_returns_read_only_inventory(tmp_path)
     assert payload["executed_code"] is False
     assert payload["findings"][0]["path"] == "main.py"
     assert payload["findings"][0]["kind"] == "TODO"
+    assert payload["source_files"] == 1
+    assert payload["test_files"] == 0
+    assert payload["test_coverage_signal"] == "no_test_files_detected"
 
 
 def test_repository_scan_requires_configured_root(tmp_path):
@@ -106,3 +109,28 @@ def test_repository_scan_proposals_are_bounded_and_prioritize_hacks(tmp_path):
     assert hack["risk"] == "high"
     assert hack["status"] == "proposed"
     assert hack["requires_approval"] is True
+
+
+
+def test_scan_proposals_adds_heuristic_test_coverage_review(tmp_path):
+    (tmp_path / "service.py").write_text("def serve(): pass\n", encoding="utf-8")
+    settings = Settings(
+        api_bearer_token=SecretStr("scan-token"),
+        api_principal_id="owner-coverage",
+        tool_root=str(tmp_path),
+        state_dir=str(tmp_path / ".state"),
+    )
+    client = TestClient(create_app(settings))
+    response = client.post(
+        "/v1/development/scan/proposals",
+        headers={"Authorization": "Bearer scan-token"},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["scan"]["test_coverage_signal"] == "no_test_files_detected"
+    assert payload["proposal_count"] == 1
+    assert payload["proposals"][0]["title"] == "Assess automated test coverage"
+    assert payload["proposals"][0]["status"] == "proposed"
+    assert payload["proposals"][0]["requires_approval"] is True
+    assert payload["execution_started"] is False
