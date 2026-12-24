@@ -234,3 +234,28 @@ def test_submit_many_is_atomic_and_preserves_job_ownership(tmp_path) -> None:
         assert records[0]["execution_principal_id"] == "agent-a"
         assert records[0]["capability_scope"] == "repo-a"
     asyncio.run(scenario())
+
+
+def test_durable_worker_uses_trusted_agent_identity_and_scope(tmp_path) -> None:
+    from sofia_runtime.worker import DurableWorker
+
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        brain = _FakeBrain()
+        records = await store.submit_many([{
+            "task": "agent scoped task",
+            "principal_id": "owner",
+            "execution_principal_id": "researcher",
+            "capability_scope": "repo-a",
+            "payload": {"agent_principal_id": "attacker", "capability_scope": "other-scope"},
+        }])
+        worker = DurableWorker(store, brain, worker_id="worker-a", lease_seconds=3,
+                               heartbeat_interval=0.5)
+        outcome = await worker.run_once()
+        assert outcome and outcome["state"] == "finished"
+        assert brain.calls[0][0:4] == (
+            "agent scoped task", "researcher", "repo-a", records[0]["id"],
+        )
+        persisted = await store.get(records[0]["id"])
+        assert persisted["principal_id"] == "owner"
+    asyncio.run(scenario())
