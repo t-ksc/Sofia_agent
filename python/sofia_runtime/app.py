@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .brain import PlanVerifier
 from .config import Settings
+from .events import SQLiteRunEventStore
 from .jobs import SQLiteJobStore
 from .model import create_brain
 from .tools import RegistryToolGateway
@@ -36,12 +37,44 @@ def create_app(
     job_store: SQLiteJobStore | None = None,
     worker: Any | None = None,
     worker_poll_interval: float = 1.0,
+    event_store: SQLiteRunEventStore | None = None,
 ) -> FastAPI:
     """Build the authenticated API and durable owner-scoped job queue."""
     runtime_settings = settings or Settings()
+    run_events = event_store
+
+    def get_event_store() -> SQLiteRunEventStore:
+        nonlocal run_events
+        if run_events is None:
+            run_events = SQLiteRunEventStore(
+                str(Path(runtime_settings.state_dir) / "run-events.sqlite3")
+            )
+            application.state.run_events = run_events
+        return run_events
+
+    async def persist_brain_event(event: dict[str, Any]) -> None:
+        run_id = event.get("run_id")
+        if not isinstance(run_id, str) or not run_id:
+            raise ValueError("Brain event is missing its run_id")
+        await get_event_store().append(
+            run_id, principal_id=runtime_settings.api_principal_id, event=event,
+        )
+
     composed_brain = brain
     if composed_brain is None and gateway is not None and runtime_settings.model_is_configured:
-        composed_brain = create_brain(runtime_settings, gateway, verifier=verifier)
+        composed_brain = create_brain(
+            runtime_settings, gateway, verifier=verifier, on_event=persist_brain_event,
+        )
+    elif composed_brain is not None:
+        previous_observer = getattr(composed_brain, "on_event", None)
+
+        async def combined_observer(event: dict[str, Any]) -> None:
+            if previous_observer is not None:
+                await previous_observer(event)
+            await persist_brain_event(event)
+
+        if hasattr(composed_brain, "on_event"):
+            composed_brain.on_event = combined_observer
 
     if worker_poll_interval <= 0:
         raise ValueError("worker_poll_interval must be positive")
@@ -54,6 +87,7 @@ def create_app(
     application.state.brain = composed_brain
     application.state.job_store = store
     application.state.worker = worker
+    application.state.run_events = run_events
     worker_stop = asyncio.Event()
     worker_task: asyncio.Task | None = None
 
@@ -138,6 +172,19 @@ def create_app(
             raise HTTPException(status_code=503, detail="Brain and Tool Gateway are not ready")
         result = await composed_brain.run(request.task, principal_id=principal_id)
         return asdict(result)
+
+    @application.get("/v1/runs/{run_id}/events", tags=["agent"])
+    async def list_run_events(
+        run_id: str,
+        authorization: str | None = Header(default=None),
+        after: int = Query(default=0, ge=0),
+        limit: int = Query(default=100, ge=1, le=200),
+    ) -> dict[str, Any]:
+        principal_id = authenticated_principal(authorization)
+        events = await get_event_store().list(
+            run_id, principal_id=principal_id, after=after, limit=limit,
+        )
+        return {"run_id": run_id, "events": events}
 
     @application.post("/v1/jobs", status_code=202, tags=["jobs"])
     async def submit_job(
