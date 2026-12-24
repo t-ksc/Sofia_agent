@@ -133,3 +133,35 @@ test("bounded coordinator accepts expanded but finite army-scale orchestration",
   assert.equal(results.length, 64);
   assert.equal(results.every((item) => item.result?.summary.startsWith("inspect-")), true);
 });
+
+
+test("timed-out runtime retains its global slot until the underlying work settles", async () => {
+  let releaseFirst!: () => void;
+  const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  const executed: string[] = [];
+  const coordinator = new BoundedSubagentCoordinator(() => ({
+    async run(request) {
+      executed.push(request.task);
+      if (request.task === "slow-first") await firstGate; // deliberately ignores AbortSignal
+      return { role: request.role, summary: request.task, output: null };
+    },
+  }), { maxConcurrency: 1, timeoutMs: 100 });
+
+  const first = await coordinator.runMany(
+    [{ id: "slow", role: "explorer", task: "slow-first" }],
+    new AbortController().signal,
+  );
+  assert.match(first[0]?.error ?? "", /timed out/);
+
+  const secondPromise = coordinator.runMany(
+    [{ id: "next", role: "explorer", task: "must-wait" }],
+    new AbortController().signal,
+  );
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(executed, ["slow-first"], "a timed-out but still-running runtime must keep its slot");
+
+  releaseFirst();
+  const second = await secondPromise;
+  assert.deepEqual(executed, ["slow-first", "must-wait"]);
+  assert.equal(second[0]?.result?.summary, "must-wait");
+});
