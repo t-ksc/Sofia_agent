@@ -42,9 +42,9 @@ def validate_target_path(value: Any) -> str:
     if path.is_absolute() or any(part in {"", ".", ".."} for part in value.split("/")):
         raise ProposalError("Target file path contains an unsafe path segment")
     parts = tuple(part.lower() for part in path.parts)
-    if any(part in _BLOCKED_PARTS or part in _BLOCKED_NAMES for part in parts):
+    if any(part in _BLOCKED_PARTS or part in _BLOCKED_NAMES or part.startswith(".env") for part in parts):
         raise ProposalError("Target file path points to a protected or generated location")
-    if any(_SECRET_PATTERN.search(part) for part in parts):
+    if any(_SECRET_PATTERN.search(part) or part.endswith((".pem", ".key", ".p12", ".pfx")) or part in {"id_rsa", "id_ed25519"} for part in parts):
         raise ProposalError("Target file path resembles a secret or credential")
     return path.as_posix()
 
