@@ -374,7 +374,7 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig, 
           try { return json(res, 201, { army: await armyApi.service.create(auth.keyId, raw as ArmyCreateInput) }, origin, config); }
           catch (error) {
             const message = error instanceof Error ? error.message : "Army creation failed.";
-            const status = error instanceof ArmyConflictError ? 409 : error instanceof ArmyValidationError ? 400 : 500;
+            const status = error instanceof ArmyConflictError || message.includes("already exists") ? 409 : error instanceof ArmyValidationError ? 400 : 500;
             return json(res, status, { error: status === 409 ? "army_conflict" : status === 400 ? "invalid_army" : "army_storage_failed", message }, origin, config);
           }
         }
