@@ -926,6 +926,10 @@ def test_budget_api_is_authenticated_and_owner_scoped(tmp_path):
     assert configured.json()["max_requests"] == 5
     assert configured.json()["max_tokens"] == 1000
     assert client.get("/v1/budget", headers=auth()).json()["remaining_tokens"] == 1000
+    pending = client.get("/v1/budget/reservations", headers=auth())
+    assert pending.status_code == 200
+    assert pending.json() == {"reservations": [], "automatic_expiry": False}
+    assert client.get("/v1/budget/reservations").status_code == 401
 
     other = TestClient(create_app(settings(
         api_principal_id="different-owner", state_dir=str(tmp_path),
