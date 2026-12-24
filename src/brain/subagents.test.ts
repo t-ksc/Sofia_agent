@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createSubagentRuntime, roleForTask, runSubagentTeam, type SubagentRuntime } from "./subagents.js";
+import { createSubagentRuntime, roleForTask, runSubagentTeam, type SubagentRuntime, type SubagentResult } from "./subagents.js";
 
 test("subagent routing", async (t) => {
   await t.test("routes coding failures to debugger", () => {
@@ -62,10 +62,10 @@ test("subagent team runs independent specialists within the configured concurren
 
 test("subagent team aborts sibling work when one specialist fails", async () => {
   let siblingAborted = false;
-  const runtime = {
+  const runtime: SubagentRuntime = {
     async run(request) {
       if (request.role === "debugger") throw new Error("specialist failed");
-      return await new Promise((resolve, reject) => {
+      return await new Promise<SubagentResult>((resolve, reject) => {
         request.signal.addEventListener("abort", () => {
           siblingAborted = true;
           reject(request.signal.reason ?? new Error("aborted"));
