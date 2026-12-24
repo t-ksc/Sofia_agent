@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
 from dataclasses import asdict
 from pathlib import Path
@@ -16,6 +17,8 @@ from .approvals import SQLiteApprovalStore
 from .brain import PlanVerifier
 from .config import Settings
 from .events import SQLiteRunEventStore
+from .development import DevelopmentTaskError, DevelopmentTaskStore
+from .repository_intelligence import RepositoryScanner
 from .jobs import SQLiteJobStore
 from .model import create_brain
 from .runtime import compose_project_gateway
@@ -51,6 +54,15 @@ class JobSubmitRequest(BaseModel):
     task: str = Field(min_length=1, max_length=20_000)
 
 
+class DevelopmentProposalRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source: str = Field(min_length=1, max_length=120)
+    title: str = Field(min_length=1, max_length=240)
+    description: str = Field(default="", max_length=20_000)
+    risk: str = Field(default="medium", pattern="^(low|medium|high|critical)$")
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=200)
+
+
 def create_app(
     settings: Settings | None = None,
     *,
@@ -65,6 +77,8 @@ def create_app(
     tool_policy: ExecutionPolicy | None = None,
     tool_approval: ApprovalHandler | None = None,
     tool_audit: AuditSink | None = None,
+    development_store: DevelopmentTaskStore | None = None,
+    development_worker: Any | None = None,
 ) -> FastAPI:
     """Build the authenticated API and durable owner-scoped job queue."""
     runtime_settings = settings or Settings()
@@ -191,32 +205,56 @@ def create_app(
     application.state.job_store = store
     application.state.worker = active_worker
     application.state.run_events = run_events
+    development_tasks = development_store
+    if development_worker is not None:
+        if development_tasks is None:
+            development_tasks = development_worker.store
+        elif development_worker.store is not development_tasks:
+            raise ValueError("API and DevelopmentWorker must share the same DevelopmentTaskStore instance")
+    application.state.development_store = development_tasks
+    application.state.development_worker = development_worker
     worker_stop = asyncio.Event()
     worker_task: asyncio.Task | None = None
+    development_worker_stop = asyncio.Event()
+    development_worker_task: asyncio.Task | None = None
 
     @application.on_event("startup")
     async def start_durable_worker() -> None:
-        nonlocal worker_task
+        nonlocal worker_task, development_worker_task
         if active_worker is not None:
             worker_stop.clear()
             worker_task = asyncio.create_task(
                 active_worker.serve(poll_interval=runtime_settings.worker_poll_interval if runtime_settings.worker_enabled else worker_poll_interval, stop=worker_stop),
                 name="sofia-durable-worker",
             )
+        if development_worker is not None:
+            development_worker_stop.clear()
+            development_worker_task = asyncio.create_task(
+                development_worker.serve(stop=development_worker_stop),
+                name="sofia-development-worker",
+            )
 
     @application.on_event("shutdown")
     async def stop_durable_worker() -> None:
-        nonlocal worker_task
-        if worker_task is None:
-            return
-        worker_stop.set()
-        try:
-            await asyncio.wait_for(worker_task, timeout=10.0)
-        except TimeoutError:
-            worker_task.cancel()
-            await asyncio.gather(worker_task, return_exceptions=True)
-        finally:
-            worker_task = None
+        nonlocal worker_task, development_worker_task
+        if worker_task is not None:
+            worker_stop.set()
+            try:
+                await asyncio.wait_for(worker_task, timeout=10.0)
+            except TimeoutError:
+                worker_task.cancel()
+                await asyncio.gather(worker_task, return_exceptions=True)
+            finally:
+                worker_task = None
+        if development_worker_task is not None:
+            development_worker_stop.set()
+            try:
+                await asyncio.wait_for(development_worker_task, timeout=10.0)
+            except TimeoutError:
+                development_worker_task.cancel()
+                await asyncio.gather(development_worker_task, return_exceptions=True)
+            finally:
+                development_worker_task = None
 
     def get_store() -> SQLiteJobStore:
         nonlocal store
@@ -472,6 +510,183 @@ def create_app(
         if not await active_store.cancel(job_id, principal_id=principal_id):
             raise HTTPException(status_code=409, detail="Job could not be cancelled")
         return await active_store.get(job_id)
+
+    def get_development_store() -> DevelopmentTaskStore:
+        nonlocal development_tasks
+        if development_tasks is None:
+            development_tasks = DevelopmentTaskStore(
+                str(Path(runtime_settings.state_dir) / "development.sqlite3")
+            )
+            application.state.development_store = development_tasks
+        return development_tasks
+
+    @application.post("/v1/development/scan", tags=["development"])
+    async def scan_repository(
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        authenticated_principal(authorization)
+        if not runtime_settings.tool_root.strip():
+            raise HTTPException(status_code=503, detail="Repository scan root is not configured")
+        try:
+            return await asyncio.to_thread(
+                RepositoryScanner().scan, runtime_settings.tool_root,
+            )
+        except (OSError, ValueError) as exc:
+            raise HTTPException(
+                status_code=422, detail="Repository scan could not be completed",
+            ) from exc
+
+    @application.post("/v1/development/scan/proposals", tags=["development"])
+    async def propose_scan_findings(
+        authorization: str | None = Header(default=None),
+        max_proposals: int = Query(default=25, ge=1, le=50),
+    ) -> dict[str, Any]:
+        """Convert bounded repository signals into idempotent, owner-approved proposals."""
+        principal_id = authenticated_principal(authorization)
+        if not runtime_settings.tool_root.strip():
+            raise HTTPException(status_code=503, detail="Repository scan root is not configured")
+        try:
+            report = await asyncio.to_thread(
+                RepositoryScanner().scan, runtime_settings.tool_root,
+            )
+        except (OSError, ValueError) as exc:
+            raise HTTPException(
+                status_code=422, detail="Repository scan could not be completed",
+            ) from exc
+
+        candidates: list[dict[str, Any]] = [
+            {"candidate_type": "marker", "finding": finding}
+            for finding in report["findings"]
+        ]
+        if report["source_files"] > 0 and report["test_files"] == 0:
+            candidates.append({"candidate_type": "test-coverage"})
+        selected_candidates = candidates[:max_proposals]
+        proposals = []
+        for candidate in selected_candidates:
+            if candidate["candidate_type"] == "test-coverage":
+                identity = f"{report['root_name']}:no-conventional-test-files"
+                idempotency_key = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+                proposals.append(await get_development_store().propose(
+                    owner_id=principal_id,
+                    source="repository-scan",
+                    title="Assess automated test coverage",
+                    description=(
+                        "The bounded repository scan found source files but no conventional "
+                        "test files. Verify the project's test conventions, identify critical "
+                        "untested paths, and propose focused regression tests. This is a "
+                        "heuristic, not proof that the project has no tests."
+                    ),
+                    risk="medium",
+                    requires_approval=True,
+                    idempotency_key=f"test-coverage:{idempotency_key}",
+                ))
+                continue
+
+            finding = candidate["finding"]
+            identity = (
+                f"{report['root_name']}:{finding['kind']}:{finding['path']}:"
+                f"{finding['line']}:{finding['summary']}"
+            )
+            idempotency_key = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+            title = (
+                f"Review {finding['kind']} marker in "
+                f"{finding['path']}:{finding['line']}"
+            )
+            description = (
+                "Repository scanner found a review marker. Inspect the surrounding "
+                f"code and determine whether a change is warranted. Marker: "
+                f"{finding['summary'] or finding['kind']}. If a change is justified, "
+                "propose a minimal patch and regression test."
+            )
+            proposals.append(await get_development_store().propose(
+                owner_id=principal_id,
+                source="repository-scan",
+                title=title,
+                description=description,
+                risk="high" if finding["kind"] == "HACK" else "medium",
+                requires_approval=True,
+                idempotency_key=idempotency_key,
+            ))
+        return {
+            "scan": {
+                "root_name": report["root_name"],
+                "scanned_files": report["scanned_files"],
+                "language_counts": report["language_counts"],
+                "source_files": report["source_files"],
+                "test_files": report["test_files"],
+                "test_coverage_signal": report["test_coverage_signal"],
+                "project_manifests": report["project_manifests"],
+                "truncated": report["truncated"],
+            },
+            "finding_count": len(report["findings"]),
+            "candidate_count": len(candidates),
+            "proposal_count": len(proposals),
+            "truncated": report["truncated"] or len(candidates) > max_proposals,
+            "proposals": proposals,
+            "approval_required": True,
+            "execution_started": False,
+        }
+
+    @application.post("/v1/development/proposals", status_code=201, tags=["development"])
+    async def propose_development_task(
+        body: DevelopmentProposalRequest,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal_id = authenticated_principal(authorization)
+        try:
+            return await get_development_store().propose(
+                owner_id=principal_id,
+                source=body.source,
+                title=body.title,
+                description=body.description,
+                risk=body.risk,
+                requires_approval=True,
+                idempotency_key=body.idempotency_key,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @application.get("/v1/development/tasks", tags=["development"])
+    async def list_development_tasks(
+        authorization: str | None = Header(default=None),
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> dict[str, Any]:
+        principal_id = authenticated_principal(authorization)
+        return {
+            "tasks": await get_development_store().list(
+                owner_id=principal_id, limit=limit,
+            )
+        }
+
+    @application.post("/v1/development/tasks/{task_id}/approve", tags=["development"])
+    async def approve_development_task(
+        task_id: str,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal_id = authenticated_principal(authorization)
+        try:
+            return await get_development_store().approve(
+                task_id, owner_id=principal_id, approved_by=principal_id,
+            )
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Development task not found") from None
+        except DevelopmentTaskError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @application.post("/v1/development/tasks/{task_id}/reject", tags=["development"])
+    async def reject_development_task(
+        task_id: str,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal_id = authenticated_principal(authorization)
+        try:
+            return await get_development_store().reject(
+                task_id, owner_id=principal_id, rejected_by=principal_id,
+            )
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Development task not found") from None
+        except DevelopmentTaskError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     return application
 
