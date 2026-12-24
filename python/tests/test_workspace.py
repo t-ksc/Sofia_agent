@@ -16,7 +16,7 @@ def test_workspace_tools_read_write_and_list(tmp_path) -> None:
 
 def test_workspace_rejects_traversal_and_secrets(tmp_path) -> None:
     runtime = WorkspaceRuntime(tmp_path, ExecutionPolicy())
-    for path in ("../outside.txt", ".env", ".git/config", ".sofia/secrets/token"):
+    for path in ("../outside.txt", ".env", ".env.production", ".git/config", ".sofia/secrets/token", "certs/server.pem", "id_rsa", "credentials.json"):
         try:
             runtime.resolve(path, allow_missing=True)
         except PermissionError:
