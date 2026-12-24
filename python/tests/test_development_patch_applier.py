@@ -125,3 +125,55 @@ def test_snapshot_excludes_secret_files(tmp_path):
     assert not (workspace / "credentials.json").exists()
     assert not (workspace / "private.pem").exists()
     IsolatedPatchApplier.cleanup(result)
+
+
+def test_apply_approved_verifies_owner_and_cleans_workspace(tmp_path):
+    import asyncio
+
+    source = tmp_path / "source-approved"
+    source.mkdir()
+    (source / "app.py").write_text("before\\n", encoding="utf-8")
+    expected = hashlib.sha256(b"before\\n").hexdigest()
+    observed = {}
+
+    async def verify(owner_id, task_id, approved_by):
+        observed["approval"] = (owner_id, task_id, approved_by)
+        return owner_id == "owner-1" and task_id == "task-1" and approved_by == "owner-1"
+
+    async def validate(workspace):
+        observed["workspace_exists_during_validation"] = workspace.is_dir()
+        observed["patched_content"] = (workspace / "app.py").read_text(encoding="utf-8")
+        return {"passed": True, "commands": [{"return_code": 0}]}
+
+    result = asyncio.run(IsolatedPatchApplier().apply_approved(
+        source,
+        {"edits": [{"operation": "update", "path": "app.py",
+                    "expected_sha256": expected, "content": "after\\n"}]},
+        owner_id="owner-1", task_id="task-1", approved_by="owner-1",
+        approval_verifier=verify, validation_runner=validate, workspace_parent=tmp_path,
+    ))
+    assert result["approval_verified"] is True
+    assert result["passed"] is True
+    assert result["persisted"] is False
+    assert result["source_modified"] is False
+    assert observed["patched_content"] == "after\\n"
+    assert observed["workspace_exists_during_validation"] is True
+    assert (source / "app.py").read_text(encoding="utf-8") == "before\\n"
+    assert not list(tmp_path.glob("sofia-patch-*"))
+
+
+def test_apply_approved_rejects_missing_owner_approval(tmp_path):
+    import asyncio
+
+    source = tmp_path / "source-no-approval"
+    source.mkdir()
+    with pytest.raises(IsolatedPatchApplyError, match="approval"):
+        asyncio.run(IsolatedPatchApplier().apply_approved(
+            source,
+            {"edits": [{"operation": "create", "path": "new.py", "content": "x"}]},
+            owner_id="owner-1", task_id="task-1", approved_by="other",
+            approval_verifier=lambda *_: False,
+            validation_runner=lambda _workspace: {"passed": True},
+            workspace_parent=tmp_path,
+        ))
+    assert not list(tmp_path.glob("sofia-patch-*"))
