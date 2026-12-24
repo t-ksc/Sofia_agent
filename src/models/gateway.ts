@@ -575,6 +575,9 @@ export class SofiaModelGateway implements ModelProvider {
 
     return {
       text,
+      ...(typeof data.choices?.[0]?.finish_reason === "string"
+        ? { finishReason: data.choices[0].finish_reason }
+        : {}),
       toolCalls: calls.length ? calls : undefined,
       assistantMessage: {
         role: "assistant" as const,
