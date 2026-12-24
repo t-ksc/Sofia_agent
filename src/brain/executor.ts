@@ -15,7 +15,7 @@ import { diagnosisFromFailure, failureEvidenceFromVerification, preferredStrateg
 import { compactSkillContext, matchSkills } from "./skills.js";
 import type { LearnedSkillCandidate, SkillLedger } from "./learning.js";
 import { compactProjectContext, type ProjectContext } from "./project-context.js";
-import { isSubagentToolAllowed, roleForTask, subagentToolCatalog, type SubagentRuntime, type SubagentResult } from "./subagents.js";
+import { isSubagentToolAllowed, roleForTask, runSubagentTeam, subagentToolCatalog, type SubagentRuntime, type SubagentResult } from "./subagents.js";
 import { ExecutionTrace, type ExecutionTraceEntry } from "./execution-trace.js";
 import type { BrainRunSnapshot } from "./run-state.js";
 import type { RepositoryMap } from "./repository-intelligence.js";
@@ -580,25 +580,46 @@ export class SofiaBrain {
     const runtime = this.dependencies.subagents;
     if (!runtime) return undefined;
 
-    if (this.usage.modelCalls >= this.limits.maxModelCalls) {
-      throw new Stop("Model-call budget exhausted");
-    }
-
-    this.usage.modelCalls += 1;
     const role = roleForTask(task, failureCategory);
-    const result = await this.wait(() =>
-      runtime.run({
+    // A small specialist team provides independent debugging, security, and
+    // verification perspectives. Its size is capped by the remaining model-call
+    // budget; no unbounded agent spawning is permitted.
+    const roles = [...new Set<"explorer" | "architect" | "coder" | "debugger" | "tester" | "reviewer" | "security" | "researcher">([
+      role,
+      role === "security" ? "tester" : "security",
+      role === "tester" ? "explorer" : "tester",
+    ])];
+    const teamSize = Math.min(3, this.limits.maxModelCalls - this.usage.modelCalls);
+    if (teamSize < 1) throw new Stop("Model-call budget exhausted");
+    this.usage.modelCalls += teamSize;
+    const team = await this.wait(() =>
+      runSubagentTeam(runtime, {
         role,
         task,
         context,
         availableTools: subagentToolCatalog(this.dependencies.tools),
         signal: this.signal,
-      }),
+      }, roles, teamSize),
     );
 
     this.emit({ type: "brain.subagent.completed" });
-
-    return result;
+    const lead = team[0];
+    if (!lead) return undefined;
+    return {
+      ...lead,
+      summary: team.map((member) => "[" + member.role + "] " + member.summary).join("\\n"),
+      output: {
+        leadRole: lead.role,
+        specialists: team.map((member) => ({
+          role: member.role,
+          summary: member.summary,
+          output: member.output,
+        })),
+      },
+      // Only the task's lead specialist may propose an action. The primary
+      // Brain still validates the exact tool against the live catalog/gateway.
+      proposedAction: lead.proposedAction,
+    };
   }
 
   private async applySubagentProposal(proposal: { tool: string; input: Record<string, unknown>; reason: string }, principalId?: string): Promise<boolean> {
