@@ -50,11 +50,9 @@ integration: a tool must still be registered and its host adapter configured.
 
 ## Integration sequence
 
-- Add owner-facing grant management API with authenticated principal binding,
-  revocation, expiry, and audit history; the gateway integration is implemented
-  but grants are currently supplied by the host composition.
 - Add an owner-facing grant management API with authenticated principal
-  binding, revocation, expiry, and audit history.
+  binding, revocation, expiry, and audit history; grants are currently supplied
+  by the trusted host composition.
 - Carry the same principal and delegated grant set through Agent Army creation,
   nested armies, and worker execution.
 - Expose owner-configurable concurrency and budget ceilings; never interpret
