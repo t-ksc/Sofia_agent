@@ -6,7 +6,8 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Iterable
 
-from .capabilities import CapabilityGrant, CapabilityPolicy
+from .capabilities import CapabilityGrant, CapabilityPolicy, Effect
+from .scheduler import AgentCandidate, AgentScheduler
 from .jobs import SQLiteJobStore
 from .agent_directory import SQLiteAgentDirectory
 
@@ -30,6 +31,10 @@ class AgentTask:
     retry_safe: bool = False
     max_attempts: int = 1
     timeout_seconds: float | None = None
+    required_capabilities: tuple[str, ...] = ()
+    required_effects: tuple[Effect, ...] = ()
+    preferred_role: str | None = None
+    max_agent_load: int = 64
     priority: int = 0
 
 
@@ -57,11 +62,13 @@ class AgentArmy:
         max_tasks_per_team: int = 256,
         max_concurrent_workers: int = 8,
         agent_directory: SQLiteAgentDirectory | None = None,
+        scheduler: AgentScheduler | None = None,
     ) -> None:
         if min(max_agents, max_tasks_per_team, max_concurrent_workers) < 1:
             raise ValueError("army limits must be positive")
         self.store = store
         self.agent_directory = agent_directory
+        self.scheduler = scheduler or AgentScheduler()
         self.max_agents = max_agents
         self.max_tasks_per_team = max_tasks_per_team
         self.max_concurrent_workers = max_concurrent_workers
@@ -168,8 +175,14 @@ class AgentArmy:
             visit_task(key)
 
         for task in task_list:
-            if task.agent_id not in by_id:
+            if task.agent_id and task.agent_id not in by_id:
                 raise ValueError(f"task references unknown agent: {task.agent_id}")
+            if any(not capability.strip() for capability in task.required_capabilities):
+                raise ValueError("required capability names must not be empty")
+            if task.max_agent_load < 1:
+                raise ValueError("max_agent_load must be positive")
+            if task.preferred_role is not None and not task.preferred_role.strip():
+                raise ValueError("preferred_role must not be empty")
             if not task.task.strip():
                 raise ValueError("task text must not be empty")
             if not task.capability_scope.strip():
@@ -181,6 +194,35 @@ class AgentArmy:
                 "agent_role", "owner_principal_id", "capability_scope",
             )):
                 raise ValueError("task payload cannot override reserved orchestration fields")
+
+        # Resolve automatic assignments against current durable workload. A task
+        # with an explicit agent_id keeps that assignment; an empty ID asks the
+        # scheduler to choose only among this team's delegated identities.
+        existing_jobs = await self.store.list(principal_id=owner, limit=500)
+        loads: dict[str, int] = {}
+        for existing in existing_jobs:
+            if existing.get("status") in ("queued", "running"):
+                identity = existing.get("execution_principal_id")
+                if identity:
+                    loads[identity] = loads.get(identity, 0) + 1
+        resolved_tasks: list[tuple[AgentTask, str]] = []
+        candidates = tuple(AgentCandidate(agent_id=item.agent_id, role=item.role) for item in agent_list)
+        for task in task_list:
+            selected_id = task.agent_id
+            if not selected_id:
+                selection = self.scheduler.select(
+                    candidates=candidates,
+                    policies=delegated,
+                    loads=loads,
+                    scope=task.capability_scope,
+                    required_capabilities=task.required_capabilities,
+                    required_effects=task.required_effects,
+                    preferred_role=task.preferred_role,
+                    max_agent_load=task.max_agent_load,
+                )
+                selected_id = selection.agent_id
+            resolved_tasks.append((task, selected_id))
+            loads[selected_id] = loads.get(selected_id, 0) + 1
 
         team_id = str(uuid.uuid4())
         # Persist the complete hierarchy in one transaction before enqueueing.
@@ -201,7 +243,7 @@ class AgentArmy:
                     "task": task.task,
                     # Keep ownership on the durable job for owner-scoped list/cancel.
                     "principal_id": owner,
-                    "execution_principal_id": task.agent_id,
+                    "execution_principal_id": selected_id,
                     "capability_scope": task.capability_scope,
                     "task_key": task.task_key,
                     "depends_on": list(task.depends_on),
@@ -212,12 +254,12 @@ class AgentArmy:
                     "payload": {
                         **(task.payload or {}),
                         "team_id": team_id,
-                        "agent_id": task.agent_id,
-                        "agent_role": by_id[task.agent_id].role,
+                        "agent_id": selected_id,
+                        "agent_role": by_id[selected_id].role,
                         "owner_principal_id": owner,
                     },
                 }
-                for task in task_list
+                for task, selected_id in resolved_tasks
             ])
         except BaseException:
             # The directory and job queue are separate SQLite stores. Compensate
