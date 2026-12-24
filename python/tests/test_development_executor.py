@@ -117,12 +117,14 @@ def test_snapshot_limits_fail_closed(tmp_path):
 
 @pytest.mark.asyncio
 async def test_validate_existing_patched_workspace_without_resnapshot(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
     workspace = tmp_path / "patched-copy"
     workspace.mkdir()
     (workspace / "module.py").write_text("VALUE = 2", encoding="utf-8")
     runner = FakeSandboxRunner([0, 0])
     executor = SandboxedValidationExecutor(
-        source_root=tmp_path,
+        source_root=source,
         runner=runner,
         validation_commands=[["python", "--version"], ["pytest", "--version"]],
     )
@@ -141,11 +143,13 @@ async def test_validate_existing_patched_workspace_without_resnapshot(tmp_path):
 
 @pytest.mark.asyncio
 async def test_validate_existing_workspace_stops_on_failure(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
     workspace = tmp_path / "patched-copy"
     workspace.mkdir()
     runner = FakeSandboxRunner([2, 0])
     executor = SandboxedValidationExecutor(
-        source_root=tmp_path,
+        source_root=source,
         runner=runner,
         validation_commands=[["pytest", "--version"], ["ruff", "--version"]],
     )
