@@ -51,6 +51,28 @@ class WorkspaceRuntime:
                     "content": target.read_text(encoding="utf-8"), "size_bytes": size}
         return await asyncio.to_thread(read)
 
+    async def write_bytes(self, path: str, content: bytes) -> dict[str, Any]:
+        target = self.resolve(path, allow_missing=True)
+        if len(content) > self.max_file_bytes:
+            raise ValueError("File exceeds configured write limit")
+        def write() -> dict[str, Any]:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            safe_target = self.resolve(path, allow_missing=True)
+            import tempfile
+            descriptor, temporary_name = tempfile.mkstemp(prefix=".sofia-", suffix=".tmp", dir=safe_target.parent)
+            temporary = Path(temporary_name)
+            try:
+                with os.fdopen(descriptor, "wb") as handle:
+                    handle.write(content)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(temporary, safe_target)
+            finally:
+                temporary.unlink(missing_ok=True)
+            return {"path": safe_target.relative_to(self.root).as_posix(),
+                    "size_bytes": safe_target.stat().st_size}
+        return await asyncio.to_thread(write)
+
     async def write_file(self, path: str, content: str) -> dict[str, Any]:
         target = self.resolve(path, allow_missing=True)
         if len(content.encode("utf-8")) > self.max_file_bytes:
