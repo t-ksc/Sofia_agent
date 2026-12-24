@@ -56,6 +56,14 @@ class BrainLimits:
     tool_timeout_seconds: float = 120.0
     max_replans: int = 2
 
+    def __post_init__(self) -> None:
+        if self.max_steps < 1 or self.max_tool_calls < 1:
+            raise ValueError("Brain step and tool-call limits must be positive")
+        if self.timeout_seconds <= 0 or self.tool_timeout_seconds <= 0:
+            raise ValueError("Brain timeouts must be positive")
+        if not 0 <= self.max_replans <= 5:
+            raise ValueError("Brain max_replans must be between 0 and 5")
+
 
 class Planner(Protocol):
     async def plan(self, task: str, *, available_tools: Sequence[dict[str, Any]]) -> ExecutionPlan: ...
@@ -140,6 +148,13 @@ class SofiaBrain:
                 context = ToolContext(runtime=self.gateway.runtime, principal_id=principal_id, run_id=rid,
                                       cancelled=cancellation)
                 while True:
+                    if not plan.steps and self.verifier is None:
+                        await emit(BrainState.FAILED, failure="empty_plan")
+                        return BrainRunResult(
+                            rid, BrainState.FAILED, False,
+                            "Planner returned an empty plan; task completion cannot be established",
+                            observations,
+                        )
                     if len(plan.steps) > min(self.limits.max_steps, self.gateway.policy.max_steps):
                         raise ValueError("Agent step limit exceeded")
                     await emit(BrainState.EXECUTING, strategy=plan.strategy, replan_count=replans)
@@ -267,6 +282,15 @@ class SofiaBrain:
                     plan = await _await_or_cancel(
                         self.planner.plan(recovery_task, available_tools=available_tools), cancellation,
                     )
+                    if not plan.steps:
+                        await emit(BrainState.FAILED, failure="empty_recovery_plan",
+                                   failed_step=failure["step_id"], replan_count=replans)
+                        return BrainRunResult(
+                            rid, BrainState.FAILED, False,
+                            "Recovery planner returned an empty plan after a tool failure; "
+                            "the original task remains incomplete",
+                            observations,
+                        )
                 # Without a verifier, tool success is completed but explicitly unverified.
                 await emit(BrainState.COMPLETED, verified=verified)
                 return BrainRunResult(
