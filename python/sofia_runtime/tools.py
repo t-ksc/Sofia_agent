@@ -127,6 +127,26 @@ class RegistryToolGateway:
         self.approval, self.audit = approval, audit
         self.approval_timeout_seconds = approval_timeout_seconds
 
+    async def close_run(self, context: ToolContext) -> None:
+        """Close run-scoped browser resources without reopening network access."""
+        cleanup = self.registry.get("browser.close_session")
+        if cleanup is None:
+            return
+        try:
+            await cleanup.execute({}, ToolContext(
+                runtime=self.runtime, principal_id=context.principal_id,
+                run_id=context.run_id, cancelled=context.cancelled,
+            ))
+            await self._audit({"event": "tool.run_cleanup_completed",
+                               "tool": "browser.close_session",
+                               "principal_id": context.principal_id, "run_id": context.run_id})
+        except Exception as exc:
+            await self._audit({"event": "tool.run_cleanup_failed",
+                               "tool": "browser.close_session",
+                               "principal_id": context.principal_id, "run_id": context.run_id,
+                               "error": type(exc).__name__})
+            raise
+
     def list_tools(self) -> list[dict[str, Any]]:
         return [{"name": t.name, "description": t.description,
                  "effects": [e.value for e in effective_tool_effects(t.name, t.effects)]}
