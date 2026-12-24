@@ -483,3 +483,26 @@ def test_brain_cancellation_interrupts_recovery_planner() -> None:
         assert planner.recovery_stopped.is_set()
 
     asyncio.run(scenario())
+
+def test_brain_propagates_capability_scope_to_tool_context() -> None:
+    from sofia_runtime.capabilities import CapabilityGrant, CapabilityPolicy, Effect
+
+    async def read(_input, context):
+        return {"scope": context.capability_scope}
+
+    tool = SofiaTool("workspace.read_file", "Read file", {
+        "type": "object", "properties": {"path": {"type": "string"}},
+        "required": ["path"], "additionalProperties": False,
+    }, read)
+    gateway = RegistryToolGateway(
+        registry=ToolRegistry([tool]), policy=ExecutionPolicy(),
+        capability_policy=CapabilityPolicy((CapabilityGrant(
+            "owner", "workspace.read_file", frozenset({"repo-main"}),
+            frozenset({Effect.READ}),
+        ),)),
+    )
+    result = asyncio.run(SofiaBrain(
+        planner=Planner(), gateway=gateway,
+    ).run("inspect", principal_id="owner", capability_scope="repo-main"))
+    assert result.completed
+    assert all(item["data"]["scope"] == "repo-main" for item in result.observations)
