@@ -18,7 +18,7 @@ Python is the primary application/runtime target. Rust is a separate native core
 
 ## API configuration
 
-Set `SOFIA_API_BEARER_TOKEN` to a long random secret and optionally set `SOFIA_API_PRINCIPAL_ID` to the authenticated principal identity. Configure the model with `SOFIA_MODEL_BASE_URL`, `SOFIA_MODEL_API_KEY`, and `SOFIA_MODEL_NAME`. The API does not create desktop or browser capabilities by default. Set `SOFIA_TOOL_ROOT` to an existing project directory to compose the local file/process adapter behind the centralized policy gateway. The default policy blocks shell and network operations; file writes require an injected approval handler, and process execution additionally requires an injected isolated process runner. Production mode also requires the host to inject an audit sink. Alternatively, inject a fully composed `RegistryToolGateway` directly. Check `GET /ready` before sending tasks. `GET /health` is liveness only.
+Set `SOFIA_API_BEARER_TOKEN` to a long random secret and optionally set `SOFIA_API_PRINCIPAL_ID` to the authenticated principal identity. Configure the model with `SOFIA_MODEL_BASE_URL`, `SOFIA_MODEL_API_KEY`, and `SOFIA_MODEL_NAME`. The API does not create desktop or browser capabilities by default. Set `SOFIA_TOOL_ROOT` to an existing project directory to compose the local file/process adapter behind the centralized policy gateway. The default policy blocks shell and network operations; file writes require an injected approval handler, and process execution additionally requires an injected isolated process runner. Set `SOFIA_AUDIT_SECRET` to at least 32 random bytes to enable the built-in single-host SQLite HMAC audit sink at `SOFIA_STATE_DIR/security-audit.sqlite3`; the HMAC chain detects tampering but does not encrypt event data. Keep the database access-restricted and back it up with the secret stored separately. Production project-tool composition fails closed without an audit sink. Alternatively, inject a fully composed `RegistryToolGateway` directly. Check `GET /ready` before sending tasks. `GET /health` is liveness only.
 
 Durable queue example:
 
@@ -45,7 +45,7 @@ curl -X POST http://localhost:8000/v1/runs \
 
 ## Still to port / verify
 
-Complete API/SDK route parity, production model-provider adapters, the full Brain graph/replanning/verifier/recovery pipeline, checkpoint resume, production-grade egress proxy and Playwright integration, OS-specific desktop drivers, Telegram/Discord transports and private delivery, rate limiting/deduplication, durable encrypted audit persistence, isolated process/container sandbox, complete skills compatibility, Docker/Railway deployment and operational smoke tests.
+Complete API/SDK route parity, production model-provider adapters, the full Brain graph/replanning/verifier/recovery pipeline, checkpoint resume, production-grade egress proxy and Playwright integration, OS-specific desktop drivers, Telegram/Discord transports and private delivery, rate limiting/deduplication, encrypted audit payload storage (the current HMAC chain provides integrity only), persistent owner-approved approval workflow, isolated process/container sandbox, complete skills compatibility, Docker/Railway deployment and operational smoke tests.
 
 ## Run locally
 
