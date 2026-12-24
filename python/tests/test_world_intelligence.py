@@ -78,3 +78,29 @@ async def test_collector_rejects_client_that_follows_redirects(tmp_path) -> None
     async with httpx.AsyncClient(follow_redirects=True) as client:
         with pytest.raises(ValueError, match="disable redirects"):
             await collector.collect(client)
+
+
+def test_catalogue_candidates_are_disabled_and_exact_host_validated() -> None:
+    from sofia_runtime.source_catalog import build_candidate_sources, list_source_candidates
+
+    candidates = list_source_candidates()
+    sources = build_candidate_sources()
+    assert len(candidates) == 5
+    assert len(sources) == 5
+    assert all(not source.enabled for source in sources)
+    for source in sources:
+        source.validate()
+    assert build_candidate_sources(include_disabled=False) == ()
+
+
+def test_source_status_tracks_last_success_without_erasing_it_on_failure(tmp_path) -> None:
+    store = WorldIntelligenceStore(tmp_path / "world.sqlite3")
+    source = make_source()
+    store.record_source(source, "2026-12-24T01:00:00+00:00", succeeded=True)
+    store.record_source(
+        source, "2026-12-24T02:00:00+00:00", "temporary upstream error",
+    )
+    status = store.source_status()[0]
+    assert status["checked_at"] == "2026-12-24T02:00:00+00:00"
+    assert status["last_error"] == "temporary upstream error"
+    assert status["last_success_at"] == "2026-12-24T01:00:00+00:00"
