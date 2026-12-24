@@ -248,3 +248,20 @@ def test_get_owned_hides_jobs_from_other_principals(tmp_path) -> None:
             raise AssertionError("Missing jobs must remain indistinguishable from unowned jobs")
     asyncio.run(scenario())
 
+
+
+def test_claim_next_persists_expired_lease_when_no_queued_jobs_exist(tmp_path) -> None:
+    async def scenario():
+        store = SQLiteJobStore(str(tmp_path / "jobs.sqlite3"))
+        job = await store.submit("interrupted with empty queue", principal_id="owner")
+        assert await store.claim(job["id"], worker_id="worker-old", lease_seconds=0.01)
+        await asyncio.sleep(0.03)
+
+        # No queued job exists, but expiry reconciliation must still commit.
+        assert await store.claim_next(worker_id="worker-new", lease_seconds=60) is None
+        interrupted = await store.get(job["id"])
+        assert interrupted["status"] == "failed"
+        assert "outcome is uncertain" in interrupted["error"]
+        assert interrupted["lease_owner"] is None
+        assert interrupted["lease_expires_at"] is None
+    asyncio.run(scenario())
