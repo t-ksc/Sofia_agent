@@ -43,3 +43,11 @@ def test_environment_limits_are_bounded() -> None:
     policy = load_policy_from_env({"SOFIA_MAX_STEPS": "999", "SOFIA_MAX_TOOL_CALLS_PER_STEP": "99"})
     assert policy.max_steps == 50
     assert policy.max_tool_calls_per_step == 16
+
+
+
+def test_sandboxed_terminal_requires_shell_but_not_network_permission() -> None:
+    effects = classify_tool_effects("terminal.run")
+    assert effects == (ToolEffect.SHELL,)
+    policy = ExecutionPolicy(allow_shell=True, allow_network=False)
+    assert_tool_allowed(policy, "terminal.run", effects)
