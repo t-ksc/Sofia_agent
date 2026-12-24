@@ -204,7 +204,8 @@ class SQLiteJobStore:
                 db.execute(
                     """UPDATE sofia_jobs SET status='failed',updated_at=?,lease_owner=NULL,
                        lease_expires_at=NULL,
-                       error='Worker lease expired; execution outcome is uncertain. Manual reconciliation required; automatic replay blocked.'
+                       error='Worker lease expired; execution outcome is uncertain. Manual reconciliation required; automatic replay blocked.',
+                       failure_class='uncertain_side_effect'
                        WHERE status='running' AND (lease_expires_at IS NULL OR lease_expires_at<=?)""",
                     (now, now),
                 )
@@ -256,7 +257,8 @@ class SQLiteJobStore:
                             db.execute(
                                 """UPDATE sofia_jobs SET status='failed',updated_at=?,lease_owner=NULL,
                                    lease_expires_at=NULL,
-                                   error='Worker lease expired; execution outcome is uncertain. Manual reconciliation required; automatic replay blocked.'
+                                   error='Worker lease expired; execution outcome is uncertain. Manual reconciliation required; automatic replay blocked.',
+                                   failure_class='uncertain_side_effect'
                                    WHERE id=? AND status='running' AND lease_expires_at IS ?""",
                                 (now, job_id, expiry),
                             )
