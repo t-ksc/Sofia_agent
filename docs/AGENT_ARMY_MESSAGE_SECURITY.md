@@ -47,7 +47,7 @@ A valid signature authenticates the sender and message scope; it does not grant 
 
 The current bus and replay guard use a shared local SQLite file. They support multiple worker processes on one host, not multiple Railway hosts with independent disks. Do not enable multi-replica execution with this adapter. Before scaling horizontally, replace it with a shared transactional database implementation that atomically persists the inbox/outbox state and replay consumption.
 
-Delivery is fail-closed: corrupt, expired, mismatched, unknown-key, tampered, or replayed envelopes are rejected. A process crash between replay consumption and marking the inbox row delivered can leave a message undelivered. On retry, the already-consumed envelope is quarantined and the Worker refuses to continue without the required verified handoff. A future shared-store adapter should make verification, replay consumption, and inbox acknowledgement one transaction.
+Delivery is fail-closed: corrupt, expired, mismatched, unknown-key, tampered, or replayed envelopes are rejected. Replay consumption and inbox acknowledgement now share one SQLite BEGIN IMMEDIATE transaction. If the process fails before commit, both the replay record and delivery acknowledgement roll back together; if commit succeeds, both are durable. This closes the prior local crash window. The guarantee is limited to the same SQLite database file and does not provide cross-host coordination.
 
 ## Validation
 
