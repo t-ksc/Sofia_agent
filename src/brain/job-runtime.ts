@@ -519,10 +519,28 @@ export class DurableJobRuntime implements JobRuntime {
       const record = this.jobs.get(id) ?? fetched;
       if (record.status === "completed") return publicJobRecord(record);
       if (record.status === "cancelled") throw new Error("Cancelled jobs cannot be resumed");
-      if (!record.snapshot) throw new Error("Job has no resumable snapshot");
       // A terminal status may be persisted just before the previous worker's finally block
       // removes its controller. Only the canonical status determines whether resume is blocked.
       if (record.status === "running") throw new Error("Job is already running");
+      if (record.status === "queued") {
+        // A process may stop after the durable queue record is written but before
+        // its fire-and-forget worker claims it. Re-dispatch queued work without
+        // requiring a Brain checkpoint; the file-store lease arbitrates claim races.
+        record.notificationDelivered = false;
+        const saved = await this.state.save(record);
+        if (!saved) {
+          const latest = await this.get(id);
+          if (latest?.status === "running" || latest?.status === "completed") return latest;
+          if (latest?.status === "cancelled") throw new Error("Cancelled jobs cannot be resumed");
+          throw new Error("Job state changed before queued job could be scheduled");
+        }
+        await this.execute(record, {
+          task: record.task,
+          ...(record.modelRouteId ? { modelRouteId: record.modelRouteId } : {}),
+        }, signal);
+        return publicJobRecord(record);
+      }
+      if (!record.snapshot) throw new Error("Job has no resumable snapshot");
       // A resumed job needs a fresh completion notice; do not inherit the prior
       // attempt's delivery marker if this attempt later finishes after a restart.
       record.notificationDelivered = false;

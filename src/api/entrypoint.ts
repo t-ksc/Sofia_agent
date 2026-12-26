@@ -10,6 +10,10 @@ import { FileChatMessageDeduplicator } from "../integrations/file-chat-deduplica
 import { createDiscordSharedChatHandler } from "../integrations/messaging/discord-shared-chat-handler.js";
 import { parseDiscordIdAllowlist } from "../integrations/messaging/discord-allowlist.js";
 import { createTelegramMessagingRuntime } from "../integrations/messaging/telegram-runtime.js";
+import { ArmyService } from "../army/army-service.js";
+import { FileArmyRepository } from "../army/file-army-repository.js";
+import { ArmyRunService } from "../army/army-run-service.js";
+import { FileArmyRunRepository } from "../army/file-army-run-repository.js";
 
 const processStartedAt = Date.now();
 const workspace = path.resolve(process.env.SOFIA_WORKSPACE ?? process.cwd());
@@ -21,6 +25,14 @@ const runStoreDirectory = path.resolve(
 );
 mkdirSync(runStoreDirectory, { recursive: true, mode: 0o700 });
 const deps = await createSofiaAgentDependenciesWithSessions(workspace);
+const armyService = new ArmyService(new FileArmyRepository(path.resolve(
+  process.env.SOFIA_ARMY_STORE_DIR ?? path.join(workspace, ".sofia", "armies"),
+)));
+const armyRunService = deps.jobRuntime ? new ArmyRunService(
+  armyService,
+  new FileArmyRunRepository(path.resolve(process.env.SOFIA_ARMY_RUN_STORE_DIR ?? path.join(workspace, ".sofia", "army-runs"))),
+  deps.jobRuntime,
+) : undefined;
 // Telegram is an optional, explicitly enabled bridge into the existing Sofia API/Core.
 const telegramRuntime = createTelegramMessagingRuntime(process.env, workspace);
 
@@ -210,7 +222,7 @@ const server = createSofiaApi(deps, {
   runStore: new FileRunRecordStore(runStoreDirectory),
   usageStorePath: path.join(workspace, ".sofia", "api-usage.json"),
   ...(discordTransport ? { discordInteractionRoute: { transport: discordTransport } } : {}),
-});
+}, { service: armyService, ...(armyRunService ? { runs: armyRunService } : {}) });
 const port = Number(process.env.PORT ?? 3000);
 if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error("Invalid PORT.");
 server.on("close", () => {
@@ -219,6 +231,9 @@ server.on("close", () => {
 });
 server.listen(port, "0.0.0.0", () => {
   console.log("Sofia Agent API listening on port " + port);
+  void armyRunService?.recover().catch((error) => {
+    console.error("Army run recovery failed:", error instanceof Error ? error.name : "UnknownError");
+  });
   void telegramRuntime?.start().catch((error) => {
     console.error("Telegram integration failed to start:", error instanceof Error ? error.name : "UnknownError");
   });

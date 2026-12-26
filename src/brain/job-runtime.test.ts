@@ -997,3 +997,31 @@ test("DurableJobRuntime preserves the selected model route on submitted jobs", a
   assert.equal(current?.modelRouteId, "coding");
   assert.equal(current?.status, "completed");
 });
+
+test("DurableJobRuntime re-dispatches a persisted queued job without a checkpoint", async () => {
+  const namespace = "job-runtime-queued-recovery-" + randomUUID();
+  const id = randomUUID();
+  const stateFile = path.join(os.tmpdir(), "sofia-agents-jobs", createHash("sha256").update(namespace).digest("hex") + ".json");
+  await mkdir(path.dirname(stateFile), { recursive: true });
+  const now = new Date().toISOString();
+  await writeFile(stateFile, JSON.stringify([{
+    id, status: "queued", createdAt: now, updatedAt: now,
+    task: "recover a queued job", notificationDelivered: false,
+  }]), "utf8");
+  let calls = 0;
+  const runtime = new DurableJobRuntime(() => ({
+    run: async ({ task }: { task: string }) => {
+      calls += 1;
+      assert.equal(task, "recover a queued job");
+      return { completed: true, state: "completed", summary: "recovered" };
+    },
+  } as unknown as SofiaBrain), undefined, namespace);
+  try {
+    const resumed = await runtime.resume(id);
+    assert.equal(resumed.status, "completed");
+    assert.equal(calls, 1);
+    assert.equal((await runtime.get(id))?.status, "completed");
+  } finally {
+    await rm(stateFile, { force: true });
+  }
+});
