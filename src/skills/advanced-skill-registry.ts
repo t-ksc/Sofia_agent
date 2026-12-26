@@ -18,6 +18,7 @@ import { registerVerifiedCodingPlanningSkills } from "./coding-planning-handlers
 import { registerVerifiedPlanningAnalysisSkills } from "./planning-analysis-handlers.js";
 import { registerVerifiedSecurityCoordinationSkills } from "./security-coordination-handlers.js";
 import { registerVerifiedRemainingDomainSkills } from "./remaining-domain-handlers.js";
+import { registerVerifiedAdvancedAnalysisSkills } from "./advanced-analysis-handlers.js";
 
 export interface AdvancedSkillRegistryOptions {
   /** Enables the verified project-memory retrieval skill when supplied. */
@@ -54,6 +55,7 @@ export function createAdvancedSkillRegistry(
   registerVerifiedPlanningAnalysisSkills(registry);
   registerVerifiedSecurityCoordinationSkills(registry);
   registerVerifiedRemainingDomainSkills(registry);
+  registerVerifiedAdvancedAnalysisSkills(registry);
 
   return registry;
 }
