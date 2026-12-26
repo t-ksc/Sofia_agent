@@ -34,3 +34,19 @@ This commit adds the typed registry, adapter contract, discovery/invocation chec
 - Never log raw media, prompts containing secrets, API keys, or signed URLs.
 - Record selected model/provider and outcome for diagnostics.
 - Fallback only to a model whose declared modalities and task support match; never silently downgrade a required capability.
+
+## Built-in OpenAI-compatible specialist adapter
+
+`OpenAISpecialistModelAdapter` implements these concrete protocol mappings:
+
+| Task | Endpoint | Input | Output |
+|---|---|---|---|
+| Image understanding / OCR | `/chat/completions` | Prompt + image bytes/MIME type | Text |
+| Speech-to-text | `/audio/transcriptions` | Audio bytes/MIME type | Transcript |
+| Text-to-speech | `/audio/speech` | Text + optional voice | Audio bytes/MIME type |
+| Embeddings | `/embeddings` | Text or text array | Vector array |
+| Image generation | `/images/generations` | Prompt | Base64 image |
+
+Construct the adapter on the server with a provider ID, API-root URL, and secret API key. Register it with `ModelRegistry.registerAdapter`, then register descriptors using the same provider ID. The adapter validates input shapes, MIME families, HTTP status, and response structures. It accepts an injected `fetcher` for deterministic tests.
+
+This adapter is not a universal standard: endpoints and payload formats vary across providers. Use a provider-specific adapter for incompatible APIs. Video, reranking, spatial/action models, and direct public-API/Brain media ingestion are not implemented by this adapter yet. The host must call the registry from a trusted server-side workflow; do not expose direct arbitrary model invocation to unauthenticated clients.
