@@ -66,6 +66,12 @@ class ArmyMatchRequest(BaseModel):
     task_type: str = Field(min_length=1, max_length=100, pattern=r"^[\w][\w .-]*$")
 
 
+
+class JobReconciliationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    confirmed_no_side_effect: bool
+    reconciliation_note: str = Field(min_length=12, max_length=2_000)
+
 class JobSubmitRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     task: str = Field(min_length=1, max_length=20_000)
@@ -879,6 +885,40 @@ def create_app(
     ) -> dict[str, Any]:
         principal_id = authenticated_principal(authorization)
         return {"jobs": await get_store().list(principal_id=principal_id, limit=limit)}
+
+    @application.get("/v1/jobs/{job_id}/attempts", tags=["jobs"])
+    async def get_job_attempts(
+        job_id: str,
+        authorization: str | None = Header(default=None),
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> dict[str, Any]:
+        principal_id = authenticated_principal(authorization)
+        await owned_job(job_id, principal_id)
+        return {"job_id": job_id, "attempts": await get_store().get_attempts(
+            job_id, principal_id=principal_id, limit=limit,
+        )}
+
+    @application.post("/v1/jobs/{job_id}/reconcile", tags=["jobs"])
+    async def reconcile_job(
+        job_id: str,
+        body: JobReconciliationRequest,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        """Owner-confirmed recovery for interrupted jobs with uncertain outcomes."""
+        principal_id = authenticated_principal(authorization)
+        await owned_job(job_id, principal_id)
+        active_store = get_store()
+        try:
+            changed = await active_store.requeue_after_reconciliation(
+                job_id, principal_id=principal_id,
+                confirmed_no_side_effect=body.confirmed_no_side_effect,
+                reconciliation_note=body.reconciliation_note,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        if not changed:
+            raise HTTPException(status_code=409, detail="Job is not awaiting eligible reconciliation")
+        return await active_store.get_owned(job_id, principal_id=principal_id)
 
     @application.get("/v1/jobs/{job_id}", tags=["jobs"])
     async def get_job(
