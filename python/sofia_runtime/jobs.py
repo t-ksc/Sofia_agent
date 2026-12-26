@@ -173,8 +173,8 @@ class SQLiteJobStore:
             raise KeyError(job_id)
         value = dict(row)
         value["payload"] = json.loads(value.pop("payload_json"))
-        value["result"] = json.loads(value.pop("result_json")) if value["result_json"] else None
-        value.pop("result_json")
+        raw_result = value.pop("result_json")
+        value["result"] = json.loads(raw_result) if raw_result else None
         return value
 
     def get_owned_sync(self, job_id: str, *, principal_id: str) -> dict[str, Any]:
@@ -188,8 +188,8 @@ class SQLiteJobStore:
             raise KeyError(job_id)
         value = dict(row)
         value["payload"] = json.loads(value.pop("payload_json"))
-        value["result"] = json.loads(value.pop("result_json")) if value["result_json"] else None
-        value.pop("result_json")
+        raw_result = value.pop("result_json")
+        value["result"] = json.loads(raw_result) if raw_result else None
         return value
 
     async def get_owned(self, job_id: str, *, principal_id: str) -> dict[str, Any]:

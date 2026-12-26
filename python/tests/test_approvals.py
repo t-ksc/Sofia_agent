@@ -12,7 +12,7 @@ def test_approval_is_bound_to_owner_and_consumed_once(tmp_path):
         pending = asyncio.create_task(store.request(
             principal_id="owner", tool="workspace.write_file",
             input_hash="a" * 64, input_preview={"path": "src/main.py", "content": "safe"},
-            effects=(ToolEffect.WRITE,),
+            effects=(ToolEffect.WRITE,), run_id="run-1",
         ))
         deadline = time.monotonic() + 1
         requests = []
@@ -36,7 +36,7 @@ def test_approval_expires_without_implicit_approval(tmp_path):
     result = asyncio.run(store.request(
         principal_id="owner", tool="workspace.write_file",
         input_hash="b" * 64, input_preview={"path": "x"},
-        effects=(ToolEffect.WRITE,),
+        effects=(ToolEffect.WRITE,), run_id="run-expire",
     ))
     assert result is False
 
@@ -46,5 +46,5 @@ def test_approval_requires_principal(tmp_path):
     assert asyncio.run(store.request(
         principal_id=None, tool="workspace.write_file",
         input_hash="c" * 64, input_preview={},
-        effects=(ToolEffect.WRITE,),
+        effects=(ToolEffect.WRITE,), run_id="run-principal",
     )) is False

@@ -9,7 +9,10 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Mapping, Protocol, Sequence
 
-from .security import ExecutionPolicy, ToolEffect, assert_tool_allowed, effective_tool_effects
+from .security import (
+    ExecutionPolicy, ToolEffect, assert_network_hosts_allowed, assert_tool_allowed,
+    effective_tool_effects,
+)
 
 
 @dataclass(slots=True)
@@ -100,7 +103,8 @@ def validate_tool_input(schema: Mapping[str, Any], value: Any, path: str = "$") 
 class ApprovalHandler(Protocol):
     async def request(self, *, principal_id: str | None, tool: str, input_hash: str,
                       input_preview: Mapping[str, Any],
-                      effects: tuple[ToolEffect, ...]) -> bool: ...
+                      effects: tuple[ToolEffect, ...],
+                      run_id: str = "") -> bool: ...
 
 
 class AuditSink(Protocol):
@@ -147,12 +151,19 @@ class RegistryToolGateway:
             permission = assert_tool_allowed(self.policy, name, effects)
             frozen_input = copy.deepcopy(dict(raw_input))
             validate_tool_input(tool.input_schema, frozen_input)
+            assert_network_hosts_allowed(self.policy, name, frozen_input, effects)
             input_hash = hashlib.sha256(json.dumps(
                 frozen_input, sort_keys=True, separators=(",", ":"), default=str
             ).encode()).hexdigest()
+            scoped_browser_read = name in {
+                "browser.open", "browser.goto", "browser.navigate", "browser.observe",
+                "browser.screenshot", "browser.close",
+            } and not any(effect in effects for effect in (ToolEffect.SHELL, ToolEffect.DESTRUCTIVE))
             requires_approval = permission.require_approval or any(
-                e in effects for e in (ToolEffect.WRITE, ToolEffect.SHELL, ToolEffect.DESTRUCTIVE)
+                e in effects for e in (ToolEffect.WRITE, ToolEffect.SHELL, ToolEffect.DESTRUCTIVE, ToolEffect.NETWORK)
             )
+            if scoped_browser_read:
+                requires_approval = permission.require_approval
             if requires_approval:
                 if self.approval is None:
                     raise PermissionError(f"Approval denied or unavailable for tool: {name}")
@@ -160,6 +171,7 @@ class RegistryToolGateway:
                     principal_id=context.principal_id, tool=name,
                     input_hash=input_hash, input_preview=frozen_input,
                     effects=effects, cancelled=context.cancelled,
+                    run_id=context.run_id,
                 )
                 if not approved:
                     raise PermissionError(f"Approval denied or unavailable for tool: {name}")
@@ -220,12 +232,12 @@ class RegistryToolGateway:
     async def _request_approval(self, *, principal_id: str | None, tool: str,
                                input_hash: str, input_preview: Mapping[str, Any],
                                effects: tuple[ToolEffect, ...],
-                               cancelled: asyncio.Event) -> bool:
+                               cancelled: asyncio.Event, run_id: str) -> bool:
         if cancelled.is_set():
             raise asyncio.CancelledError("Approval wait cancelled")
         approval_task = asyncio.create_task(self.approval.request(
             principal_id=principal_id, tool=tool, input_hash=input_hash,
-            input_preview=input_preview, effects=effects,
+            input_preview=input_preview, effects=effects, run_id=run_id,
         ))
         cancellation_task = asyncio.create_task(cancelled.wait())
         try:
