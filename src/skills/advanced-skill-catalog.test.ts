@@ -8,18 +8,19 @@ import {
   validateAdvancedSkillCatalog,
 } from "./advanced-skill-catalog.js";
 
-test("advanced catalog contains exactly 100 unique skill IDs", () => {
-  assert.equal(ADVANCED_SKILL_COUNT, 100);
-  assert.equal(ADVANCED_SKILLS.length, 100);
-  assert.equal(new Set(ADVANCED_SKILLS.map((skill) => skill.id)).size, 100);
+test("advanced catalog contains 105 unique skill IDs including advanced analysis", () => {
+  assert.equal(ADVANCED_SKILL_COUNT, 105);
+  assert.equal(ADVANCED_SKILLS.length, 105);
+  assert.equal(new Set(ADVANCED_SKILLS.map((skill) => skill.id)).size, 105);
   assert.deepEqual(validateAdvancedSkillCatalog(), []);
 });
 
-test("catalog contains ten domains with ten skills each", () => {
+test("catalog contains ten established domains and five advanced analysis skills", () => {
   const categories = new Set(ADVANCED_SKILLS.map((skill) => skill.category));
-  assert.equal(categories.size, 10);
+  assert.equal(categories.size, 11);
   for (const category of categories) {
-    assert.equal(listAdvancedSkillsByCategory(category).length, 10, category);
+    const expected = category === "Advanced Analysis & Decision Intelligence" ? 5 : 10;
+    assert.equal(listAdvancedSkillsByCategory(category).length, expected, category);
   }
 });
 
@@ -36,6 +37,7 @@ test("privileged skills require approval and only tested core handlers are verif
     "conversation.02", "conversation.04", "conversation.05", "conversation.09",
     "coding.03", "testing.01", "testing.05", "testing.08", "testing.09",
     "tools.02", "research.01", "research.03", "research.05", "research.08",
+    "analysis.01", "analysis.02", "analysis.03", "analysis.04", "analysis.05",
     "tools.03", "workflow.01", "workflow.06", "workflow.09", "workflow.10",
     "evolution.01", "evolution.03", "evolution.04", "evolution.06", "evolution.09",
     "agents.01", "agents.02", "agents.05", "agents.06", "agents.08",
