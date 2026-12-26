@@ -8,7 +8,7 @@ import type { RunStore } from "./run-store.js";
 import { sofiaStateDirectory } from "../platform/state-directory.js";
 import { redactSecrets } from "../security/guard.js";
 
-export type JobStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
+export type JobStatus = "queued" | "running" | "reconciling" | "completed" | "failed" | "cancelled";
 export interface JobRecord {
   id: string;
   status: JobStatus;
@@ -51,6 +51,25 @@ async function renameStateFile(source: string, destination: string): Promise<voi
 }
 
 function isJobCancelled(record: JobRecord): boolean { return record.status === "cancelled"; }
+
+function hasUnresolvedSideEffects(record: JobRecord): boolean {
+  return (record.snapshot?.inFlightStepIds?.length ?? 0) > 0;
+}
+
+function unsuccessfulJobStatus(record: JobRecord, aborted: boolean): JobStatus {
+  if (aborted || isJobCancelled(record)) return "cancelled";
+  return hasUnresolvedSideEffects(record) ? "reconciling" : "failed";
+}
+
+function unsuccessfulJobError(record: JobRecord, fallback: string): string {
+  if (!hasUnresolvedSideEffects(record)) return fallback;
+  const steps = record.snapshot?.inFlightStepIds?.join(", ") ?? "";
+  return (
+    "Uncertain side effects require reconciliation before this job can continue" +
+    (steps ? " (" + steps + ")" : "") +
+    ". Automatic retry is blocked. " + fallback
+  ).slice(0, 6000);
+}
 
 function redactJobRecord(record: JobRecord): JobRecord {
   return {
@@ -343,9 +362,11 @@ class FileJobStateStore {
       if (!record || record.status !== "running") return record ? { ...record } : undefined;
       const expires = record.leaseExpiresAt ? Date.parse(record.leaseExpiresAt) : 0;
       if (Number.isFinite(expires) && expires > Date.now()) return { ...record };
-      record.status = "failed";
+      record.status = hasUnresolvedSideEffects(record) ? "reconciling" : "failed";
       record.error = record.snapshot
-        ? "Job lease expired after a worker stopped heartbeating; resume it from the saved snapshot."
+        ? (record.status === "reconciling"
+          ? "Job lease expired while a tool outcome was still unconfirmed; reconcile the saved snapshot before any retry."
+          : "Job lease expired after a worker stopped heartbeating; resume it from the saved snapshot.")
         : "Job lease expired before a resumable snapshot was saved.";
       record.leaseOwnerToken = undefined;
       record.leaseExpiresAt = undefined;
@@ -362,6 +383,7 @@ class FileJobStateStore {
       if (!record || record.status === "completed" || record.status === "failed" || record.status === "cancelled") {
         return undefined;
       }
+      // reconciling jobs are idle but not terminal; cancellation remains allowed.
       record.status = "cancelled";
       record.error ??= "Job cancelled by caller.";
       record.updatedAt = new Date().toISOString();
@@ -523,6 +545,8 @@ export class DurableJobRuntime implements JobRuntime {
       // A terminal status may be persisted just before the previous worker's finally block
       // removes its controller. Only the canonical status determines whether resume is blocked.
       if (record.status === "running") throw new Error("Job is already running");
+      // reconciling jobs resume only through Brain snapshot reconciliation; the
+      // original in-flight tool call is never replayed by the job runtime.
       // A resumed job needs a fresh completion notice; do not inherit the prior
       // attempt's delivery marker if this attempt later finishes after a restart.
       record.notificationDelivered = false;
@@ -635,8 +659,10 @@ export class DurableJobRuntime implements JobRuntime {
         record.result = undefined;
       } else {
         record.result = result;
-        record.status = result.completed ? "completed" : "failed";
-        if (!result.completed) {
+        if (result.completed) {
+          record.status = "completed";
+          record.error = undefined;
+        } else {
           // A Brain can return a structured failed CompletionReport instead of
           // throwing. Preserve its diagnosis; otherwise Discord/API callers only
           // see the generic "Sofia job failed." fallback and cannot troubleshoot.
@@ -648,22 +674,23 @@ export class DurableJobRuntime implements JobRuntime {
             ),
           ].map((item) => String(item ?? "").trim()).filter(Boolean);
           const detail = [...new Set(diagnostics)].join("\\n").slice(0, 6000);
-          record.error = detail || (
+          const fallback = detail || (
             "Brain returned an unsuccessful result (state=" + result.state +
             ", steps=" + result.usage.steps +
             ", toolCalls=" + result.usage.toolCalls +
             ", modelCalls=" + result.usage.modelCalls + ")."
           );
-        } else {
-          record.error = undefined;
+          record.status = unsuccessfulJobStatus(record, false);
+          record.error = unsuccessfulJobError(record, fallback);
         }
       }
       record.updatedAt = new Date().toISOString();
       await this.state.save(record);
     } catch (error) {
       if (record.status !== "cancelled") {
-        record.error = error instanceof Error ? error.message : String(error);
-        record.status = controller.signal.aborted ? "cancelled" : "failed";
+        const fallback = error instanceof Error ? error.message : String(error);
+        record.status = unsuccessfulJobStatus(record, controller.signal.aborted);
+        record.error = record.status === "reconciling" ? unsuccessfulJobError(record, fallback) : fallback;
         record.updatedAt = new Date().toISOString();
       }
       await this.state.save(record);

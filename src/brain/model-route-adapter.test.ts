@@ -235,3 +235,136 @@ test("Brain gateway falls back to a different approved route after malformed JSO
   assert.equal(budget.snapshot().stopped, false);
   assert.equal(budget.snapshot().unmeteredCalls, 0);
 });
+
+const adapterRoute: ModelRoute = {
+  id: "fixture-route",
+  capabilities: ["reasoning"],
+  costWeight: 1,
+  latencyWeight: 1,
+  qualityWeight: 1,
+  healthy: true,
+};
+
+async function invokeAdapter(response: {
+  text: string;
+  finishReason?: string;
+  toolCalls?: Array<{ id: string; name: string; input: Record<string, unknown> }>;
+}) {
+  const provider = {
+    async generate() {
+      return { ...response, usage: { inputTokens: 9, outputTokens: 4 } };
+    },
+  } as unknown as ModelProvider;
+  const route = createInternalRoute({ modelProvider: provider, route: adapterRoute });
+  const prepared = route.prepare({
+    core: {
+      instructions: "Return JSON",
+      task: "Open a website",
+      acceptanceCriteria: [],
+      state: { phase: "plan" },
+      toolSchemas: [],
+    },
+    evidence: [],
+  });
+  return prepared.invoke({
+    signal: AbortSignal.timeout(5_000),
+    maxOutputTokens: 256,
+    requestId: "fixture",
+    maxAttempts: 1,
+  });
+}
+
+test("internal route accepts valid structured JSON", async () => {
+  const result = await invokeAdapter({
+    text: JSON.stringify({ strategy: "initial", reason: "open", steps: [] }),
+  });
+  assert.deepEqual(result.value, { strategy: "initial", reason: "open", steps: [] });
+});
+
+test("internal route accepts wrapped JSON after prose and fences", async () => {
+  const fence = String.fromCharCode(96).repeat(3);
+  const result = await invokeAdapter({
+    text: "Reasoning first.\n" + fence + "json\n{\"objective\":\"open website\",\"risk\":\"low\"}\n" + fence,
+  });
+  assert.deepEqual(result.value, { objective: "open website", risk: "low" });
+});
+
+test("internal route classifies non-JSON output as provider_invalid_response", async () => {
+  await assert.rejects(
+    invokeAdapter({ text: "I cannot produce JSON for this request." }),
+    (error: unknown) => error instanceof MeteredProviderError && error.safeReason === "provider_invalid_response",
+  );
+});
+
+test("internal route refuses truncated nested JSON instead of salvaging an inner object", async () => {
+  await assert.rejects(
+    invokeAdapter({ text: '{"objective":"open website","meta":{"ok":true}' }),
+    (error: unknown) => error instanceof MeteredProviderError && error.safeReason === "provider_output_truncated",
+  );
+});
+
+test("internal route normalizes a single Brain-shaped native tool call", async () => {
+  const result = await invokeAdapter({
+    text: "",
+    toolCalls: [{
+      id: "call-1",
+      name: "submit_plan",
+      input: { strategy: "initial", reason: "native", steps: [{ id: "one" }] },
+    }],
+  });
+  assert.deepEqual(result.value, { strategy: "initial", reason: "native", steps: [{ id: "one" }] });
+});
+
+test("internal route does not treat a native browser.navigate call as Brain JSON", async () => {
+  await assert.rejects(
+    invokeAdapter({
+      text: "",
+      toolCalls: [{
+        id: "call-nav",
+        name: "browser.navigate",
+        input: { pageId: "page-1", url: "https://example.com/" },
+      }],
+    }),
+    (error: unknown) => error instanceof MeteredProviderError && error.safeReason === "provider_invalid_response",
+  );
+});
+
+test("internal route prefers valid JSON text over native tool calls", async () => {
+  const result = await invokeAdapter({
+    text: JSON.stringify({ objective: "from text", risk: "low" }),
+    toolCalls: [{
+      id: "call-nav",
+      name: "browser.navigate",
+      input: { pageId: "page-1", url: "https://example.com/" },
+    }],
+  });
+  assert.deepEqual(result.value, { objective: "from text", risk: "low" });
+});
+
+test("internal route preserves provider authentication failures", async () => {
+  const provider = {
+    async generate() {
+      throw new Error("Model gateway request failed (401): type=invalid_api_key");
+    },
+  } as unknown as ModelProvider;
+  const route = createInternalRoute({ modelProvider: provider, route: adapterRoute });
+  const prepared = route.prepare({
+    core: {
+      instructions: "Return JSON",
+      task: "Open a website",
+      acceptanceCriteria: [],
+      state: { phase: "plan" },
+      toolSchemas: [],
+    },
+    evidence: [],
+  });
+  await assert.rejects(
+    prepared.invoke({
+      signal: AbortSignal.timeout(5_000),
+      maxOutputTokens: 256,
+      requestId: "auth-failure",
+      maxAttempts: 1,
+    }),
+    /Model gateway request failed \(401\)/,
+  );
+});

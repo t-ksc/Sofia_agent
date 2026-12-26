@@ -3,7 +3,7 @@ import { containsPromptInjection, redactSecrets } from "../../security/guard.js"
 
 export interface DiscordDurableJobResult {
   id: string;
-  status: "completed" | "failed" | "cancelled";
+  status: "completed" | "failed" | "cancelled" | "reconciling";
   summary: string;
 }
 
@@ -79,7 +79,13 @@ export async function waitForDiscordTask(
   return {
     id: current.id,
     status: current.status,
-    summary: summary || (current.status === "cancelled" ? "Sofia job was cancelled." : "Sofia job failed without a diagnostic report. Check the job record and runtime logs."),
+    summary: summary || (
+      current.status === "cancelled"
+        ? "Sofia job was cancelled."
+        : current.status === "reconciling"
+          ? "Sofia job requires side-effect reconciliation before it can continue. Automatic retry is blocked."
+          : "Sofia job failed without a diagnostic report. Check the job record and runtime logs."
+    ),
   };
 }
 

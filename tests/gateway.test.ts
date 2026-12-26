@@ -86,7 +86,13 @@ test("gateway enforces one timeout budget across the provider request", async ()
     return new Promise<Response>((_resolve, reject) => {
       const signal = init?.signal;
       if (!signal) return reject(new Error("missing request signal"));
-      const onAbort = () => reject(signal.reason ?? new Error("aborted"));
+      // Keep a referenced timer so AbortSignal.timeout can fire before the
+      // test runner decides the event loop is idle.
+      const keepAlive = setTimeout(() => reject(new Error("timeout budget exceeded")), 1_000);
+      const onAbort = () => {
+        clearTimeout(keepAlive);
+        reject(signal.reason ?? new Error("aborted"));
+      };
       if (signal.aborted) onAbort();
       else signal.addEventListener("abort", onAbort, { once: true });
     });

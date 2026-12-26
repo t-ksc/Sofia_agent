@@ -137,6 +137,7 @@ it("shared tool-effect classification marks privileged actions consistently", ()
   assert.deepEqual(classifyToolEffects("workspace.write_file"), ["write"]);
   assert.deepEqual(classifyToolEffects("browser.open"), ["browser"]);
   assert.deepEqual(classifyToolEffects("browser.goto"), ["browser", "read"]);
+  assert.deepEqual(classifyToolEffects("browser.navigate"), ["browser", "read"]);
   assert.deepEqual(classifyToolEffects("browser.click"), ["browser"]);
   assert.deepEqual(classifyToolEffects("browser.type"), ["browser"]);
   const pageAction = assessAction(

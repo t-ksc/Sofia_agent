@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { ExecutionPolicy } from "../security/policy.js";
 import type { WorkspaceRuntime } from "../platform/runtime.js";
-import { validateToolInput, type ToolRegistry } from "../tools/types.js";
+import { canonicalToolName, validateToolInput, type ToolRegistry } from "../tools/types.js";
 import { effectiveToolEffects, toolPermission, riskRank } from "../security/policy.js";
 import { assessAction, redactSecrets, type RiskLevel } from "../security/guard.js";
 import { issueCapability, verifyCapability } from "../security/capability.js";
@@ -34,7 +34,11 @@ export class RegistryToolGateway implements ToolGateway {
     private readonly audit?:SecurityAuditSink,
   ){this.checkpoints=checkpoints??new RuntimeCheckpointManager(dependencies.runtime);}
   listTools(){return this.dependencies.tools.list().map((tool)=>({name:tool.name,description:tool.description,effects:effectiveToolEffects(tool.name,tool.effects)}));}
-  describe(name:string){const tool=this.dependencies.tools.get(name);if(!tool)return undefined;return{effects:effectiveToolEffects(name,tool.effects)};}
+  describe(name:string){
+    const tool=this.dependencies.tools.get(name) ?? this.dependencies.tools.get(canonicalToolName(name));
+    if(!tool)return undefined;
+    return{effects:effectiveToolEffects(name,tool.effects)};
+  }
 
   async execute(call:ToolCall,context:ToolExecutionContext):Promise<ToolResult>{
     // Bind the approval hash and actual execution to one immutable input snapshot.
@@ -45,7 +49,7 @@ export class RegistryToolGateway implements ToolGateway {
     const descriptor=this.describe(call.tool);
     const evidenceId=randomUUID();
     if(!descriptor)return{ok:false,outcome:"not_started",data:null,evidenceId,error:{category:"tool_error",message:`Unknown tool: ${call.tool}`}};
-    const registeredTool=this.dependencies.tools.get(call.tool);
+    const registeredTool=this.dependencies.tools.get(call.tool) ?? this.dependencies.tools.get(canonicalToolName(call.tool));
     if(!registeredTool)return{ok:false,outcome:"not_started",data:null,evidenceId,error:{category:"tool_error",message:"Tool disappeared during execution."}};
     try {
       validateToolInput(registeredTool.inputSchema, input);
@@ -54,9 +58,11 @@ export class RegistryToolGateway implements ToolGateway {
       return{ok:false,outcome:"not_started",data:null,evidenceId,error:{category:"tool_error",message:`Invalid input for ${call.tool}: ${detail}`}};
     }
     if(!this.policy.allowTools)return{ok:false,outcome:"not_started",data:null,evidenceId,error:{category:"permission_error",message:"Tool execution is disabled by policy."}};
+    const canonicalName=canonicalToolName(call.tool);
     const permission=toolPermission(this.policy,call.tool,descriptor.effects);
-    if(permission.allow===false)return{ok:false,outcome:"not_started",data:null,evidenceId,error:{category:"permission_error",message:`Tool execution is disabled by policy: ${call.tool}`}};
-    let assessment;
+    const canonicalPermission=canonicalName===call.tool?permission:toolPermission(this.policy,canonicalName,descriptor.effects);
+    if(permission.allow===false||canonicalPermission.allow===false)return{ok:false,outcome:"not_started",data:null,evidenceId,error:{category:"permission_error",message:`Tool execution is disabled by policy: ${call.tool}`}};
+    let assessment: ReturnType<typeof assessAction>;
     try {
       assessment=assessAction({runId:context.runId,principalId:context.principalId,toolName:call.tool,input:input,effects:descriptor.effects},this.policy.blockedPaths,this.policy.allowedHosts);
     } catch (error) {
@@ -93,6 +99,7 @@ export class RegistryToolGateway implements ToolGateway {
       && descriptor.effects[0] === "shell"
       && ["typecheck", "test", "build"].includes(String(input.kind));
     const requiresApproval = permission.requireApproval === true
+      || canonicalPermission.requireApproval === true
       || (assessment.requireApproval && !(scopedWorkspaceWrite && assessment.risk === "medium") && !scopedBrowserRead && !scopedProjectVerification)
       || descriptor.effects.some((effect) => (effect === "shell" && !scopedProjectVerification) || effect === "destructive" || (effect === "browser" && !scopedBrowserRead));
     const capabilitySecret=this.policy.capabilitySecret;

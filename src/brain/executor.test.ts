@@ -1118,6 +1118,60 @@ test("Brain reconciles browser navigation when the gateway returns an explicit f
   assert.equal(report.completed, true, report.summary);
 });
 
+test("Brain reconciles browser.navigate when the gateway returns an explicit failed result", async () => {
+  const tools = makeTools();
+  const target = "https://example.com/";
+  let observed = 0;
+  let navigations = 0;
+  tools.listTools = () => [
+    { name: "browser.navigate", description: "Navigate", effects: ["browser", "read"] as const },
+    { name: "browser.observe", description: "Observe", effects: ["read"] as const },
+  ];
+  tools.describe = (name) => name === "browser.navigate"
+    ? { effects: ["browser", "read"] }
+    : name === "browser.observe" ? { effects: ["read"] } : undefined;
+  tools.execute = async (call) => {
+    if (call.tool === "browser.navigate") {
+      navigations += 1;
+      return {
+        ok: false,
+        outcome: "uncertain",
+        data: null,
+        evidenceId: "navigate-failed-ack",
+        error: { category: "network_error", message: "Navigation acknowledgement timed out" },
+      };
+    }
+    if (call.tool === "browser.observe") {
+      observed += 1;
+      return { ok: true, data: { url: target, title: "Example Domain" }, evidenceId: "observe-confirmed" };
+    }
+    return { ok: false, data: null, evidenceId: "unknown", error: { category: "tool_error", message: "unknown" } };
+  };
+  const brain = createSofiaBrain({
+    dependencies: { reasoner: makeReasoner(), tools, allowShell: false, allowNetwork: true, onRunSnapshot() {} },
+    limits: { maxSteps: 4, maxToolCalls: 10, maxReplans: 1, maxModelCalls: 4, maxTokens: 1000, maxContextTokens: 500, maxOutputTokens: 100, timeoutMs: 5000 },
+  });
+  const report = await brain.run({
+    task: "Open the example website",
+    plan: {
+      strategy: "initial",
+      reason: "Navigate and verify the current page.",
+      steps: [{ id: "goto-example", objective: "Open example.com", dependencies: [], call: { tool: "browser.navigate", input: { page_id: "page-1", url: target } } }],
+    },
+    acceptanceCriteria: [{
+      id: "page-open",
+      description: "The browser is on example.com",
+      probe: { tool: "browser.observe", input: { pageId: "page-1" } },
+      evaluate(data) {
+        return { passed: !!data && typeof data === "object" && (data as { url?: string }).url === target, detail: "Browser URL matches requested destination." };
+      },
+    }],
+  });
+  assert.equal(navigations, 1, "uncertain browser.navigate must not be replayed");
+  assert.equal(observed, 2, "reconciliation observe plus acceptance-criterion observe");
+  assert.equal(report.completed, true, report.summary);
+});
+
 test("Brain reconciles browser navigation when the plan uses snake-case page_id", async () => {
   const tools = makeTools();
   const target = "https://example.com/";
@@ -1367,4 +1421,54 @@ test("Brain safely retries a persisted read-only tool after resume", async () =>
   });
   assert.equal(report.completed, true, report.summary);
   assert.equal(reads, 2, "one safe retry plus one independent verification read");
+});
+
+test("Brain does not complete a coding task whose read-only plan produced no file changes", async () => {
+  const tools = makeTools();
+  tools.changedFiles = async () => [];
+  tools.execute = async (call) => {
+    if (call.tool === "workspace.list_files") {
+      return { ok: true, outcome: "completed", data: ["hello.txt"], evidenceId: "listed" };
+    }
+    if (call.tool === "git.diff") {
+      return { ok: true, outcome: "completed", data: { diff: "" }, evidenceId: "diff" };
+    }
+    return { ok: false, outcome: "not_started", data: null, evidenceId: "unknown", error: { category: "tool_error", message: "unknown" } };
+  };
+  const brain = createSofiaBrain({
+    dependencies: { reasoner: makeReasoner(), tools, allowShell: false, allowNetwork: false, onRunSnapshot() {} },
+    limits: { maxSteps: 4, maxToolCalls: 10, maxReplans: 1, maxModelCalls: 4, maxTokens: 1000, maxContextTokens: 500, maxOutputTokens: 100, timeoutMs: 5000 },
+  });
+  const report = await brain.run({
+    task: "Implement the requested code change",
+    understanding: {
+      objective: "Implement the requested code change",
+      constraints: [],
+      assumptions: [],
+      requiredCapabilities: ["coding"],
+      requiredTools: ["workspace.list_files"],
+      risk: "low",
+      successCriteria: ["The workspace was inspected"],
+      ambiguities: [],
+    },
+    plan: {
+      strategy: "initial",
+      reason: "Inspect the workspace without editing files.",
+      steps: [{
+        id: "inspect",
+        objective: "List files",
+        dependencies: [],
+        call: { tool: "workspace.list_files", input: { path: "." } },
+      }],
+    },
+    acceptanceCriteria: [{
+      id: "inspected",
+      description: "The workspace was inspected",
+      probe: { tool: "workspace.list_files", input: { path: "." } },
+      evaluate(data) {
+        return { passed: Array.isArray(data) && data.includes("hello.txt"), detail: "hello.txt is present." };
+      },
+    }],
+  });
+  assert.equal(report.completed, false, report.summary);
 });

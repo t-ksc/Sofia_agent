@@ -31,7 +31,7 @@ export interface SofiaModelList {
   models: SofiaModelOption[];
 }
 
-export type SofiaRunStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
+export type SofiaRunStatus = "queued" | "running" | "reconciling" | "completed" | "failed" | "cancelled";
 
 export interface SofiaRunResponse {
   id: string;
@@ -238,7 +238,7 @@ export class SofiaClient {
       if (options.signal?.aborted) throw abortError(options.signal);
       try {
         const run = await fetchStatus();
-        if (run.status === "completed" || run.status === "failed" || run.status === "cancelled") return run;
+        if (run.status === "completed" || run.status === "failed" || run.status === "cancelled" || run.status === "reconciling") return run;
         lastTransientError = undefined;
         interval = initialInterval;
       } catch (error) {

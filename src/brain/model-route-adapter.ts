@@ -1,4 +1,4 @@
-import type { ModelProvider, ModelRequest, ModelRoute, TaskKind } from "../models/types.js";
+import type { ModelProvider, ModelRequest, ModelResponse, ModelRoute, TaskKind } from "../models/types.js";
 import { MeteredProviderError, type InternalRoute, type PackedPrompt, type PreparedCall, type ProviderReply } from "./token-aware-gateway.js";
 
 /**
@@ -38,35 +38,61 @@ function parsePhase(prompt: PackedPrompt): string {
   return "implement";
 }
 
+class TruncatedStructuredOutputError extends Error {
+  constructor() {
+    super("Model returned truncated Brain output");
+    this.name = "TruncatedStructuredOutputError";
+  }
+}
+
+function scanBalancedJson(text: string, start: number): number | "truncated" | undefined {
+  const opener = text[start];
+  if (opener !== "{" && opener !== "[") return undefined;
+  const stack: string[] = [opener];
+  let inString = false;
+  let escaped = false;
+  for (let index = start + 1; index < text.length; index += 1) {
+    const char = text[index]!;
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') inString = true;
+    else if (char === "{" || char === "[") stack.push(char);
+    else if (char === "}" || char === "]") {
+      const open = stack.pop();
+      if ((char === "}" && open !== "{") || (char === "]" && open !== "[")) return undefined;
+      if (stack.length === 0) return index;
+    }
+  }
+  return "truncated";
+}
+
+function jsonLooksTruncated(text: string): boolean {
+  for (let start = 0; start < text.length; start += 1) {
+    const char = text[start];
+    if (char !== "{" && char !== "[") continue;
+    return scanBalancedJson(text, start) === "truncated";
+  }
+  return false;
+}
+
 function extractJsonObject(text: string): Record<string, unknown> | undefined {
   // Ignore malformed JSON examples in provider reasoning and scan later objects.
+  // If the first structural JSON value never closes, the payload is truncated:
+  // do not salvage a nested object and pretend the Brain response completed.
   for (let start = 0; start < text.length; start += 1) {
     if (text[start] !== "{") continue;
-    const stack: string[] = [];
-    let inString = false;
-    let escaped = false;
-    for (let index = start; index < text.length; index += 1) {
-      const char = text[index]!;
-      if (inString) {
-        if (escaped) escaped = false;
-        else if (char === "\\") escaped = true;
-        else if (char === '"') inString = false;
-        continue;
-      }
-      if (char === '"') inString = true;
-      else if (char === "{") stack.push(char);
-      else if (char === "}") {
-        stack.pop();
-        if (stack.length === 0) {
-          try {
-            const parsed: unknown = JSON.parse(text.slice(start, index + 1));
-            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
-          } catch {
-            // Keep scanning for a later complete object.
-          }
-          break;
-        }
-      }
+    const end = scanBalancedJson(text, start);
+    if (end === "truncated") throw new TruncatedStructuredOutputError();
+    if (end === undefined) continue;
+    try {
+      const parsed: unknown = JSON.parse(text.slice(start, end + 1));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+    } catch {
+      // Keep scanning for a later complete object.
     }
   }
   return undefined;
@@ -86,6 +112,7 @@ function parseStructured(value: unknown): unknown {
       try {
         parsed = JSON.parse(unwrapped);
       } catch {
+        if (jsonLooksTruncated(unwrapped)) throw new TruncatedStructuredOutputError();
         const document = extractJsonObject(unwrapped);
         if (!document) throw new Error("No complete JSON object");
         parsed = document;
@@ -94,8 +121,45 @@ function parseStructured(value: unknown): unknown {
     for (let depth = 0; typeof parsed === "string" && depth < 2; depth += 1) parsed = JSON.parse(parsed.trim());
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Brain response must be a JSON object");
     return parsed;
-  } catch {
+  } catch (error) {
+    if (error instanceof TruncatedStructuredOutputError) throw error;
     throw new Error("Model returned non-JSON Brain output");
+  }
+}
+
+function looksLikeBrainStructuredObject(value: Record<string, unknown>): boolean {
+  return typeof value.strategy === "string"
+    || Array.isArray(value.steps)
+    || typeof value.objective === "string"
+    || typeof value.response === "string"
+    || value.mode === "conversation"
+    || value.mode === "action"
+    || (typeof value.tool === "string" && value.input !== undefined && typeof value.input === "object" && value.input !== null && !Array.isArray(value.input));
+}
+
+function structuredFromNativeToolCalls(toolCalls: ModelResponse["toolCalls"]): unknown {
+  if (!toolCalls?.length) throw new Error("Model returned non-JSON Brain output");
+  if (toolCalls.length !== 1) throw new Error("Model returned ambiguous native tool calls");
+  const input = toolCalls[0]?.input;
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new Error("Model returned a native tool call without a JSON object");
+  }
+  if (!looksLikeBrainStructuredObject(input)) {
+    throw new Error("Native tool call is not a Brain structured response");
+  }
+  return input;
+}
+
+function parseProviderReply(response: ModelResponse): unknown {
+  try {
+    return parseStructured(response.text);
+  } catch (error) {
+    if (error instanceof TruncatedStructuredOutputError) throw error;
+    if (typeof response.text === "string" && jsonLooksTruncated(response.text.replace(/^\uFEFF/, "").trim())) {
+      throw new TruncatedStructuredOutputError();
+    }
+    if (response.toolCalls?.length) return structuredFromNativeToolCalls(response.toolCalls);
+    throw error;
   }
 }
 
@@ -157,11 +221,16 @@ export function createInternalRoute(
 
           let value: unknown;
           try {
-            value = parseStructured(response.text);
-          } catch {
+            value = parseProviderReply(response);
+          } catch (error) {
             // The provider already reported usage, so the gateway can safely
             // account for this malformed response and try an eligible fallback.
-            throw new MeteredProviderError(response.usage, "provider_invalid_response");
+            // Truncated payloads stay classified as truncated even when the
+            // provider omitted finish_reason; never salvage a nested object.
+            throw new MeteredProviderError(
+              response.usage,
+              error instanceof TruncatedStructuredOutputError ? "provider_output_truncated" : "provider_invalid_response",
+            );
           }
 
           return {

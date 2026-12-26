@@ -25,6 +25,16 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
     return value;
   };
 
+  const readPageId = (input: Record<string, unknown>, tool: string, required: boolean): string | undefined => {
+    const pageId = input.pageId ?? input.page_id;
+    if (pageId === undefined || pageId === "") {
+      if (required) throw new Error(tool + " requires pageId or page_id");
+      return undefined;
+    }
+    if (typeof pageId !== "string" || !pageId) throw new Error(tool + " requires pageId or page_id");
+    return pageId;
+  };
+
   const tools: SofiaTool[] = [
     {
       name: "browser.open",
@@ -51,38 +61,38 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
       name: "browser.goto",
       description: "Navigate an existing browser page.",
       inputSchema: { type: "object", properties: { pageId: { type: "string" }, page_id: { type: "string" }, url: { type: "string" } }, required: ["url"], additionalProperties: false },
-      async execute(input) { const pageId = input.pageId ?? input.page_id; if (typeof pageId !== "string" || !pageId) throw new Error("browser.goto requires pageId or page_id"); const p = page(pageId); await p.goto(String(input.url)); return { url: await p.url(), title: await p.title() }; },
+      async execute(input) { const pageId = readPageId(input, "browser.goto", true)!; const p = page(pageId); await p.goto(String(input.url)); return { url: await p.url(), title: await p.title() }; },
     },
     {
       name: "browser.navigate",
       description: "Compatibility alias for browser.goto: navigate an existing browser page.",
       inputSchema: { type: "object", properties: { pageId: { type: "string" }, page_id: { type: "string" }, url: { type: "string" } }, required: ["url"], additionalProperties: false },
-      async execute(input) { const pageId = input.pageId ?? input.page_id; if (typeof pageId !== "string" || !pageId) throw new Error("browser.navigate requires pageId or page_id"); const p = page(pageId); await p.goto(String(input.url)); return { url: await p.url(), title: await p.title() }; },
+      async execute(input) { const pageId = readPageId(input, "browser.navigate", true)!; const p = page(pageId); await p.goto(String(input.url)); return { url: await p.url(), title: await p.title() }; },
     },
     {
       name: "browser.click",
       description: "Click a page selector.",
-      inputSchema: { type: "object", properties: { pageId: { type: "string" }, selector: { type: "string" } }, required: ["pageId", "selector"], additionalProperties: false },
-      async execute(input) { await page(String(input.pageId)).click(String(input.selector)); return { ok: true }; },
+      inputSchema: { type: "object", properties: { pageId: { type: "string" }, page_id: { type: "string" }, selector: { type: "string" } }, required: ["selector"], additionalProperties: false },
+      async execute(input) { await page(readPageId(input, "browser.click", true)!).click(String(input.selector)); return { ok: true }; },
     },
     {
       name: "browser.type",
       description: "Fill a page input.",
-      inputSchema: { type: "object", properties: { pageId: { type: "string" }, selector: { type: "string" }, text: { type: "string" } }, required: ["pageId", "selector", "text"], additionalProperties: false },
-      async execute(input) { await page(String(input.pageId)).type(String(input.selector), String(input.text)); return { ok: true }; },
+      inputSchema: { type: "object", properties: { pageId: { type: "string" }, page_id: { type: "string" }, selector: { type: "string" }, text: { type: "string" } }, required: ["selector", "text"], additionalProperties: false },
+      async execute(input) { await page(readPageId(input, "browser.type", true)!).type(String(input.selector), String(input.text)); return { ok: true }; },
     },
     {
       name: "browser.observe",
       description: "Read URL, title and current HTML for evidence.",
-      inputSchema: { type: "object", properties: { pageId: { type: "string" } }, required: ["pageId"], additionalProperties: false },
-      async execute(input) { const p=page(String(input.pageId)); return { url: await p.url(), title: await p.title(), content: (await p.content()).slice(0, 50_000) }; },
+      inputSchema: { type: "object", properties: { pageId: { type: "string" }, page_id: { type: "string" } }, additionalProperties: false },
+      async execute(input) { const p=page(readPageId(input, "browser.observe", true)!); return { url: await p.url(), title: await p.title(), content: (await p.content()).slice(0, 50_000) }; },
     },
     {
       name: "browser.action",
       description: "Perform select, scroll, wait, press, back or forward.",
-      inputSchema: { type: "object", properties: { pageId:{type:"string"}, action:{type:"string",enum:["select","scroll","wait","press","back","forward","reload"]}, selector:{type:"string"}, value:{type:"string"}, x:{type:"number"}, y:{type:"number"}, ms:{type:"number"} }, required:["pageId","action"], additionalProperties:false },
+      inputSchema: { type: "object", properties: { pageId:{type:"string"}, page_id:{type:"string"}, action:{type:"string",enum:["select","scroll","wait","press","back","forward","reload"]}, selector:{type:"string"}, value:{type:"string"}, x:{type:"number"}, y:{type:"number"}, ms:{type:"number"} }, required:["action"], additionalProperties:false },
       async execute(input) {
-        const p=page(String(input.pageId)); const action=String(input.action);
+        const p=page(readPageId(input, "browser.action", true)!); const action=String(input.action);
         if(action==="select") await p.select(String(input.selector),String(input.value));
         else if(action==="scroll") await p.scroll(Number(input.x??0),Number(input.y??500));
         else if(action==="wait") await p.wait(Number(input.ms??500));
@@ -96,16 +106,17 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
     {
       name: "browser.screenshot",
       description: "Capture the current browser page.",
-      inputSchema: { type:"object", properties:{pageId:{type:"string"}}, required:["pageId"], additionalProperties:false },
-      async execute(input){ return { imageBase64: await page(String(input.pageId)).screenshot() }; },
+      inputSchema: { type:"object", properties:{pageId:{type:"string"}, page_id:{type:"string"}}, additionalProperties:false },
+      async execute(input){ return { imageBase64: await page(readPageId(input, "browser.screenshot", true)!).screenshot() }; },
     },
     {
       name: "browser.close",
       description: "Close a browser page or the entire session.",
-      inputSchema: { type:"object", properties:{pageId:{type:"string"}}, additionalProperties:false },
+      inputSchema: { type:"object", properties:{pageId:{type:"string"}, page_id:{type:"string"}}, additionalProperties:false },
       async execute(input){
-        if (typeof input.pageId === "string") {
-          const id = input.pageId;
+        const requestedPageId = readPageId(input, "browser.close", false);
+        if (requestedPageId) {
+          const id = requestedPageId;
           const value = page(id);
           try {
             await value.close();

@@ -452,8 +452,8 @@ export class CronScheduler {
         continue;
       }
 
-      if (job.status === "completed" || job.status === "failed" || job.status === "cancelled") {
-        const recoveredStatus: CronExecution["status"] = job.status;
+      if (job.status === "completed" || job.status === "failed" || job.status === "cancelled" || job.status === "reconciling") {
+        const recoveredStatus: CronExecution["status"] = job.status === "reconciling" ? "failed" : job.status;
         const recoveredJobId = job.id;
         const recoveredError = job.error;
         await this.store.transact(async state => {
@@ -498,7 +498,11 @@ export class CronScheduler {
     try {
       const job = await this.waitForJob(jobId, timeout.signal);
       status = job.status === "completed" ? "completed" : job.status === "cancelled" ? "cancelled" : "failed";
-      errorText = status === "failed" ? job.error ?? "Recovered runtime job failed" : undefined;
+      errorText = status === "failed"
+        ? job.error ?? (job.status === "reconciling"
+          ? "Scheduled runtime job requires side-effect reconciliation and was not retried"
+          : "Recovered runtime job failed")
+        : undefined;
     } catch (error) {
       await this.runtime.cancel(jobId).catch(() => false);
       status = controller.signal.aborted ? "cancelled" : "failed";
@@ -587,6 +591,12 @@ export class CronScheduler {
             errorText = waitError instanceof Error ? waitError.message : String(waitError);
             status = "failed";
           } else if (result) {
+            if (result.status === "reconciling") {
+              // Uncertain side effects must not be retried by submitting a new job.
+              status = "failed";
+              errorText = result.error ?? "Scheduled job requires side-effect reconciliation and was not retried";
+              break;
+            }
             status = result.status === "completed" ? "completed" : result.status === "cancelled" ? "cancelled" : "failed";
             errorText = status === "failed" ? result.error ?? "Scheduled job failed" : undefined;
           }
@@ -625,7 +635,7 @@ export class CronScheduler {
     while (!signal.aborted) {
       const record = await this.runtime.get(id);
       if (!record) throw new Error("Scheduled runtime job disappeared");
-      if (record.status === "completed" || record.status === "failed" || record.status === "cancelled") return record;
+      if (record.status === "completed" || record.status === "failed" || record.status === "cancelled" || record.status === "reconciling") return record;
       await new Promise<void>((resolve, reject) => {
         const cleanup = () => signal.removeEventListener("abort", abort);
         const timer = setTimeout(() => { cleanup(); resolve(); }, 250);
