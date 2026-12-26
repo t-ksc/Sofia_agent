@@ -1,5 +1,6 @@
 import type { SofiaTool } from "./types.js";
 import { applyEditPatch, createEditPatch } from "../brain/edit-engine.js";
+import { assertSafeGitArgs } from "../platform/local-runtime.js";
 
 const str = (description: string) => ({ type: "string", description });
 
@@ -179,7 +180,9 @@ export function createBuiltinTools(): SofiaTool[] {
       },
       async execute(input, { runtime }) {
         const args = Array.isArray(input.args) ? input.args.map(String) : [];
-        return runtime.git(["diff", ...args]);
+        const gitArgs = ["diff", ...args];
+        assertSafeGitArgs(gitArgs);
+        return runtime.git(gitArgs);
       },
     },
     {
@@ -193,6 +196,7 @@ export function createBuiltinTools(): SofiaTool[] {
       },
       async execute(input, { runtime }) {
         const args = Array.isArray(input.args) ? input.args.map(String) : [];
+        assertSafeGitArgs(args);
         return runtime.git(args);
       },
     },
