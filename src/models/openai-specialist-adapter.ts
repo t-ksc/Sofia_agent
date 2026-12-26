@@ -134,7 +134,7 @@ implements SpecialistModelAdapter<unknown, unknown> {
       if (!mimeType.startsWith("audio/")) throw new Error("audio.mimeType must be an audio MIME type.");
       const form = new FormData();
       form.append("model", descriptor.modelId);
-      form.append("file", new Blob([audio.bytes], { type: mimeType }), audio.fileName ?? "audio-input");
+      form.append("file", new Blob([audio.bytes.slice().buffer as ArrayBuffer], { type: mimeType }), audio.fileName ?? "audio-input");
       const response = await this.fetcher(this.baseUrl + "/audio/transcriptions", {
         method: "POST", headers: this.authHeaders(false), body: form, signal: request.signal,
       });
