@@ -138,7 +138,7 @@ def test_proposal_api_requires_authentication_and_owner_for_decisions(tmp_path):
     assert decision.json()["applied"] is False
 
 
-def test_proposal_decision_fails_closed_without_owner_configuration(tmp_path):
+def test_existing_api_owner_credential_is_sufficient_when_optional_owner_token_is_unset(tmp_path):
     settings = make_settings(tmp_path, owner_token="")
     store = SQLiteDevelopmentProposalStore(tmp_path / "proposals.sqlite3")
     store.create({
@@ -151,7 +151,8 @@ def test_proposal_decision_fails_closed_without_owner_configuration(tmp_path):
         json={"decision": "approve"},
         headers={"Authorization": "Bearer test-secret"},
     )
-    assert response.status_code == 403
+    assert response.status_code == 200
+    assert response.json()["applied"] is False
 
 
 
