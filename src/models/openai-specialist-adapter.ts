@@ -97,6 +97,9 @@ implements SpecialistModelAdapter<unknown, unknown> {
       if (!(image.bytes instanceof Uint8Array) || !image.bytes.byteLength) {
         throw new Error("image.bytes must be a non-empty Uint8Array.");
       }
+      if (descriptor.maxInputBytes !== undefined && image.bytes.byteLength > descriptor.maxInputBytes) {
+        throw new Error("Image input exceeds model maxInputBytes.");
+      }
       const mimeType = requiredString(image.mimeType, "image.mimeType");
       if (!mimeType.startsWith("image/")) throw new Error("image.mimeType must be an image MIME type.");
       const response = await this.fetcher(this.baseUrl + "/chat/completions", {
@@ -123,6 +126,9 @@ implements SpecialistModelAdapter<unknown, unknown> {
       const audio = object(input.audio, "audio") as unknown as SpecialistAudioInput;
       if (!(audio.bytes instanceof Uint8Array) || !audio.bytes.byteLength) {
         throw new Error("audio.bytes must be a non-empty Uint8Array.");
+      }
+      if (descriptor.maxInputBytes !== undefined && audio.bytes.byteLength > descriptor.maxInputBytes) {
+        throw new Error("Audio input exceeds model maxInputBytes.");
       }
       const mimeType = requiredString(audio.mimeType, "audio.mimeType");
       if (!mimeType.startsWith("audio/")) throw new Error("audio.mimeType must be an audio MIME type.");
@@ -160,7 +166,12 @@ implements SpecialistModelAdapter<unknown, unknown> {
       });
       const data = await this.jsonResponse(response);
       const rows = data.data;
-      if (!Array.isArray(rows) || rows.some((row) => !row || typeof row !== "object" || !Array.isArray((row as Record<string, unknown>).embedding))) {
+      if (!Array.isArray(rows) || rows.some((row) => {
+        if (!row || typeof row !== "object") return true;
+        const vector = (row as Record<string, unknown>).embedding;
+        return !Array.isArray(vector) || vector.length === 0 ||
+          vector.some((value) => typeof value !== "number" || !Number.isFinite(value));
+      })) {
         throw new Error("Embedding provider returned an invalid vector payload.");
       }
       output = rows.map((row) => (row as Record<string, unknown>).embedding);
