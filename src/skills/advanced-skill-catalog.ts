@@ -572,7 +572,7 @@ export const ADVANCED_SKILLS: readonly AdvancedSkillDefinition[] = [
     "id": "research.02",
     "name": "Evidence Quality Analyzer",
     "category": "Advanced Analysis & Decision Intelligence",
-    "risk": "may-write",
+    "risk": "read-only",
     "status": "verified",
     "requiresApproval": false,
     "description": "Scores supplied source metadata across authority, directness, transparency, independence, and freshness. Heuristic only; does not verify truth."
@@ -590,7 +590,7 @@ export const ADVANCED_SKILLS: readonly AdvancedSkillDefinition[] = [
     "id": "research.04",
     "name": "Hypothesis Evaluator",
     "category": "Advanced Analysis & Decision Intelligence",
-    "risk": "may-write",
+    "risk": "read-only",
     "status": "verified",
     "requiresApproval": false,
     "description": "Balances explicitly labelled supporting, refuting, and neutral evidence without claiming causal proof."
@@ -608,7 +608,7 @@ export const ADVANCED_SKILLS: readonly AdvancedSkillDefinition[] = [
     "id": "research.06",
     "name": "Scenario Analyzer",
     "category": "Advanced Analysis & Decision Intelligence",
-    "risk": "may-write",
+    "risk": "read-only",
     "status": "verified",
     "requiresApproval": false,
     "description": "Computes probability-weighted scenario outcomes from supplied assumptions; not an autonomous forecast."
@@ -618,7 +618,7 @@ export const ADVANCED_SKILLS: readonly AdvancedSkillDefinition[] = [
     "name": "Technical Documentation Reader",
     "category": "Research & Knowledge",
     "risk": "read-only",
-    "status": "implemented",
+    "status": "verified",
     "requiresApproval": false,
     "description": "Technical Documentation Reader: research & knowledge capability. Must use registered tools, scoped permissions, structured inputs, bounded execution, trace events, and verifiable outputs."
   },
@@ -644,7 +644,7 @@ export const ADVANCED_SKILLS: readonly AdvancedSkillDefinition[] = [
     "id": "research.10",
     "name": "Trend Analyzer",
     "category": "Advanced Analysis & Decision Intelligence",
-    "risk": "may-write",
+    "risk": "read-only",
     "status": "verified",
     "requiresApproval": false,
     "description": "Fits descriptive least-squares trends to supplied time-series observations without causal inference."
