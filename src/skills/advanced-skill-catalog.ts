@@ -693,7 +693,7 @@ export const ADVANCED_SKILLS: readonly AdvancedSkillDefinition[] = [
     "status": "verified",
     "requiresApproval": false,
     "description": "Fits descriptive least-squares trends to supplied time-series observations without causal inference."
-  }
+  },
   {
     "id": "agents.01",
     "name": "Agent Task Delegator",
