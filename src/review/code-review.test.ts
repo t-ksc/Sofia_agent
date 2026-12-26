@@ -51,3 +51,14 @@ test("code review rejects a coding task with no observed changes", () => {
   assert.equal(result.approved, false);
   assert.equal(result.findings.some((item) => item.category === "scope"), true);
 });
+
+test("code review allows a verified read-only task with no file changes", () => {
+  const result = reviewCodeChange({
+    task: "Open the example website",
+    changedFiles: [],
+    verification,
+    requireChangedFiles: false,
+  });
+  assert.equal(result.approved, true);
+  assert.equal(result.findings.some((item) => item.category === "scope"), false);
+});

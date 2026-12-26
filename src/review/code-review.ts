@@ -13,6 +13,8 @@ export interface CodeReviewInput {
   verification: VerificationResult[];
   diff?: string;
   acceptanceCriteria?: string[];
+  /** When false, a verified read-only or browser task may complete without file edits. */
+  requireChangedFiles?: boolean;
 }
 
 export interface CodeReviewResult {
@@ -61,7 +63,7 @@ export function reviewCodeChange(input: CodeReviewInput): CodeReviewResult {
     }
   }
 
-  if (input.changedFiles.length === 0) {
+  if (input.requireChangedFiles !== false && input.changedFiles.length === 0) {
     findings.push({
       category: "scope",
       severity: "error",

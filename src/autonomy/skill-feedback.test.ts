@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { InMemorySkillFeedbackStore, SkillFeedbackLedger, proposeSkillImprovement, type SkillFeedbackSummary } from "./skill-feedback.js";\nimport { digestSkillCandidate } from "./skill-evaluator.js";\nimport type { LearnedSkillCandidate } from "../brain/learning.js";
+import { InMemorySkillFeedbackStore, SkillFeedbackLedger, proposeSkillImprovement, type SkillFeedbackSummary } from "./skill-feedback.js";
+import { digestSkillCandidate } from "./skill-evaluator.js";
+import type { LearnedSkillCandidate } from "../brain/learning.js";
 
 const digest = "a".repeat(64);
 const evidenceIds = ["host-evidence-001"];

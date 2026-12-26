@@ -228,6 +228,7 @@ export function createTelegramMessagingRuntime(
       "TELEGRAM_ALLOWED_CHAT_IDS must not contain duplicate IDs.",
       "Telegram bot token has an invalid format.",
       "Telegram poll timeout must be an integer between 1 and 50 seconds.",
+      "Telegram owner-only mode requires exactly one matching private user and chat ID.",
     ].includes(error.message) ? error.message : "Telegram configuration validation failed; check required variable values and API URL format.";
     onWarning("Telegram integration disabled: " + safeMessage);
     return undefined;

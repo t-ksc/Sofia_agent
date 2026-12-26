@@ -23,6 +23,7 @@ test("Brain learns a repair skill only after a failed action is repaired and ver
         if (writeAttempts === 1) {
           return {
             ok: false,
+            outcome: "not_started",
             data: null,
             evidenceId: "write-failed",
             error: { category: "runtime_error", message: "test assertion expected value but received another value" },

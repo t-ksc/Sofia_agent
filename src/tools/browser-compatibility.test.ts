@@ -20,10 +20,11 @@ test("browser.navigate is advertised as a compatibility alias for browser.goto",
   assert.equal(registry.get("browser.navigate"), goto);
 });
 
-test("browser.navigate keeps the same network-read policy as browser.goto", () => {
-  assert.deepEqual(classifyToolEffects("browser.navigate"), ["network", "read"]);
+test("browser.navigate keeps the same browser-read policy as browser.goto", () => {
+  assert.deepEqual(classifyToolEffects("browser.goto"), ["browser", "read"]);
+  assert.deepEqual(classifyToolEffects("browser.navigate"), ["browser", "read"]);
   assert.deepEqual(
-    effectiveToolEffects("browser.navigate", ["network", "read"]),
-    ["network", "read"],
+    effectiveToolEffects("browser.navigate", ["browser", "read"]),
+    ["browser", "read"],
   );
 });

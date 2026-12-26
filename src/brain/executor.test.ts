@@ -1114,7 +1114,7 @@ test("Brain reconciles browser navigation when the gateway returns an explicit f
       },
     }],
   });
-  assert.equal(observed, 1, "failed navigation acknowledgement must trigger read-only reconciliation");
+  assert.equal(observed, 2, "reconciliation observes the page, then verification independently confirms the URL");
   assert.equal(report.completed, true, report.summary);
 });
 
@@ -1165,7 +1165,7 @@ test("Brain reconciles browser navigation when the plan uses snake-case page_id"
       },
     }],
   });
-  assert.equal(observed, 1, "failed navigation acknowledgement must trigger read-only reconciliation");
+  assert.equal(observed, 2, "reconciliation observes the page, then verification independently confirms the URL");
   assert.equal(report.completed, true, report.summary);
 });
 
@@ -1222,7 +1222,10 @@ test("Brain reconciles a persisted in-flight browser navigation before resuming 
         data: { url: target, title: "Example Domain", content: "Example" },
       };
     }
-    throw new Error("A persisted browser navigation must be reconciled, not replayed.");
+    if (call.tool === "browser.goto" || call.tool === "browser.navigate") {
+      throw new Error("A persisted browser navigation must be reconciled, not replayed.");
+    }
+    return { ok: true, outcome: "completed", evidenceId: "post-verify", data: {} };
   };
 
   const resumedSnapshot: BrainRunSnapshot = {
@@ -1245,6 +1248,7 @@ test("Brain reconciles a persisted in-flight browser navigation before resuming 
     completedStepIds: [],
     inFlightStepIds: ["goto-example"],
     checkpointId: "checkpoint-browser",
+    baselineSnapshotId: "baseline-browser",
     usage: { steps: 1, toolCalls: 1, modelCalls: 0, reservedOrUsedTokens: 0, replans: 0 },
     observations: [], diagnoses: [], decisions: [], recoveryRounds: 0, trace: [],
   };
@@ -1297,6 +1301,7 @@ test("Brain never replays a persisted uncertain write during resume", async () =
     completedStepIds: [],
     inFlightStepIds: ["write"],
     checkpointId: "checkpoint-write",
+    baselineSnapshotId: "baseline-write",
     usage: { steps: 1, toolCalls: 1, modelCalls: 0, reservedOrUsedTokens: 0, replans: 0 },
     observations: [], diagnoses: [], decisions: [], recoveryRounds: 0, trace: [],
   };
@@ -1341,6 +1346,7 @@ test("Brain safely retries a persisted read-only tool after resume", async () =>
     completedStepIds: [],
     inFlightStepIds: ["list-files"],
     checkpointId: "checkpoint-read",
+    baselineSnapshotId: "baseline-read",
     usage: { steps: 1, toolCalls: 1, modelCalls: 0, reservedOrUsedTokens: 0, replans: 0 },
     observations: [], diagnoses: [], decisions: [], recoveryRounds: 0, trace: [],
   };
