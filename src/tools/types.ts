@@ -10,24 +10,36 @@ export interface SofiaTool {
   execute(input: Record<string, unknown>, context: ToolContext): Promise<unknown>;
 }
 export interface ToolRegistry { get(name: string): SofiaTool | undefined; list(): SofiaTool[]; }
+
+/** Historical Brain/tool-call names that must resolve to a registered canonical tool. */
+export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = Object.freeze({
+  "browser.navigate": "browser.goto",
+});
+
+export function canonicalToolName(name: string): string {
+  return TOOL_NAME_ALIASES[name] ?? name;
+}
+
 export class MapToolRegistry implements ToolRegistry {
   constructor(private readonly tools: SofiaTool[]) {}
   get(name: string): SofiaTool | undefined {
     const exact = this.tools.find((tool) => tool.name === name);
     if (exact) return exact;
-    // Backward-compatible model/tool-call name used by earlier Sofia prompts.
-    if (name === "browser.navigate") return this.tools.find((tool) => tool.name === "browser.goto");
+    const canonical = canonicalToolName(name);
+    if (canonical !== name) return this.tools.find((tool) => tool.name === canonical);
     return undefined;
   }
   list(): SofiaTool[] {
     const tools = [...this.tools];
-    const navigateAlias = this.tools.find((tool) => tool.name === "browser.goto");
-    if (navigateAlias && !tools.some((tool) => tool.name === "browser.navigate")) {
-      tools.push({
-        ...navigateAlias,
-        name: "browser.navigate",
-        description: "Compatibility alias for browser.goto. Navigate an existing browser page.",
-      });
+    for (const [alias, canonical] of Object.entries(TOOL_NAME_ALIASES)) {
+      const registered = this.tools.find((tool) => tool.name === canonical);
+      if (registered && !tools.some((tool) => tool.name === alias)) {
+        tools.push({
+          ...registered,
+          name: alias,
+          description: `Compatibility alias for ${canonical}. ${registered.description}`,
+        });
+      }
     }
     return tools;
   }

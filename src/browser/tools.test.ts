@@ -65,6 +65,16 @@ test("browser.goto and browser.navigate accept snake-case page_id", async () => 
   }
 });
 
+test("browser.observe and other page tools accept snake-case page_id", async () => {
+  const harness = setup();
+  const opened = await harness.tool("browser.open").execute({}, {} as never) as { pageId: string };
+  await harness.tool("browser.goto").execute({ pageId: opened.pageId, url: "https://example.com/" }, {} as never);
+  const observed = await harness.tool("browser.observe").execute({ page_id: opened.pageId }, {} as never) as { url: string };
+  assert.equal(observed.url, "https://example.com/");
+  await harness.tool("browser.click").execute({ page_id: opened.pageId, selector: "button" }, {} as never);
+  await harness.tool("browser.close").execute({ page_id: opened.pageId }, {} as never);
+});
+
 test("browser.close closes only the requested page when pageId is provided", async () => {
   const harness = setup();
   const opened = await harness.tool("browser.open").execute({}, {} as never) as { pageId: string };

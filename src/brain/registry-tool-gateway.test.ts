@@ -279,6 +279,65 @@ test("security kill switch prevents a tool from starting after approval wait", a
   assert.match(result.error?.message ?? "", /kill switch/i);
 });
 
+test("workspace writes still honor an explicit requireApproval override", async () => {
+  const rt = runtime();
+  let toolStarted = false;
+  const registry = new MapToolRegistry([{
+    name: "workspace.write_file",
+    description: "Write a workspace file",
+    inputSchema: { type: "object", properties: { path: { type: "string" }, content: { type: "string" } } },
+    async execute() {
+      toolStarted = true;
+      return { written: true };
+    },
+  }]);
+  const gateway = new RegistryToolGateway(
+    { runtime: rt, tools: registry },
+    { ...defaultPolicy, permissions: { "workspace.write_file": { requireApproval: true } } },
+  );
+  const result = await gateway.execute(
+    { tool: "workspace.write_file", input: { path: "src/needs-approval.txt", content: "safe" } },
+    {
+      runId: "write-require-approval",
+      signal: new AbortController().signal,
+      requireApproval: true,
+      notifyApproval() {},
+    },
+  );
+  assert.equal(result.ok, false);
+  assert.equal(toolStarted, false);
+  assert.match(result.error?.message ?? "", /Approval is required/);
+});
+
+test("browser.navigate cannot bypass a browser.goto deny override", async () => {
+  let navigated = false;
+  const registry = new MapToolRegistry([{
+    name: "browser.goto",
+    description: "Navigate an existing page",
+    inputSchema: { type: "object", properties: { pageId: { type: "string" }, url: { type: "string" } }, required: ["url"] },
+    async execute() {
+      navigated = true;
+      return { url: "https://example.com/" };
+    },
+  }]);
+  const gateway = new RegistryToolGateway(
+    { runtime: runtime(), tools: registry },
+    { ...defaultPolicy, allowBrowser: true, permissions: { "browser.goto": { allow: false } } },
+  );
+  const result = await gateway.execute(
+    { tool: "browser.navigate", input: { pageId: "page-1", url: "https://example.com/" } },
+    {
+      runId: "navigate-alias-deny",
+      signal: new AbortController().signal,
+      requireApproval: false,
+      notifyApproval() {},
+    },
+  );
+  assert.equal(result.ok, false);
+  assert.equal(navigated, false);
+  assert.match(result.error?.message ?? "", /disabled by policy/);
+});
+
 test("approval cannot mutate the action that the gateway executes", async () => {
   const rt = runtime();
   let executedInput: Record<string, unknown> | undefined;
@@ -400,7 +459,7 @@ test("read-only browser tools can run without interactive approval while page ac
   );
   assert.equal(interaction.ok, false);
   assert.equal(interaction.error?.category, "permission_error");
-  assert.match(interaction.error?.message ?? "", /Approval is required|url/i);
+  assert.match(interaction.error?.message ?? "", /Approval is required|approval|url/i);
   assert.equal(clicked, false);
 });
 

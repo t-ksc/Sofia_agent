@@ -1312,6 +1312,10 @@ export class SofiaBrain {
               const effects = this.dependencies.tools.describe(step.call.tool)?.effects ?? ["destructive"];
               return effects.some((effect) => effect === "write" || effect === "shell" || effect === "destructive");
             });
+            // A coding task still requires observed workspace changes even when the
+            // current plan only lists read-only tools. Browser/read-only tasks may
+            // complete without a diff after verification.
+            const codingTaskRequiresChangedFiles = /\b(implement|code change|coding)\b/i.test(input.task);
             let changedFiles: string[] = [];
             let changedFilesKnown = false;
             if (baselineId) {
@@ -1356,7 +1360,7 @@ export class SofiaBrain {
               acceptanceCriteria: (input.acceptanceCriteria ?? []).map(
                 (criterion) => criterion.description,
               ),
-              requireChangedFiles: planMutatesWorkspace,
+              requireChangedFiles: planMutatesWorkspace || codingTaskRequiresChangedFiles,
             });
             this.emit({
               type: "brain.review.completed",

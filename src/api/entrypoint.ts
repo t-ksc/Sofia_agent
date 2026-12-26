@@ -93,6 +93,7 @@ if (discordConfigured) {
         }
         if (command === "/resume") {
           if (!job.snapshot || job.status === "completed" || job.status === "cancelled" || job.status === "running") {
+            // reconciling jobs keep a snapshot and may be resumed for read-only reconciliation.
             await discordTransport?.sendMessage(
               message.channelId,
               "This job cannot be resumed. It must have a saved checkpoint and not be running, completed, or cancelled.",
