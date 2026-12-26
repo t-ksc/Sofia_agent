@@ -99,10 +99,11 @@ test("citation builder rejects unsafe URL schemes", () => {
 test("verified research and tool validation skills register through the guarded dispatcher", async () => {
   const registry = new AdvancedSkillRegistry();
   const ids = registerVerifiedResearchSkills(registry);
-  assert.deepEqual(ids, ["tools.02", "research.01", "research.03", "research.05", "research.08"]);
+  assert.deepEqual(ids, ["tools.02", "research.01", "research.03", "research.05", "research.07", "research.08"]);
   const result = await registry.execute("research.05", {
     asOf: "2026-10-17T00:00:00Z",
     sources: [{ id: "old", publishedAt: "2020-01-01T00:00:00Z" }],
   }, { principalId: "test-user", signal: new AbortController().signal }) as { staleCount: number };
   assert.equal(result.staleCount, 1);
 });
+

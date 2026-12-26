@@ -39,6 +39,8 @@ import { EncryptedFileAudit } from "../security/persistent-audit.js";
 import { CompositeSecurityAudit } from "../security/audit.js";
 import { DesktopRuntime, createDesktopPrincipal } from "../desktop/runtime.js";
 import { createDesktopTools } from "../desktop/tools.js";
+import { createAdvancedSkillRegistry } from "../skills/advanced-skill-registry.js";
+import { createBrainSkillTools } from "../skills/brain-tools.js";
 import type { DesktopCapability } from "../desktop/types.js";
 
 function intEnv(name:string,fallback:number,minimum=0){const value=Number(process.env[name]);return Number.isSafeInteger(value)&&value>=minimum?value:fallback;}
@@ -50,6 +52,8 @@ function createBrainFactory(config:ReturnType<typeof loadModelConfigFromEnv>,pro
   const checkpointManager=new DurableCheckpointManager(dependencies.runtime,workspace);
   const runStore=new FileRunStore(workspace);
   const projectMemory=new FileProjectMemoryStore(workspace);
+  const advancedSkillRegistry = createAdvancedSkillRegistry({ projectMemoryStore: projectMemory, securityController: dependencies.security });
+  const brainSkillTools = createBrainSkillTools(advancedSkillRegistry);
   const skillLedger=new PersistentSkillLedger(projectMemory);
   const skillLifecycle=new VersionedSkillLifecycle(new InMemorySkillsPlatform(), async (candidate) => {
     const checks = [
@@ -102,6 +106,7 @@ function createBrainFactory(config:ReturnType<typeof loadModelConfigFromEnv>,pro
       : [];
     const runTools = createToolRegistry([
       ...dependencies.tools.list(),
+      ...brainSkillTools,
       ...runBrowserTools,
       ...runDesktopTools,
     ]);

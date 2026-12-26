@@ -118,7 +118,7 @@ export class RegistryToolGateway implements ToolGateway {
       let data:unknown;
       try {
         executionStarted = true;
-        data=await registeredTool.execute(input,{runtime:this.dependencies.runtime,signal:boundSignal.signal});
+        data=await registeredTool.execute(input,{runtime:this.dependencies.runtime,signal:boundSignal.signal,principalId:context.principalId});
       } finally {
         boundSignal.dispose();
       }

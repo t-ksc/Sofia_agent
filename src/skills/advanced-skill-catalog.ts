@@ -618,7 +618,7 @@ export const ADVANCED_SKILLS: readonly AdvancedSkillDefinition[] = [
     "name": "Technical Documentation Reader",
     "category": "Research & Knowledge",
     "risk": "read-only",
-    "status": "implemented",
+    "status": "verified",
     "requiresApproval": false,
     "description": "Technical Documentation Reader: research & knowledge capability. Must use registered tools, scoped permissions, structured inputs, bounded execution, trace events, and verifiable outputs."
   },
@@ -648,6 +648,51 @@ export const ADVANCED_SKILLS: readonly AdvancedSkillDefinition[] = [
     "status": "implemented",
     "requiresApproval": false,
     "description": "Research Brief Writer: research & knowledge capability. Must use registered tools, scoped permissions, structured inputs, bounded execution, trace events, and verifiable outputs."
+  },
+  {
+    "id": "analysis.01",
+    "name": "Evidence Quality Analyzer",
+    "category": "Advanced Analysis & Decision Intelligence",
+    "risk": "read-only",
+    "status": "verified",
+    "requiresApproval": false,
+    "description": "Scores supplied source metadata across authority, directness, transparency, independence, and freshness. Heuristic only; does not verify truth."
+  },
+  {
+    "id": "analysis.02",
+    "name": "Hypothesis Evaluator",
+    "category": "Advanced Analysis & Decision Intelligence",
+    "risk": "read-only",
+    "status": "verified",
+    "requiresApproval": false,
+    "description": "Balances explicitly labelled supporting, refuting, and neutral evidence without claiming causal proof."
+  },
+  {
+    "id": "analysis.03",
+    "name": "Scenario Analyzer",
+    "category": "Advanced Analysis & Decision Intelligence",
+    "risk": "read-only",
+    "status": "verified",
+    "requiresApproval": false,
+    "description": "Computes probability-weighted scenario outcomes from supplied assumptions; not an autonomous forecast."
+  },
+  {
+    "id": "analysis.04",
+    "name": "Decision Matrix Analyzer",
+    "category": "Advanced Analysis & Decision Intelligence",
+    "risk": "read-only",
+    "status": "verified",
+    "requiresApproval": false,
+    "description": "Ranks alternatives using explicit weighted criteria and leaves the final decision to a human."
+  },
+  {
+    "id": "analysis.05",
+    "name": "Trend Analyzer",
+    "category": "Advanced Analysis & Decision Intelligence",
+    "risk": "read-only",
+    "status": "verified",
+    "requiresApproval": false,
+    "description": "Fits descriptive least-squares trends to supplied time-series observations without causal inference."
   },
   {
     "id": "agents.01",
@@ -942,6 +987,6 @@ export function validateAdvancedSkillCatalog(): string[] {
     if (skill.risk === "privileged" && !skill.requiresApproval) errors.push(`Privileged skill must require approval: ${skill.id}`);
     if (skill.status === "planned" && skill.description.length === 0) errors.push(`Planned skill requires a description: ${skill.id}`);
   }
-  if (ADVANCED_SKILLS.length !== 100) errors.push(`Expected 100 skills, found ${ADVANCED_SKILLS.length}`);
+  if (ADVANCED_SKILLS.length !== 105) errors.push(`Expected 105 skills, found ${ADVANCED_SKILLS.length}`);
   return errors;
 }

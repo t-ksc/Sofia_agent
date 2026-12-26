@@ -149,6 +149,7 @@ export const citationBuilder = (input: unknown) => {
   return { citations: sources.map(source => source.citation), count: sources.length, sourcesProvided: true };
 };
 
+
 export function registerVerifiedResearchSkills(registry: AdvancedSkillRegistry): string[] {
   const handlers: Array<{ id: string; handler: AdvancedSkillHandler }> = [
     { id: "tools.02", handler: toolArgumentValidator },
