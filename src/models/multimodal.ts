@@ -75,24 +75,47 @@ export class ModelRegistry {
     if (!descriptor.modalities.length || !descriptor.tasks.length) {
       throw new Error("A model must declare at least one modality and task.");
     }
+    if (descriptor.maxInputBytes !== undefined &&
+        (!Number.isSafeInteger(descriptor.maxInputBytes) || descriptor.maxInputBytes < 1)) {
+      throw new Error("maxInputBytes must be a positive safe integer.");
+    }
+    const modalities = new Set(descriptor.modalities);
+    if ([...descriptor.inputModalities, ...descriptor.outputModalities].some((modality) => !modalities.has(modality))) {
+      throw new Error("Input and output modalities must be included in the model modalities.");
+    }
     this.descriptors.set(descriptor.id, {
       ...descriptor,
-      modalities: [...new Set(descriptor.modalities)],
+      modalities: [...modalities],
       tasks: [...new Set(descriptor.tasks)],
       inputModalities: [...new Set(descriptor.inputModalities)],
       outputModalities: [...new Set(descriptor.outputModalities)],
+      ...(descriptor.metadata ? { metadata: { ...descriptor.metadata } } : {}),
     });
   }
 
   listModels(options: { includeDisabled?: boolean } = {}): ModelDescriptor[] {
     return [...this.descriptors.values()]
       .filter((model) => options.includeDisabled || model.enabled)
-      .map((model) => ({ ...model }));
+      .map((model) => ({
+        ...model,
+        modalities: [...model.modalities],
+        tasks: [...model.tasks],
+        inputModalities: [...model.inputModalities],
+        outputModalities: [...model.outputModalities],
+        ...(model.metadata ? { metadata: { ...model.metadata } } : {}),
+      }));
   }
 
   getModel(id: string): ModelDescriptor | undefined {
     const model = this.descriptors.get(id);
-    return model ? { ...model } : undefined;
+    return model ? {
+      ...model,
+      modalities: [...model.modalities],
+      tasks: [...model.tasks],
+      inputModalities: [...model.inputModalities],
+      outputModalities: [...model.outputModalities],
+      ...(model.metadata ? { metadata: { ...model.metadata } } : {}),
+    } : undefined;
   }
 
   resolve(task: ModelTask, requiredInputs: ModelModality[] = []): ModelDescriptor[] {
@@ -109,8 +132,23 @@ export class ModelRegistry {
   ): Promise<ModelInvocationResult<TOutput>> {
     const model = this.descriptors.get(modelId);
     if (!model || !model.enabled) throw new Error("Model is unknown or disabled: " + modelId);
+    if (request.modelId !== model.modelId) {
+      throw new Error("Invocation modelId does not match the registered model.");
+    }
     if (!model.tasks.includes(request.task)) {
       throw new Error("Model does not support task: " + request.task);
+    }
+    if (model.maxInputBytes !== undefined && request.input && typeof request.input === "object") {
+      const input = request.input as Record<string, unknown>;
+      for (const key of ["image", "audio"]) {
+        const media = input[key];
+        if (media && typeof media === "object" && "bytes" in media) {
+          const bytes = (media as { bytes?: unknown }).bytes;
+          if (bytes instanceof Uint8Array && bytes.byteLength > model.maxInputBytes) {
+            throw new Error("Model input exceeds maxInputBytes.");
+          }
+        }
+      }
     }
     const adapter = this.adapters.get(model.providerId);
     if (!adapter || !adapter.supports(model, request.task)) {
