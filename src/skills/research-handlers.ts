@@ -150,36 +150,12 @@ export const citationBuilder = (input: unknown) => {
 };
 
 
-/** Reads caller-supplied technical documentation into a bounded outline; never fetches or executes it. */
-export const technicalDocumentationReader = (input: unknown) => {
-  const value = record(input);
-  const title = requiredText(value, "title", 1_000);
-  const content = requiredText(value, "content", 50_000);
-  const url = value.url === undefined ? undefined : requiredText(value, "url", 4_000);
-  if (url) {
-    let parsed: URL;
-    try { parsed = new URL(url); } catch { throw new TypeError("url must be an absolute HTTP(S) URL."); }
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") throw new TypeError("url must use HTTP or HTTPS.");
-  }
-  const lines = content.split(/\r?\n/);
-  const headings = lines.flatMap((line, index) => {
-    const match = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line.trim());
-    return match ? [{ level: match[1]!.length, title: match[2]!.slice(0, 300), line: index + 1 }] : [];
-  }).slice(0, 100);
-  const codeBlocks = (content.match(/\x60{3}/g) ?? []).length / 2;
-  const links = [...content.matchAll(/\[([^\]]{1,200})\]\((https?:\/\/[^\s)]+)\)/g)]
-    .slice(0, 100).map(match => ({ label: match[1]!, url: match[2]! }));
-  const summary = lines.map(line => line.trim()).filter(line => line && !line.startsWith("#") && !line.startsWith("`")).slice(0, 12);
-  return { title, ...(url ? { url } : {}), characterCount: content.length, headingCount: headings.length, headings, codeBlockCount: codeBlocks, links, summary, sourceProvided: true, fetchedRemotely: false, executedCode: false };
-};
-
 export function registerVerifiedResearchSkills(registry: AdvancedSkillRegistry): string[] {
   const handlers: Array<{ id: string; handler: AdvancedSkillHandler }> = [
     { id: "tools.02", handler: toolArgumentValidator },
     { id: "research.01", handler: webResearchPlanner },
     { id: "research.03", handler: claimEvidenceMapper },
     { id: "research.05", handler: freshnessChecker },
-    { id: "research.07", handler: technicalDocumentationReader },
     { id: "research.08", handler: citationBuilder },
   ];
   const registered: string[] = [];
