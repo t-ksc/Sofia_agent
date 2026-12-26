@@ -5,10 +5,10 @@ import { FileRunRecordStore } from "./run-record-store.js";
 import { createSofiaAgentDependenciesWithSessions } from "../models/factory.js";
 import { createDiscordInteractionTransport } from "../integrations/messaging/discord-interaction-transport.js";
 import { createDiscordGatewayTransport } from "../integrations/messaging/discord-gateway-transport.js";
-import type { VerifiedDiscordMessage } from "../integrations/messaging/discord.js";
 import { FileChatMessageDeduplicator } from "../integrations/file-chat-deduplicator.js";
-import { createDiscordSharedChatHandler } from "../integrations/messaging/discord-shared-chat-handler.js";
 import { parseDiscordIdAllowlist } from "../integrations/messaging/discord-allowlist.js";
+import type { VerifiedDiscordMessage } from "../integrations/messaging/discord.js";
+import { createDiscordMessageHandler, isDiscordPrincipalAllowed } from "./discord-message-handler.js";
 import { createTelegramMessagingRuntime } from "../integrations/messaging/telegram-runtime.js";
 
 const processStartedAt = Date.now();
@@ -60,99 +60,30 @@ if (discordConfigured) {
   const discordDeduplicator = new FileChatMessageDeduplicator(
     path.resolve(process.env.SOFIA_CHAT_DEDUPE_DIR ?? path.join(workspace, ".sofia", "chat-dedupe")),
   );
-  const handleDiscordMessage = async (message: VerifiedDiscordMessage): Promise<void> => {
-    try {
-      deps.securityController?.assertRunning();
-      if (!deps.jobRuntime) throw new Error("Durable job runtime is unavailable.");
-      const principalId = "discord:" + message.author.id;
-      const command = message.content.trim().split(/\s+/, 1)[0] ?? "";
-      const argument = message.content.trim().slice(command.length).trim();
-      if (command === "/status" || command === "/cancel" || command === "/resume") {
-        if (!/^([0-9a-f]{8}-[0-9a-f-]{27,})$/i.test(argument)) {
-          await discordTransport?.sendMessage(
-            message.channelId,
-            "Provide a valid Sofia job ID using /" + command.slice(1) + " job_id:<job-id>.",
-            undefined,
-            message.id,
-          );
-          return;
-        }
-        const job = await deps.jobRuntime.get(argument);
-        if (!job || job.ownerKeyId !== principalId) {
-          await discordTransport?.sendMessage(message.channelId, "Job not found or not accessible to this Discord user.", undefined, message.id);
-          return;
-        }
-        if (command === "/status") {
-          await discordTransport?.sendMessage(
-            message.channelId,
-            "Sofia job status: " + job.status + "\nJob ID: " + job.id,
-            undefined,
-            message.id,
-          );
-          return;
-        }
-        if (command === "/resume") {
-          if (!job.snapshot || job.status === "completed" || job.status === "cancelled" || job.status === "running") {
-            // reconciling jobs keep a snapshot and may be resumed for read-only reconciliation.
-            await discordTransport?.sendMessage(
-              message.channelId,
-              "This job cannot be resumed. It must have a saved checkpoint and not be running, completed, or cancelled.",
-              undefined,
-              message.id,
-            );
-            return;
-          }
-          await discordTransport?.sendMessage(message.channelId, "Resume requested for job " + job.id + ".", undefined, message.id);
-          void deps.jobRuntime.resume(job.id).then(async (resumed) => {
-            const summary = resumed.result?.summary?.trim() || resumed.error?.trim() || "Sofia finished processing the resumed job.";
-            const content = "Sofia resumed job " + resumed.status + ".\nJob ID: " + resumed.id + "\n" + summary;
-            await discordTransport?.sendMessage(message.channelId, content.slice(0, 1700));
-            await deps.jobRuntime?.markNotificationDelivered?.(resumed.id);
-          }).catch(async () => {
-            try {
-              await discordTransport?.sendMessage(message.channelId, "Sofia could not resume job " + job.id + ". Check the job status and server logs.");
-            } catch { /* durable state remains available for /status */ }
-          });
-          return;
-        }
-        const cancelled = await deps.jobRuntime.cancel(job.id);
-        await discordTransport?.sendMessage(
-          message.channelId,
-          cancelled ? "Cancellation requested for job " + job.id + "." : "Job " + job.id + " is already terminal or cannot be cancelled.",
-          undefined,
-          message.id,
-        );
-        return;
-      }
-      const handleDiscordChat = createDiscordSharedChatHandler({
-        runtime: deps.jobRuntime,
-        sender: discordTransport!,
-        deduplicator: discordDeduplicator,
-        allowedUserIds: new Set(discordUserIds),
-        allowedChannelIds: new Set(discordChannelIds),
-        signal: discordAbort.signal,
-        onError: (kind) => console.error("Discord messaging event:", kind),
-      });
-      const reply = await handleDiscordChat(message);
-      if (reply) {
-        // The shared dispatcher returns the normal acceptance acknowledgement;
-        // edit the deferred interaction while its short-lived token is valid.
-        await discordTransport?.sendMessage(message.channelId, reply, undefined, message.id);
-      }
-    } catch (error) {
+  if (!deps.jobRuntime) throw new Error("Durable job runtime is unavailable.");
+  const discordAllowedUserIds = new Set(discordUserIds);
+  const discordAllowedChannelIds = new Set(discordChannelIds);
+  const dispatchDiscordMessage = createDiscordMessageHandler({
+    jobRuntime: deps.jobRuntime,
+    sender: discordTransport,
+    deduplicator: discordDeduplicator,
+    allowedUserIds: discordAllowedUserIds,
+    allowedChannelIds: discordAllowedChannelIds,
+    signal: discordAbort.signal,
+    ...(deps.securityController ? { securityController: deps.securityController } : {}),
+    onHandlerError: (error) => {
       // Log only the error class, never task text, credentials, interaction tokens, or raw provider messages.
       console.error("Discord message handler failed:", error instanceof Error ? error.name : "UnknownError");
-      try {
-        await discordTransport?.sendMessage(
-          message.channelId,
-          "Sofia could not start or complete that task. Check the server logs for a redacted error.",
-          undefined,
-          message.id,
-        );
-      } catch {
-        console.error("Discord command error reply delivery failed.");
-      }
+    },
+    onChatError: (kind) => console.error("Discord messaging event:", kind),
+  });
+  const handleDiscordMessage = async (message: VerifiedDiscordMessage): Promise<void> => {
+    // Gateway intake does not apply the Interactions allowlist, so reject
+    // unauthorized users/channels before /status, /cancel, /resume, or chat.
+    if (!isDiscordPrincipalAllowed(message, discordAllowedUserIds, discordAllowedChannelIds)) {
+      return;
     }
+    await dispatchDiscordMessage(message);
   };
   await discordTransport.start(discordAbort.signal, handleDiscordMessage);
   // Gateway intake is opt-in and reuses the exact same allowlisted shared handler.
