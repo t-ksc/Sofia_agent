@@ -6,7 +6,7 @@ def test_native_or_fallback_effect_classifier_matches_python_contract() -> None:
     names = [
         "browser.goto", "browser.navigate", "browser.screenshot",
         "desktop.workspace.read_file", "workspace.write_file",
-        "terminal.run", "git.run", "unknown.plugin.tool",
+        "terminal.run", "git.run", "project.verify", "unknown.plugin.tool",
     ]
     for name in names:
         assert classify_effects(name) == tuple(effect.value for effect in classify_tool_effects(name))
