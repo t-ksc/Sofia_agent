@@ -72,3 +72,27 @@ test("specialist adapter refuses unsupported tasks and unsafe base URLs", () => 
   });
   assert.equal(adapter.supports(descriptor("reranking"), "reranking"), false);
 });
+
+
+test("specialist adapter returns generated speech bytes", async () => {
+  const adapter = new OpenAISpecialistModelAdapter({
+    providerId: "test-provider", baseUrl: "https://models.example/v1", apiKey: "test-key",
+    fetcher: async () => new Response(new Uint8Array([9, 8, 7]), { headers: { "content-type": "audio/mpeg" } }),
+  });
+  const result = await adapter.invoke(descriptor("text-to-speech"), {
+    task: "text-to-speech", modelId: "specialist-model", input: { text: "hello", voice: "alloy" },
+  });
+  assert.deepEqual(Array.from((result.output as { bytes: Uint8Array }).bytes), [9, 8, 7]);
+  assert.equal((result.output as { mimeType: string }).mimeType, "audio/mpeg");
+});
+
+test("specialist adapter returns generated image payload", async () => {
+  const adapter = new OpenAISpecialistModelAdapter({
+    providerId: "test-provider", baseUrl: "https://models.example/v1", apiKey: "test-key",
+    fetcher: async () => Response.json({ data: [{ b64_json: "aGVsbG8=" }] }),
+  });
+  const result = await adapter.invoke(descriptor("image-generation"), {
+    task: "image-generation", modelId: "specialist-model", input: { prompt: "A simple icon" },
+  });
+  assert.deepEqual(result.output, { base64: "aGVsbG8=", mimeType: "image/png" });
+});
