@@ -335,10 +335,14 @@ def create_app(
         return runtime_settings.api_principal_id
 
     def require_development_owner(owner_token_header: str | None) -> None:
+        # The authenticated API bearer is the deployment-owner credential by default.
+        # A separate owner token is an optional second factor, not a required new setting.
         owner_token = runtime_settings.development_owner_token.get_secret_value()
-        if (not owner_token or not owner_token_header
-                or not hmac.compare_digest(owner_token_header, owner_token)):
-            raise HTTPException(status_code=403, detail="A separately configured project-owner token is required for development decisions")
+        if owner_token and (
+            not owner_token_header
+            or not hmac.compare_digest(owner_token_header, owner_token)
+        ):
+            raise HTTPException(status_code=403, detail="Project-owner verification failed")
 
     async def owned_job(job_id: str, principal_id: str) -> dict[str, Any]:
         try:
