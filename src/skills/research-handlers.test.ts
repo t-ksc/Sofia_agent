@@ -6,6 +6,7 @@ import {
   freshnessChecker,
   registerVerifiedResearchSkills,
   toolArgumentValidator,
+  technicalDocumentationReader,
   webResearchPlanner,
 } from "./research-handlers.js";
 import { AdvancedSkillRegistry } from "./advanced-skill-runtime.js";
@@ -99,10 +100,27 @@ test("citation builder rejects unsafe URL schemes", () => {
 test("verified research and tool validation skills register through the guarded dispatcher", async () => {
   const registry = new AdvancedSkillRegistry();
   const ids = registerVerifiedResearchSkills(registry);
-  assert.deepEqual(ids, ["tools.02", "research.01", "research.03", "research.05", "research.08"]);
+  assert.deepEqual(ids, ["tools.02", "research.01", "research.03", "research.05", "research.07", "research.08"]);
   const result = await registry.execute("research.05", {
     asOf: "2026-10-17T00:00:00Z",
     sources: [{ id: "old", publishedAt: "2020-01-01T00:00:00Z" }],
   }, { principalId: "test-user", signal: new AbortController().signal }) as { staleCount: number };
   assert.equal(result.staleCount, 1);
+});
+
+test("technical documentation reader extracts a bounded outline without executing code", () => {
+  const result = technicalDocumentationReader({
+    title: "API Guide",
+    url: "https://docs.example.com/api",
+    content: "# Overview\nIntro\n## Authentication\nUse a token.\n\x60\x60\x60ts\nconst x = 1;\n\x60\x60\x60\n[Reference](https://docs.example.com/ref)",
+  }) as { headingCount: number; codeBlockCount: number; links: unknown[]; executedCode: boolean; fetchedRemotely: boolean };
+  assert.equal(result.headingCount, 2);
+  assert.equal(result.codeBlockCount, 1);
+  assert.equal(result.links.length, 1);
+  assert.equal(result.executedCode, false);
+  assert.equal(result.fetchedRemotely, false);
+});
+
+test("technical documentation reader rejects unsafe remote URL schemes", () => {
+  assert.throws(() => technicalDocumentationReader({ title: "Guide", content: "text", url: "javascript:alert(1)" }), /HTTP or HTTPS/);
 });
