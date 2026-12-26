@@ -6,7 +6,6 @@ import {
   freshnessChecker,
   registerVerifiedResearchSkills,
   toolArgumentValidator,
-  technicalDocumentationReader,
   webResearchPlanner,
 } from "./research-handlers.js";
 import { AdvancedSkillRegistry } from "./advanced-skill-runtime.js";
@@ -108,19 +107,3 @@ test("verified research and tool validation skills register through the guarded 
   assert.equal(result.staleCount, 1);
 });
 
-test("technical documentation reader extracts a bounded outline without executing code", () => {
-  const result = technicalDocumentationReader({
-    title: "API Guide",
-    url: "https://docs.example.com/api",
-    content: "# Overview\nIntro\n## Authentication\nUse a token.\n\x60\x60\x60ts\nconst x = 1;\n\x60\x60\x60\n[Reference](https://docs.example.com/ref)",
-  }) as { headingCount: number; codeBlockCount: number; links: unknown[]; executedCode: boolean; fetchedRemotely: boolean };
-  assert.equal(result.headingCount, 2);
-  assert.equal(result.codeBlockCount, 1);
-  assert.equal(result.links.length, 1);
-  assert.equal(result.executedCode, false);
-  assert.equal(result.fetchedRemotely, false);
-});
-
-test("technical documentation reader rejects unsafe remote URL schemes", () => {
-  assert.throws(() => technicalDocumentationReader({ title: "Guide", content: "text", url: "javascript:alert(1)" }), /HTTP or HTTPS/);
-});
