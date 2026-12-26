@@ -570,12 +570,12 @@ export const ADVANCED_SKILLS: readonly AdvancedSkillDefinition[] = [
   },
   {
     "id": "research.02",
-    "name": "Source Credibility Ranker",
-    "category": "Research & Knowledge",
+    "name": "Evidence Quality Analyzer",
+    "category": "Advanced Analysis & Decision Intelligence",
     "risk": "may-write",
-    "status": "implemented",
+    "status": "verified",
     "requiresApproval": false,
-    "description": "Source Credibility Ranker: research & knowledge capability. Must use registered tools, scoped permissions, structured inputs, bounded execution, trace events, and verifiable outputs."
+    "description": "Scores supplied source metadata across authority, directness, transparency, independence, and freshness. Heuristic only; does not verify truth."
   },
   {
     "id": "research.03",
@@ -588,12 +588,12 @@ export const ADVANCED_SKILLS: readonly AdvancedSkillDefinition[] = [
   },
   {
     "id": "research.04",
-    "name": "Cross-Source Synthesizer",
-    "category": "Research & Knowledge",
+    "name": "Hypothesis Evaluator",
+    "category": "Advanced Analysis & Decision Intelligence",
     "risk": "may-write",
-    "status": "implemented",
+    "status": "verified",
     "requiresApproval": false,
-    "description": "Cross-Source Synthesizer: research & knowledge capability. Must use registered tools, scoped permissions, structured inputs, bounded execution, trace events, and verifiable outputs."
+    "description": "Balances explicitly labelled supporting, refuting, and neutral evidence without claiming causal proof."
   },
   {
     "id": "research.05",
@@ -606,12 +606,12 @@ export const ADVANCED_SKILLS: readonly AdvancedSkillDefinition[] = [
   },
   {
     "id": "research.06",
-    "name": "Fact Conflict Detector",
-    "category": "Research & Knowledge",
+    "name": "Scenario Analyzer",
+    "category": "Advanced Analysis & Decision Intelligence",
     "risk": "may-write",
-    "status": "implemented",
+    "status": "verified",
     "requiresApproval": false,
-    "description": "Fact Conflict Detector: research & knowledge capability. Must use registered tools, scoped permissions, structured inputs, bounded execution, trace events, and verifiable outputs."
+    "description": "Computes probability-weighted scenario outcomes from supplied assumptions; not an autonomous forecast."
   },
   {
     "id": "research.07",
@@ -633,51 +633,6 @@ export const ADVANCED_SKILLS: readonly AdvancedSkillDefinition[] = [
   },
   {
     "id": "research.09",
-    "name": "Market Gap Analyst",
-    "category": "Research & Knowledge",
-    "risk": "read-only",
-    "status": "implemented",
-    "requiresApproval": false,
-    "description": "Market Gap Analyst: research & knowledge capability. Must use registered tools, scoped permissions, structured inputs, bounded execution, trace events, and verifiable outputs."
-  },
-  {
-    "id": "research.10",
-    "name": "Research Brief Writer",
-    "category": "Research & Knowledge",
-    "risk": "may-write",
-    "status": "implemented",
-    "requiresApproval": false,
-    "description": "Research Brief Writer: research & knowledge capability. Must use registered tools, scoped permissions, structured inputs, bounded execution, trace events, and verifiable outputs."
-  },
-  {
-    "id": "analysis.01",
-    "name": "Evidence Quality Analyzer",
-    "category": "Advanced Analysis & Decision Intelligence",
-    "risk": "read-only",
-    "status": "verified",
-    "requiresApproval": false,
-    "description": "Scores supplied source metadata across authority, directness, transparency, independence, and freshness. Heuristic only; does not verify truth."
-  },
-  {
-    "id": "analysis.02",
-    "name": "Hypothesis Evaluator",
-    "category": "Advanced Analysis & Decision Intelligence",
-    "risk": "read-only",
-    "status": "verified",
-    "requiresApproval": false,
-    "description": "Balances explicitly labelled supporting, refuting, and neutral evidence without claiming causal proof."
-  },
-  {
-    "id": "analysis.03",
-    "name": "Scenario Analyzer",
-    "category": "Advanced Analysis & Decision Intelligence",
-    "risk": "read-only",
-    "status": "verified",
-    "requiresApproval": false,
-    "description": "Computes probability-weighted scenario outcomes from supplied assumptions; not an autonomous forecast."
-  },
-  {
-    "id": "analysis.04",
     "name": "Decision Matrix Analyzer",
     "category": "Advanced Analysis & Decision Intelligence",
     "risk": "read-only",
@@ -686,10 +641,10 @@ export const ADVANCED_SKILLS: readonly AdvancedSkillDefinition[] = [
     "description": "Ranks alternatives using explicit weighted criteria and leaves the final decision to a human."
   },
   {
-    "id": "analysis.05",
+    "id": "research.10",
     "name": "Trend Analyzer",
     "category": "Advanced Analysis & Decision Intelligence",
-    "risk": "read-only",
+    "risk": "may-write",
     "status": "verified",
     "requiresApproval": false,
     "description": "Fits descriptive least-squares trends to supplied time-series observations without causal inference."
