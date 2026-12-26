@@ -51,3 +51,30 @@ test("registry rejects duplicate models, disabled models, and unsupported tasks"
     /does not support task/,
   );
 });
+
+
+test("registry enforces registered model identity and media byte limits", async () => {
+  const registry = new ModelRegistry();
+  registry.registerAdapter({
+    providerId: "local-vision",
+    supports: () => true,
+    invoke: async (model, request) => ({ output: request.input, modelId: model.modelId, providerId: model.providerId }),
+  });
+  registry.registerModel({ ...visionModel, maxInputBytes: 2 });
+  await assert.rejects(
+    registry.invoke("vision-local", { task: "image-understanding", input: { image: { bytes: new Uint8Array([1, 2, 3]) } }, modelId: "qwen-vl" }),
+    /maxInputBytes/,
+  );
+  await assert.rejects(
+    registry.invoke("vision-local", { task: "image-understanding", input: {}, modelId: "other-model" }),
+    /does not match/,
+  );
+});
+
+test("registry returns defensive descriptor copies", () => {
+  const registry = new ModelRegistry();
+  registry.registerModel(visionModel);
+  const listed = registry.listModels();
+  listed[0]!.tasks.push("chat");
+  assert.equal(registry.getModel("vision-local")?.tasks.includes("chat"), false);
+});
