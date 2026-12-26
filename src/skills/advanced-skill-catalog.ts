@@ -649,7 +649,6 @@ export const ADVANCED_SKILLS: readonly AdvancedSkillDefinition[] = [
     "requiresApproval": false,
     "description": "Research Brief Writer: research & knowledge capability. Must use registered tools, scoped permissions, structured inputs, bounded execution, trace events, and verifiable outputs."
   },
-,
   {
     "id": "analysis.01",
     "name": "Evidence Quality Analyzer",
@@ -694,7 +693,7 @@ export const ADVANCED_SKILLS: readonly AdvancedSkillDefinition[] = [
     "status": "verified",
     "requiresApproval": false,
     "description": "Fits descriptive least-squares trends to supplied time-series observations without causal inference."
-  }
+  },
   {
     "id": "agents.01",
     "name": "Agent Task Delegator",
