@@ -52,6 +52,8 @@ function createBrainFactory(config:ReturnType<typeof loadModelConfigFromEnv>,pro
   const checkpointManager=new DurableCheckpointManager(dependencies.runtime,workspace);
   const runStore=new FileRunStore(workspace);
   const projectMemory=new FileProjectMemoryStore(workspace);
+  const advancedSkillRegistry = createAdvancedSkillRegistry({ projectMemoryStore: projectMemory, securityController: dependencies.security });
+  const brainSkillTools = createBrainSkillTools(advancedSkillRegistry);
   const skillLedger=new PersistentSkillLedger(projectMemory);
   const skillLifecycle=new VersionedSkillLifecycle(new InMemorySkillsPlatform(), async (candidate) => {
     const checks = [
