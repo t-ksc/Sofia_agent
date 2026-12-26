@@ -1,6 +1,6 @@
 # Python + Rust migration target
 
-Python is the primary application/runtime target. Rust is a separate native core crate for deterministic, performance-sensitive primitives. The migration remains additive until parity gates pass.
+TypeScript remains Sofia Agent's primary product control plane and Brain runtime. This Python package is an additive specialist runtime for data collection, research synthesis, and Python-first evaluation workloads; it must not replace TypeScript authentication, tool authorization, job ownership, or the main Brain. Rust is a separate native core for deterministic, performance-sensitive primitives.
 
 ## Implemented on this branch
 
