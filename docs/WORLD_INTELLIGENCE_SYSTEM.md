@@ -2,7 +2,7 @@
 
 ## Purpose
 
-An evidence-ingestion and research-prioritisation layer inside the existing Sofia Python runtime. It tracks explicitly configured public AI, agent, coding, robotics, security, and open-source feeds; preserves provenance; deduplicates reports; and produces ranked briefings for the existing Brain and self-development workflow.
+An evidence-ingestion and research-prioritisation capability hosted by Sofia's optional Python specialist runtime. It tracks explicitly configured public AI, agent, coding, robotics, security, and open-source feeds; preserves provenance; deduplicates reports; and produces ranked briefings and evidence-grounded development proposals. The TypeScript runtime remains Sofia's primary control plane; Python outputs are untrusted specialist results and never authorize code changes or tool actions.
 
 This is additive. It does not replace the Brain, memory, skills, Agent Army, model router, or execution gateway.
 
