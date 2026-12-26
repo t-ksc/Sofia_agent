@@ -112,11 +112,11 @@ export const trendAnalyzer = (input: unknown) => {
 };
 
 const HANDLERS: ReadonlyArray<{ id: string; handler: AdvancedSkillHandler }> = [
-  { id: "research.02", handler: evidenceQualityAnalyzer },
-  { id: "research.04", handler: hypothesisEvaluator },
-  { id: "research.06", handler: scenarioAnalyzer },
-  { id: "research.09", handler: decisionMatrixAnalyzer },
-  { id: "research.10", handler: trendAnalyzer },
+  { id: "analysis.01", handler: evidenceQualityAnalyzer },
+  { id: "analysis.02", handler: hypothesisEvaluator },
+  { id: "analysis.03", handler: scenarioAnalyzer },
+  { id: "analysis.04", handler: decisionMatrixAnalyzer },
+  { id: "analysis.05", handler: trendAnalyzer },
 ];
 export function registerVerifiedAdvancedAnalysisSkills(registry: AdvancedSkillRegistry): string[] {
   const registered: string[] = [];
