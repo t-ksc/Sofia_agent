@@ -33,6 +33,7 @@ Sofia Agent is distributed under the [MIT License](LICENSE). Review third-party 
 - **Contribute:** [CONTRIBUTING.md](CONTRIBUTING.md)
 - **Report security issues:** [SECURITY.md](SECURITY.md)
 - **Model providers and user route selection:** [docs/MODEL_SELECTION.md](docs/MODEL_SELECTION.md)
+- **Multi-model and multimodal architecture:** [docs/MULTI_MODEL_ARCHITECTURE.md](docs/MULTI_MODEL_ARCHITECTURE.md)
 - **Open-source and commercial roadmap boundaries:** [docs/OPEN_SOURCE_AND_COMMERCIAL_MODEL.md](docs/OPEN_SOURCE_AND_COMMERCIAL_MODEL.md)
 - **Shared access architecture:** [docs/UNIFIED_ACCESS_ARCHITECTURE.md](docs/UNIFIED_ACCESS_ARCHITECTURE.md)
 
