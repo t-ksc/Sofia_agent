@@ -1,3 +1,23 @@
+export { createOwnerOnlyDevelopmentService } from "./autonomy/github-development-owner-gate.js";
+export type { OwnerOnlyDevelopmentOptions, OwnerOnlyDevelopmentRuntime, SofiaAuthenticatedPrincipal } from "./autonomy/github-development-owner-gate.js";
+export { runGitHubDevelopmentAgent } from "./autonomy/github-development-agent.js";
+export { createGitHubDevelopmentCheckRunner } from "./autonomy/github-development-sandbox.js";
+export { createGitHubDevelopmentWorktreeResolver } from "./autonomy/github-development-worktree.js";
+export { createGitHubDevelopmentRuntime } from "./autonomy/github-development-runtime.js";
+export type { GitHubDevelopmentRuntimeOptions } from "./autonomy/github-development-runtime.js";
+export type { GitHubDevelopmentWorktreeOptions } from "./autonomy/github-development-worktree.js";
+export { createGitHubDevelopmentRestAdapters } from "./autonomy/github-development-rest.js";
+export type { GitHubDevelopmentRestOptions } from "./autonomy/github-development-rest.js";
+export type { GitHubDevelopmentCheckRunnerOptions, GitHubDevelopmentWorkspace } from "./autonomy/github-development-sandbox.js";
+export type {
+  GitHubDevelopmentAdapters,
+  GitHubDevelopmentEvidence,
+  GitHubDevelopmentFinding,
+  GitHubDevelopmentIssue,
+  GitHubDevelopmentPatch,
+  GitHubDevelopmentResult,
+  GitHubWorkflowFailure,
+} from "./autonomy/github-development-agent.js";
 export { VersionedSkillLifecycle } from "./brain/skill-lifecycle.js";
 export { runSkillLifecycleWorkflow } from "./brain/skill-lifecycle-workflow.js";
 export { createManagedSkillLearningHandler } from "./brain/managed-skill-learning.js";
