@@ -195,7 +195,6 @@ const HANDLERS: ReadonlyArray<{ id: string; handler: AdvancedSkillHandler }> = [
   { id: "tools.07", handler: fileWorkspaceOperator },
   { id: "tools.09", handler: apiConnectorOrchestrator },
   { id: "research.07", handler: technicalDocumentationReader },
-  { id: "research.09", handler: marketGapAnalyst },
   { id: "evolution.05", handler: modelRouterOptimizer },
 ];
 export function registerVerifiedRemainingDomainSkills(registry: AdvancedSkillRegistry): string[] {
