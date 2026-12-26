@@ -34,6 +34,7 @@ export interface AgentResult {
   brainReport?: CompletionReport;
 }
 export interface AgentDependencies {
+ approvalBroker?: import("../api/approval-broker.js").ApprovalBroker;
  provider:ModelProvider;
  router:{select(kind:TaskKind,preferredRouteId?:string):ModelRoute;listRoutes?():ModelRoute[];markUnhealthy(id:string):void};
  reviewer:{review(task:string,output:string):Promise<{approved:boolean;reason:string}>};

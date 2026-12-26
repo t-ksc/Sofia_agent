@@ -102,6 +102,7 @@ export class RegistryToolGateway implements ToolGateway {
           await this.audit?.record({id:randomUUID(),at:new Date().toISOString(),runId:context.runId,principalId:context.principalId,toolName:call.tool,actionHash:assessment.actionHash,risk:assessment.risk,decision:"approval_denied",reason:"Approval handler denied the exact action.",input:redactSecrets(input)});
           return{ok:false,outcome:"not_started",data:null,evidenceId,error:{category:"permission_error",message:"Tool execution was not approved."}};
         }
+        await this.audit?.record({id:randomUUID(),at:new Date().toISOString(),runId:context.runId,principalId:context.principalId,toolName:call.tool,actionHash:assessment.actionHash,risk:assessment.risk,decision:"approval_granted",reason:"Authenticated principal approved the exact action hash.",input:redactSecrets(input)});
       }finally{context.notifyApproval(false);}
     }
     let executionStarted = false;
