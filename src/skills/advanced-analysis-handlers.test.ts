@@ -57,5 +57,5 @@ test("trend analyzer fits a descriptive linear trend and rejects duplicate times
 
 test("advanced analysis skills register only after catalog verification", () => {
   const registry = new AdvancedSkillRegistry();
-  assert.deepEqual(registerVerifiedAdvancedAnalysisSkills(registry), []);
+  assert.deepEqual(registerVerifiedAdvancedAnalysisSkills(registry), ["analysis.01", "analysis.02", "analysis.03", "analysis.04", "analysis.05"]);\n  assert.equal(registry.list().length, 5);
 });
