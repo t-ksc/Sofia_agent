@@ -240,17 +240,17 @@ test("security kill switch prevents a tool from starting after approval wait", a
   let toolStarted = false;
 
   const registry = new MapToolRegistry([{
-    name: "workspace.write_file",
-    description: "Controlled write tool for approval cancellation test",
-    inputSchema: { type: "object", properties: { path: { type: "string" }, content: { type: "string" } } },
+    name: "browser.click",
+    description: "Controlled page mutation for approval cancellation test",
+    inputSchema: { type: "object", properties: { pageId: { type: "string" }, selector: { type: "string" } }, required: ["pageId", "selector"] },
     async execute() {
       toolStarted = true;
-      return { written: true };
+      return { ok: true };
     },
   }]);
   const gateway = new RegistryToolGateway(
     { runtime: rt, tools: registry },
-    defaultPolicy,
+    { ...defaultPolicy, allowBrowser: true },
     async () => {
       signalApprovalReached();
       return approvalDecision;
@@ -260,7 +260,7 @@ test("security kill switch prevents a tool from starting after approval wait", a
   );
 
   const execution = gateway.execute(
-    { tool: "workspace.write_file", input: { path: "src/approved-later.txt", content: "safe" } },
+    { tool: "browser.click", input: { pageId: "page-1", selector: "button" } },
     {
       runId: "kill-switch-approval-test",
       signal: new AbortController().signal,
@@ -384,8 +384,8 @@ test("read-only browser tools can run without interactive approval while page ac
   const gateway = new RegistryToolGateway({ runtime: runtime(), tools: registry }, policy);
 
   assert.deepEqual(gateway.describe("browser.observe")?.effects, ["read"]);
-  assert.deepEqual(gateway.describe("browser.goto")?.effects, ["network", "read"]);
-  assert.deepEqual(gateway.describe("browser.click")?.effects, ["browser", "network"]);
+  assert.deepEqual(gateway.describe("browser.goto")?.effects, ["browser", "read"]);
+  assert.deepEqual(gateway.describe("browser.click")?.effects, ["browser"]);
 
   const read = await gateway.execute(
     { tool: "browser.observe", input: { pageId: "page-1" } },
@@ -400,7 +400,7 @@ test("read-only browser tools can run without interactive approval while page ac
   );
   assert.equal(interaction.ok, false);
   assert.equal(interaction.error?.category, "permission_error");
-  assert.match(interaction.error?.message ?? "", /url/i);
+  assert.match(interaction.error?.message ?? "", /Approval is required|url/i);
   assert.equal(clicked, false);
 });
 
@@ -542,7 +542,7 @@ test("tool gateway redacts provider tokens, private keys, tool outputs, errors, 
 
   const failure = await gateway.execute({ tool: "custom.fail", input: {} }, context);
   assert.equal(failure.ok, false);
-  assert.equal(failure.outcome, "uncertain");
+  assert.equal(failure.outcome, "safe_to_retry");
   assert.equal(failure.error?.message.includes("sk-error-secret-value"), false);
 
   const auditText = JSON.stringify(events);

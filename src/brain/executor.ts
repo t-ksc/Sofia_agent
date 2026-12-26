@@ -1308,11 +1308,31 @@ export class SofiaBrain {
           }
 
           if (verification.every((item) => item.passed)) {
-            const changedFiles = baselineId
-              ? await this.io(() =>
+            const planMutatesWorkspace = currentPlan.steps.some((step) => {
+              const effects = this.dependencies.tools.describe(step.call.tool)?.effects ?? ["destructive"];
+              return effects.some((effect) => effect === "write" || effect === "shell" || effect === "destructive");
+            });
+            let changedFiles: string[] = [];
+            let changedFilesKnown = false;
+            if (baselineId) {
+              try {
+                changedFiles = await this.io(() =>
                   this.dependencies.tools.changedFiles(baselineId!, this.signal),
-                )
-              : [];
+                );
+                changedFilesKnown = true;
+              } catch {
+                // Resume can lose an in-memory baseline after process restart.
+                // Read-only plans may continue; mutating plans fail closed below.
+                changedFiles = [];
+                changedFilesKnown = false;
+              }
+            }
+            if (planMutatesWorkspace && !changedFilesKnown) {
+              throw new RecoverableFailure(
+                "incomplete_solution",
+                "Workspace changes could not be confirmed against the run baseline.",
+              );
+            }
             const diffResult = await this.io(() =>
               this.dependencies.tools.execute(
                 { tool: "git.diff", input: {} },
@@ -1336,6 +1356,7 @@ export class SofiaBrain {
               acceptanceCriteria: (input.acceptanceCriteria ?? []).map(
                 (criterion) => criterion.description,
               ),
+              requireChangedFiles: planMutatesWorkspace,
             });
             this.emit({
               type: "brain.review.completed",

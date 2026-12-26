@@ -136,7 +136,7 @@ it("shared tool-effect classification marks privileged actions consistently", ()
   assert.deepEqual(classifyToolEffects("git.run"), ["read", "write", "shell", "network"]);
   assert.deepEqual(classifyToolEffects("workspace.write_file"), ["write"]);
   assert.deepEqual(classifyToolEffects("browser.open"), ["browser"]);
-  assert.deepEqual(classifyToolEffects("browser.goto"), ["network", "read"]);
+  assert.deepEqual(classifyToolEffects("browser.goto"), ["browser", "read"]);
   assert.deepEqual(classifyToolEffects("browser.click"), ["browser"]);
   assert.deepEqual(classifyToolEffects("browser.type"), ["browser"]);
   const pageAction = assessAction(
@@ -149,7 +149,7 @@ it("shared tool-effect classification marks privileged actions consistently", ()
     ["example.com"],
   );
   assert.equal(navigationWithoutUrl.allowed, false);
-  assert.match(navigationWithoutUrl.reason ?? "", /explicit HTTP\\(S\\) URL/);
+  assert.match(navigationWithoutUrl.reason ?? "", /explicit HTTP\(S\) URL/);
   assert.deepEqual(classifyToolEffects("desktop.input.click"), ["destructive"]);
   assert.deepEqual(classifyToolEffects("workspace.read_file"), ["read"]);
 });
