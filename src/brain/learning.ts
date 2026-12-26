@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import type { FailureCategory, Strategy } from "./types.js";
+import { redactSecrets } from "../security/guard.js";
 
 export interface LearnedSkillCandidate {
   name: string;
@@ -52,7 +53,7 @@ export function buildSkillCandidate(input: {
 }): LearnedSkillCandidate {
   return {
     name: `repair-${input.category}`,
-    trigger: input.message.slice(0, 240),
+    trigger: String(redactSecrets(input.message)).slice(0, 240),
     category: input.category,
     strategy: input.strategy,
     procedure: [
@@ -62,6 +63,6 @@ export function buildSkillCandidate(input: {
       "confirm the full task verification passes",
     ],
     verification: ["typecheck", "test", "build"],
-    evidenceIds: [...input.evidenceIds],
+    evidenceIds: input.evidenceIds.slice(0, 40).map((id) => String(redactSecrets(id)).slice(0, 200)),
   };
 }

@@ -1,6 +1,7 @@
 import { promises as fs, readFileSync } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { redactSecrets } from "../security/guard.js";
 
 export interface SkillPerformance {
   id: string;
@@ -163,7 +164,7 @@ export class EvolutionEngine {
     local.failures++;
     s.confidence = clamp(s.confidence * 0.75 - 0.05, 0.05, 0.95);
     s.lastFailureAt = new Date().toISOString();
-    s.lastFailure = message.slice(0, 500);
+    s.lastFailure = String(redactSecrets(message)).slice(0, 500);
     s.failureHistory.push({ at: s.lastFailureAt, message: s.lastFailure });
     s.failureHistory = s.failureHistory.slice(-20);
     void this.persist();
@@ -216,9 +217,11 @@ export class EvolutionEngine {
     this.persistChain = this.persistChain.then(async () => {
       const tmp = this.file! + "." + process.pid + "." + randomUUID() + ".tmp";
       try {
-        await fs.mkdir(path.dirname(this.file!), { recursive: true });
-        await fs.writeFile(tmp, serialized, { encoding: "utf8", flag: "wx" });
+        await fs.mkdir(path.dirname(this.file!), { recursive: true, mode: 0o700 });
+        if (process.platform !== "win32") await fs.chmod(path.dirname(this.file!), 0o700);
+        await fs.writeFile(tmp, serialized, { encoding: "utf8", flag: "wx", mode: 0o600 });
         await fs.rename(tmp, this.file!);
+        if (process.platform !== "win32") await fs.chmod(this.file!, 0o600);
       } catch {
         // Learning is best-effort; execution semantics never depend on persistence.
         // Never leave a temporary snapshot behind after a failed write/rename.

@@ -1,4 +1,5 @@
 import { fenceUntrustedOutput } from "../security/untrusted.js";
+import { redactSecrets } from "../security/guard.js";
 import { randomUUID } from "node:crypto";
 
 import {
@@ -13,14 +14,14 @@ import { runVerification } from "./verification.js";
 import { executeGraph } from "./graph-engine.js";
 import { diagnosisFromFailure, failureEvidenceFromVerification, preferredStrategy } from "./failure-analysis.js";
 import { compactSkillContext, matchSkills } from "./skills.js";
-import type { LearnedSkillCandidate, SkillLedger } from "./learning.js";
+import { buildSkillCandidate, type LearnedSkillCandidate, type SkillLedger } from "./learning.js";
 import { compactProjectContext, type ProjectContext } from "./project-context.js";
 import { isSubagentToolAllowed, roleForTask, subagentToolCatalog, type SubagentRuntime, type SubagentResult } from "./subagents.js";
 import { ExecutionTrace, type ExecutionTraceEntry } from "./execution-trace.js";
 import type { BrainRunSnapshot } from "./run-state.js";
 import type { RepositoryMap } from "./repository-intelligence.js";
 import { compactRepositoryMap } from "./repository-intelligence.js";
-import { reviewCodeChange } from "../review/code-review.js";
+import { reviewCodeChangeWithRust } from "../review/code-review.js";
 import type { RunStore } from "./run-store.js";
 import type { ProjectMemoryEntry, ProjectMemoryStore } from "./project-memory.js";
 import type { EvolutionEngine } from "./evolution.js";
@@ -1328,7 +1329,7 @@ export class SofiaBrain {
               diffResult.ok && diffResult.data
                 ? JSON.stringify(diffResult.data)
                 : undefined;
-            const review = reviewCodeChange({
+            const review = await reviewCodeChangeWithRust({
               task: input.task,
               changedFiles,
               verification,
@@ -1480,7 +1481,11 @@ export class SofiaBrain {
       // Keep a compact, reusable workflow trace only when trusted verification
       // produced evidence. Never persist tool inputs or outputs, which may contain
       // user data or secrets; this memory is advisory context, not an executable skill.
-      const workflowEvidence = verification.flatMap((item) => item.evidenceIds).filter(Boolean).slice(0, 12);
+      const workflowEvidence = verification
+        .flatMap((item) => item.evidenceIds)
+        .filter(Boolean)
+        .slice(0, 12)
+        .map((id) => String(redactSecrets(id)).slice(0, 200));
       if (
         this.dependencies.projectMemory &&
         this.projectContext &&
@@ -1489,14 +1494,14 @@ export class SofiaBrain {
         workflowEvidence.length > 0
       ) {
         const workflowSteps = currentPlan.steps.slice(0, 12).map((step) => ({
-          tool: step.call.tool.slice(0, 160),
-          objective: step.objective.slice(0, 160),
+          tool: String(redactSecrets(step.call.tool)).slice(0, 160),
+          objective: String(redactSecrets(step.objective)).slice(0, 160),
         }));
-        const objective = understanding.objective.slice(0, 300);
+        const objective = String(redactSecrets(understanding.objective)).slice(0, 300);
         const content = [
           "Verified workflow pattern (advisory reference only)",
           "Objective: " + objective,
-          "Task type: " + (understanding.requiredCapabilities[0] ?? "general"),
+          "Task type: " + String(redactSecrets(understanding.requiredCapabilities[0] ?? "general")).slice(0, 120),
           "Successful steps:",
           ...workflowSteps.map((step, index) => (index + 1) + ". " + step.tool + ": " + step.objective),
           "Verification evidence: " + workflowEvidence.join(", "),
@@ -1530,15 +1535,15 @@ export class SofiaBrain {
         const last = this.diagnoses[this.diagnoses.length - 1]!;
         const strategy = this.decisions[this.decisions.length - 1]?.strategy ?? "fix-implementation";
         const evidenceIds = verification.flatMap((item) => item.evidenceIds);
-        const learnedCandidate: LearnedSkillCandidate = {
-          name: "repair-" + last.category,
-          trigger: last.message.slice(0, 240),
+        const learnedCandidate = buildSkillCandidate({
           category: last.category,
           strategy,
-          procedure: ["inspect trusted failure evidence", "apply the successful repair strategy", "run the failing verification", "confirm full verification passes"],
-          verification: verification.map((item) => item.criterionId),
+          message: last.message,
           evidenceIds,
-        };
+        });
+        learnedCandidate.verification = verification
+          .map((item) => String(redactSecrets(item.criterionId)).slice(0, 200))
+          .slice(0, 40);
         // Learning is opt-in: absence of an explicit host approval callback must fail closed.
         let mayActivate = false;
         if (this.dependencies.onSkillCandidate) {
