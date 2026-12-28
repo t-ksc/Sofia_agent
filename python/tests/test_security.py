@@ -19,10 +19,36 @@ def test_declared_plugin_effect_cannot_downgrade_unknown_tool() -> None:
         raise AssertionError("unknown plugins must remain privileged by default")
 
 
-def test_browser_navigation_uses_browser_capability_not_unrestricted_network() -> None:
-    assert classify_tool_effects("browser.navigate") == (ToolEffect.BROWSER, ToolEffect.READ)
+def test_browser_navigation_requires_network_capability() -> None:
+    assert classify_tool_effects("browser.goto") == (ToolEffect.NETWORK, ToolEffect.READ)
+    assert classify_tool_effects("browser.navigate") == (ToolEffect.NETWORK, ToolEffect.READ)
     policy = ExecutionPolicy()
-    assert_tool_allowed(policy, "browser.navigate", classify_tool_effects("browser.navigate"))
+    try:
+        assert_tool_allowed(policy, "browser.navigate", classify_tool_effects("browser.navigate"))
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError("browser navigation must require network permission")
+    assert_tool_allowed(
+        ExecutionPolicy(allow_network=True),
+        "browser.navigate",
+        classify_tool_effects("browser.navigate"),
+    )
+
+
+def test_project_verify_requires_shell_capability() -> None:
+    assert classify_tool_effects("project.verify") == (ToolEffect.SHELL,)
+    try:
+        assert_tool_allowed(ExecutionPolicy(), "project.verify", classify_tool_effects("project.verify"))
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError("project.verify must require shell permission")
+    assert_tool_allowed(
+        ExecutionPolicy(allow_shell=True),
+        "project.verify",
+        classify_tool_effects("project.verify"),
+    )
 
 
 def test_reserved_namespace_cannot_downgrade_effects() -> None:

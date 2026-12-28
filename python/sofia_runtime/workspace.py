@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 from typing import Any, Sequence
 
-from .security import ExecutionPolicy, ToolEffect
+from .security import ExecutionPolicy, ToolEffect, is_blocked_workspace_path
 from .tools import SofiaTool, ToolContext
 
 
@@ -23,22 +23,39 @@ class WorkspaceRuntime:
         # A real container/OS sandbox must be injected before commands can execute.
         self.process_runner = process_runner
 
+    def _reject_blocked(self, relative: str) -> None:
+        if is_blocked_workspace_path(relative, self.policy.blocked_paths):
+            raise PermissionError(f"Path is blocked by policy: {relative}")
+
     def resolve(self, relative: str, *, allow_missing: bool = False) -> Path:
+        if not relative or "\x00" in relative:
+            raise PermissionError("Unsafe workspace path")
         candidate = Path(relative)
         if candidate.is_absolute():
             raise PermissionError("Absolute paths are not allowed")
-        resolved = (self.root / candidate).resolve(strict=not allow_missing)
+        lexical = Path(os.path.normpath(relative))
+        if lexical.as_posix() == ".." or ".." in lexical.parts:
+            raise PermissionError("Path escapes the configured workspace")
+        self._reject_blocked(lexical.as_posix())
+        probe = self.root
+        for part in lexical.parts:
+            if part in {"", "."}:
+                continue
+            probe = probe / part
+            if probe.is_symlink():
+                real_probe = probe.resolve(strict=True)
+                try:
+                    real_probe.relative_to(self.root)
+                except ValueError as exc:
+                    raise PermissionError("Path escapes the configured workspace") from exc
+                self._reject_blocked(real_probe.relative_to(self.root).as_posix())
+        resolved = (self.root / lexical).resolve(strict=not allow_missing)
         try:
             resolved.relative_to(self.root)
         except ValueError as exc:
             raise PermissionError("Path escapes the configured workspace") from exc
         rel = resolved.relative_to(self.root).as_posix()
-        parts = Path(rel).parts
-        for blocked in self.policy.blocked_paths:
-            blocked_parts = Path(blocked).parts
-            if any(parts[index:index + len(blocked_parts)] == blocked_parts
-                   for index in range(max(1, len(parts) - len(blocked_parts) + 1))):
-                raise PermissionError(f"Path is blocked by policy: {blocked}")
+        self._reject_blocked(rel)
         return resolved
 
     async def read_file(self, path: str) -> dict[str, Any]:
@@ -80,8 +97,11 @@ class WorkspaceRuntime:
         def scan() -> list[dict[str, Any]]:
             entries: list[dict[str, Any]] = []
             for item in sorted(target.iterdir(), key=lambda p: p.name.lower()):
+                relative = item.relative_to(self.root).as_posix()
+                if is_blocked_workspace_path(relative, self.policy.blocked_paths):
+                    continue
                 try:
-                    safe = self.resolve(item.relative_to(self.root).as_posix())
+                    safe = self.resolve(relative)
                 except (PermissionError, FileNotFoundError):
                     continue
                 entries.append({"name": safe.name, "path": safe.relative_to(self.root).as_posix(),
@@ -99,10 +119,13 @@ class WorkspaceRuntime:
         def scan() -> list[dict[str, Any]]:
             matches: list[dict[str, Any]] = []
             for file in target.rglob("*"):
-                if not file.is_file():
+                if file.is_symlink() or not file.is_file():
+                    continue
+                relative = file.relative_to(self.root).as_posix()
+                if is_blocked_workspace_path(relative, self.policy.blocked_paths):
                     continue
                 try:
-                    safe = self.resolve(file.relative_to(self.root).as_posix())
+                    safe = self.resolve(relative)
                     if safe.stat().st_size > self.max_file_bytes:
                         continue
                     for line_number, line in enumerate(safe.read_text(encoding="utf-8", errors="replace").splitlines(), 1):

@@ -124,6 +124,8 @@ def create_app(
             process_runner=process_runner,
         )
 
+    application = FastAPI(title="Sofia Agent", version="0.5.0")
+
     def get_army_store() -> SQLiteArmyStore:
         nonlocal armies
         if armies is None:
@@ -201,7 +203,6 @@ def create_app(
         active_worker.army_store = get_army_store()
     if active_worker is not None:
         active_worker.army_metrics_store = get_army_metrics_store()
-    application = FastAPI(title="Sofia Agent", version="0.5.0")
     application.state.settings = runtime_settings
     application.state.gateway = gateway
     application.state.project_runtime = project_runtime
@@ -246,12 +247,60 @@ def create_app(
             application.state.job_store = store
         return store
 
-    def authenticated_principal(authorization: str | None) -> str:
-        expected = runtime_settings.api_bearer_token.get_secret_value()
-        if not expected:
-            raise HTTPException(status_code=503, detail="API execution is not configured")
+    run_token = runtime_settings.api_bearer_token.get_secret_value()
+    approval_token = runtime_settings.api_approval_token.get_secret_value()
+    def _tokens_equal(left: str, right: str) -> bool:
+        if not left or not right or len(left) != len(right):
+            return False
+        return hmac.compare_digest(left, right)
+
+    if _tokens_equal(run_token, approval_token):
+        raise ValueError("SOFIA_API_APPROVAL_TOKEN must be distinct from SOFIA_API_BEARER_TOKEN")
+    run_scopes = frozenset(
+        scope.strip() for scope in runtime_settings.api_scopes.split(",")
+        if scope.strip() and scope.strip() != "security:approve"
+    )
+
+    def _bearer_token(authorization: str | None) -> str:
         scheme, _, supplied = (authorization or "").partition(" ")
-        if scheme.lower() != "bearer" or not supplied or not hmac.compare_digest(supplied, expected):
+        if scheme.lower() != "bearer" or not supplied:
+            raise HTTPException(
+                status_code=401,
+                detail="Unauthorized",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        return supplied
+
+    def authenticated_principal(
+        authorization: str | None,
+        *,
+        required_scopes: tuple[str, ...] = (),
+        any_scopes: tuple[str, ...] = (),
+    ) -> str:
+        if not run_token:
+            raise HTTPException(status_code=503, detail="API execution is not configured")
+        supplied = _bearer_token(authorization)
+        if not _tokens_equal(supplied, run_token):
+            raise HTTPException(
+                status_code=401,
+                detail="Unauthorized",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        if required_scopes and not all(scope in run_scopes for scope in required_scopes):
+            raise HTTPException(status_code=403, detail="Forbidden")
+        if any_scopes and not any(scope in run_scopes for scope in any_scopes):
+            raise HTTPException(status_code=403, detail="Forbidden")
+        if not required_scopes and not any_scopes:
+            raise HTTPException(status_code=403, detail="Forbidden")
+        return runtime_settings.api_principal_id
+
+    def authenticated_approver(authorization: str | None) -> str:
+        if not approval_token:
+            raise HTTPException(status_code=503, detail="Approval API is not configured")
+        supplied = _bearer_token(authorization)
+        if _tokens_equal(supplied, run_token):
+            raise HTTPException(status_code=403, detail="Forbidden")
+        if not _tokens_equal(supplied, approval_token):
             raise HTTPException(
                 status_code=401,
                 detail="Unauthorized",
@@ -274,29 +323,29 @@ def create_app(
     async def readiness() -> dict[str, Any]:
         missing = []
         if not runtime_settings.api_bearer_token.get_secret_value():
-            missing.append("SOFIA_API_BEARER_TOKEN")
+            missing.append("api")
         if not runtime_settings.model_is_configured and composed_brain is None:
-            missing.append("model_provider")
+            missing.append("model")
         if gateway is None:
-            missing.append("tool_gateway")
+            missing.append("tools")
         if (
             effective_tool_policy.allow_shell
             and project_runtime is not None
             and project_runtime.process_runner is None
         ):
-            missing.append("isolated_process_sandbox")
+            missing.append("sandbox")
         if runtime_settings.worker_enabled and active_worker is None:
-            missing.append("durable_worker_requires_brain_and_tool_gateway")
+            missing.append("worker")
         if composed_brain is None:
             missing.append("brain")
-        return {"ready": not missing, "runtime": "python", "missing": missing}
+        return {"ready": not missing, "runtime": "python"}
 
     @application.post("/v1/runs", tags=["agent"])
     async def run_task(
         request: RunRequest,
         authorization: str | None = Header(default=None),
     ) -> dict[str, Any]:
-        principal_id = authenticated_principal(authorization)
+        principal_id = authenticated_principal(authorization, required_scopes=("agent:run",))
         if gateway is None or composed_brain is None:
             raise HTTPException(status_code=503, detail="Brain and Tool Gateway are not ready")
         result = await composed_brain.run(request.task, principal_id=principal_id)
@@ -309,7 +358,7 @@ def create_app(
         after: int = Query(default=0, ge=0),
         limit: int = Query(default=100, ge=1, le=200),
     ) -> dict[str, Any]:
-        principal_id = authenticated_principal(authorization)
+        principal_id = authenticated_principal(authorization, any_scopes=("agent:read", "agent:run"))
         events = await get_event_store().list(
             run_id, principal_id=principal_id, after=after, limit=limit,
         )
@@ -321,7 +370,7 @@ def create_app(
         authorization: str | None = Header(default=None),
         limit: int = Query(default=100, ge=1, le=200),
     ) -> dict[str, Any]:
-        principal_id = authenticated_principal(authorization)
+        principal_id = authenticated_principal(authorization, any_scopes=("agent:read", "agent:run"))
         rows = await get_army_store().list(principal_id, limit=limit)
         return {
             "armies": [
@@ -339,7 +388,7 @@ def create_app(
         definition: ArmyDefinition,
         authorization: str | None = Header(default=None),
     ) -> dict[str, Any]:
-        principal_id = authenticated_principal(authorization)
+        principal_id = authenticated_principal(authorization, required_scopes=("agent:run",))
         try:
             row = await get_army_store().create(principal_id, definition)
         except ArmyConflictError as exc:
@@ -357,7 +406,7 @@ def create_app(
         army_id: str,
         authorization: str | None = Header(default=None),
     ) -> dict[str, Any]:
-        principal_id = authenticated_principal(authorization)
+        principal_id = authenticated_principal(authorization, any_scopes=("agent:read", "agent:run"))
         try:
             row = await get_army_store().get(principal_id, army_id)
         except ArmyNotFoundError:
@@ -374,7 +423,7 @@ def create_app(
         body: "ArmyUpdateRequest",
         authorization: str | None = Header(default=None),
     ) -> dict[str, Any]:
-        principal_id = authenticated_principal(authorization)
+        principal_id = authenticated_principal(authorization, required_scopes=("agent:run",))
         try:
             row = await get_army_store().update(
                 principal_id, army_id, expected_version=body.expected_version,
@@ -398,7 +447,7 @@ def create_app(
         expected_version: int = Query(ge=1),
         authorization: str | None = Header(default=None),
     ) -> dict[str, Any]:
-        principal_id = authenticated_principal(authorization)
+        principal_id = authenticated_principal(authorization, required_scopes=("agent:run",))
         try:
             await get_army_store().archive(
                 principal_id, army_id, expected_version=expected_version,
@@ -417,7 +466,7 @@ def create_app(
         authorization: str | None = Header(default=None),
     ) -> dict[str, Any]:
         """Return owner-scoped observed execution metrics, never inferred accuracy."""
-        principal_id = authenticated_principal(authorization)
+        principal_id = authenticated_principal(authorization, any_scopes=("agent:read", "agent:run"))
         try:
             record = await get_army_store().get(principal_id, army_id)
         except ArmyNotFoundError:
@@ -440,7 +489,7 @@ def create_app(
         authorization: str | None = Header(default=None),
     ) -> dict[str, Any]:
         """Return advisory capability matches from the caller's own army only."""
-        principal_id = authenticated_principal(authorization)
+        principal_id = authenticated_principal(authorization, required_scopes=("agent:run",))
         try:
             record = await get_army_store().get(principal_id, army_id)
         except ArmyNotFoundError:
@@ -461,7 +510,7 @@ def create_app(
         authorization: str | None = Header(default=None),
     ) -> dict[str, Any]:
         """Queue an owner-scoped army run for the configured DurableWorker."""
-        principal_id = authenticated_principal(authorization)
+        principal_id = authenticated_principal(authorization, required_scopes=("agent:run",))
         if active_worker is None or getattr(active_worker, "army_store", None) is None:
             raise HTTPException(status_code=503, detail="Durable Army execution is not configured")
         try:
@@ -485,14 +534,14 @@ def create_app(
         authorization: str | None = Header(default=None),
     ) -> dict[str, Any]:
         """Persist a task for a separately composed DurableWorker to execute."""
-        principal_id = authenticated_principal(authorization)
+        principal_id = authenticated_principal(authorization, required_scopes=("agent:run",))
         return await get_store().submit(request.task, principal_id=principal_id)
 
     @application.get("/v1/tool-approvals", tags=["security"])
     async def list_tool_approvals(
         authorization: str | None = Header(default=None),
     ) -> dict[str, Any]:
-        principal_id = authenticated_principal(authorization)
+        principal_id = authenticated_approver(authorization)
         if persistent_approvals is None:
             raise HTTPException(status_code=404, detail="Persistent approval inbox is not configured")
         return {"approvals": await persistent_approvals.list_pending(principal_id)}
@@ -503,7 +552,7 @@ def create_app(
         body: ApprovalDecisionRequest,
         authorization: str | None = Header(default=None),
     ) -> dict[str, Any]:
-        principal_id = authenticated_principal(authorization)
+        principal_id = authenticated_approver(authorization)
         if persistent_approvals is None:
             raise HTTPException(status_code=404, detail="Persistent approval inbox is not configured")
         changed = await persistent_approvals.decide(
@@ -518,7 +567,7 @@ def create_app(
         authorization: str | None = Header(default=None),
         limit: int = Query(default=50, ge=1, le=200),
     ) -> dict[str, Any]:
-        principal_id = authenticated_principal(authorization)
+        principal_id = authenticated_principal(authorization, any_scopes=("agent:read", "agent:run"))
         return {"jobs": await get_store().list(principal_id=principal_id, limit=limit)}
 
     @application.get("/v1/jobs/{job_id}/attempts", tags=["jobs"])
@@ -527,7 +576,7 @@ def create_app(
         authorization: str | None = Header(default=None),
         limit: int = Query(default=50, ge=1, le=200),
     ) -> dict[str, Any]:
-        principal_id = authenticated_principal(authorization)
+        principal_id = authenticated_principal(authorization, any_scopes=("agent:read", "agent:run"))
         await owned_job(job_id, principal_id)
         return {"job_id": job_id, "attempts": await get_store().get_attempts(
             job_id, principal_id=principal_id, limit=limit,
@@ -538,7 +587,7 @@ def create_app(
         job_id: str,
         authorization: str | None = Header(default=None),
     ) -> dict[str, Any]:
-        principal_id = authenticated_principal(authorization)
+        principal_id = authenticated_principal(authorization, any_scopes=("agent:read", "agent:run"))
         return await owned_job(job_id, principal_id)
 
     @application.post("/v1/jobs/{job_id}/reconcile", tags=["jobs"])
@@ -548,7 +597,7 @@ def create_app(
         authorization: str | None = Header(default=None),
     ) -> dict[str, Any]:
         """Owner-confirmed recovery for interrupted jobs with uncertain outcomes."""
-        principal_id = authenticated_principal(authorization)
+        principal_id = authenticated_principal(authorization, required_scopes=("agent:run",))
         await owned_job(job_id, principal_id)
         active_store = get_store()
         try:
@@ -568,7 +617,7 @@ def create_app(
         job_id: str,
         authorization: str | None = Header(default=None),
     ) -> dict[str, Any]:
-        principal_id = authenticated_principal(authorization)
+        principal_id = authenticated_principal(authorization, required_scopes=("agent:run",))
         job = await owned_job(job_id, principal_id)
         if job["status"] in {"completed", "failed", "cancelled"}:
             raise HTTPException(status_code=409, detail="Job is already terminal")

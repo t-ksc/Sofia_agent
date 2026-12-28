@@ -19,21 +19,46 @@ class MessagingAccessPolicy:
     allowed_users: frozenset[str]
     allowed_conversations: frozenset[str]
     enabled: bool = False
+    owner_only: bool = False
 
     def allows(self, identity: MessagingIdentity) -> bool:
         if not self.enabled or not identity.user_id or not identity.conversation_id:
             return False
-        return identity.user_id in self.allowed_users and identity.conversation_id in self.allowed_conversations
+        if identity.user_id not in self.allowed_users or identity.conversation_id not in self.allowed_conversations:
+            return False
+        if self.owner_only:
+            # Owner-only reporting maps one private user to that same private chat.
+            if identity.user_id != identity.conversation_id:
+                return False
+            if identity.conversation_id.startswith("-"):
+                return False
+            if len(self.allowed_users) != 1 or len(self.allowed_conversations) != 1:
+                return False
+        return True
+
+
+def _csv_ids(raw: str) -> frozenset[str]:
+    return frozenset(x.strip() for x in raw.split(",") if x.strip())
 
 
 def load_messaging_policy(environ: Mapping[str, str] | None = None,
                           *, platform: str = "telegram") -> MessagingAccessPolicy:
     env = os.environ if environ is None else environ
     prefix = "SOFIA_TELEGRAM" if platform == "telegram" else "SOFIA_DISCORD"
-    users = frozenset(x.strip() for x in env.get(f"{prefix}_ALLOWED_USER_IDS", "").split(",") if x.strip())
-    conversations = frozenset(
-        x.strip() for x in env.get(f"{prefix}_ALLOWED_CHAT_IDS", "").split(",") if x.strip()
-    )
+    users = _csv_ids(env.get(f"{prefix}_ALLOWED_USER_IDS", ""))
+    conversations = _csv_ids(env.get(f"{prefix}_ALLOWED_CHAT_IDS", ""))
     enabled = env.get(f"{prefix}_ENABLED", "false").strip().lower() == "true"
+    owner_only = platform == "telegram"
+    if owner_only:
+        owner = next(iter(users), "")
+        owner_chat = next(iter(conversations), "")
+        owner_configured = (
+            len(users) == 1
+            and len(conversations) == 1
+            and owner == owner_chat
+            and not owner_chat.startswith("-")
+        )
+        # Telegram is owner-only: multi-user, group, or mismatched IDs disable access.
+        return MessagingAccessPolicy(users, conversations, enabled and owner_configured, True)
     # A configured integration without both allowlists is deliberately disabled.
-    return MessagingAccessPolicy(users, conversations, enabled and bool(users) and bool(conversations))
+    return MessagingAccessPolicy(users, conversations, enabled and bool(users) and bool(conversations), False)

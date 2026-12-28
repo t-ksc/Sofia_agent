@@ -22,6 +22,8 @@ class Settings(BaseSettings):
     worker_poll_interval: float = 1.0
 
     api_bearer_token: SecretStr = SecretStr("")
+    api_approval_token: SecretStr = SecretStr("")
+    api_scopes: str = "agent:run,agent:read"
     audit_secret: SecretStr = SecretStr("")
     api_principal_id: str = "api-client"
 

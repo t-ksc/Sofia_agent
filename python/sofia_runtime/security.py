@@ -6,9 +6,12 @@ cannot downgrade reserved Sofia namespaces.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from enum import StrEnum
+from pathlib import Path
 from typing import Mapping, Sequence
+from urllib.parse import urlsplit
 
 
 class ToolEffect(StrEnum):
@@ -28,6 +31,13 @@ class RiskLevel(StrEnum):
 
 
 RISK_RANK = {RiskLevel.LOW: 0, RiskLevel.MEDIUM: 1, RiskLevel.HIGH: 2, RiskLevel.CRITICAL: 3}
+
+_SECRET_NAME = re.compile(
+    r"^(?:\.env(?:\..*)?|.*\.(?:pem|key|p12|pfx|crt)|id_(?:rsa|ed25519)|"
+    r"credentials(?:\.json)?|secrets?(?:\.json|\.ya?ml)?)$",
+    re.IGNORECASE,
+)
+_HTTP_URL = re.compile(r"https?://[^\s\"'<>]+", re.IGNORECASE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,7 +65,7 @@ class ExecutionPolicy:
 
 def classify_tool_effects(name: str) -> tuple[ToolEffect, ...]:
     if name in {"browser.goto", "browser.navigate"}:
-        return (ToolEffect.BROWSER, ToolEffect.READ)
+        return (ToolEffect.NETWORK, ToolEffect.READ)
     if name in {"browser.open", "browser.observe", "browser.screenshot", "browser.close"}:
         return (ToolEffect.READ,)
     if name.startswith("browser."):
@@ -63,8 +73,10 @@ def classify_tool_effects(name: str) -> tuple[ToolEffect, ...]:
     if name in {"desktop.system.discover", "desktop.workspace.list_files",
                 "desktop.workspace.read_file", "desktop.screen.capture",
                 "workspace.read_file", "workspace.list_files", "workspace.search",
-                "git.diff", "project.verify"}:
+                "git.diff"}:
         return (ToolEffect.READ,)
+    if name == "project.verify":
+        return (ToolEffect.SHELL,)
     if name in {"desktop.workspace.write_file", "workspace.write_file", "workspace.apply_patch"}:
         return (ToolEffect.WRITE,)
     if name == "terminal.run":
@@ -87,6 +99,98 @@ def effective_tool_effects(name: str, declared: Sequence[ToolEffect] | None = No
     if declared is None:
         return inferred
     return tuple(dict.fromkeys((*inferred, *declared)))
+
+
+def is_secret_filename(name: str) -> bool:
+    return bool(name) and _SECRET_NAME.fullmatch(name) is not None
+
+
+def is_blocked_workspace_path(relative: str, blocked_paths: Sequence[str] = ()) -> bool:
+    """Return True when a workspace-relative path matches policy or secret filenames."""
+    if not relative or relative in {".", ""}:
+        return False
+    normalized = relative.replace("\\", "/").strip("/")
+    if not normalized:
+        return False
+    parts = tuple(part for part in Path(normalized).parts if part not in {"", "."})
+    lowered = tuple(part.lower() for part in parts)
+    if any(is_secret_filename(part) for part in parts):
+        return True
+    policy_path = "/".join(lowered)
+    segments = list(lowered)
+    for pattern in blocked_paths:
+        normalized_pattern = pattern.replace("\\", "/").strip("/").lower()
+        if not normalized_pattern:
+            continue
+        pattern_parts = tuple(part for part in normalized_pattern.split("/") if part)
+        if not pattern_parts:
+            continue
+        if policy_path == normalized_pattern or policy_path.startswith(normalized_pattern + "/"):
+            return True
+        if len(pattern_parts) == 1 and pattern_parts[0] in segments:
+            return True
+        width = len(pattern_parts)
+        if any(tuple(segments[index:index + width]) == pattern_parts
+               for index in range(max(0, len(segments) - width + 1))):
+            return True
+    return False
+
+
+def collect_http_urls(value: object, output: list[str] | None = None) -> list[str]:
+    found = output if output is not None else []
+    if isinstance(value, str):
+        for match in _HTTP_URL.finditer(value):
+            url = match.group(0).rstrip("),.;")
+            if url:
+                found.append(url)
+    elif isinstance(value, Mapping):
+        for item in value.values():
+            collect_http_urls(item, found)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            collect_http_urls(item, found)
+    return found
+
+
+def host_is_allowed(host: str, allowed_hosts: Sequence[str]) -> bool:
+    candidate = host.rstrip(".").lower()
+    if not candidate or not allowed_hosts:
+        return False
+    for allowed in allowed_hosts:
+        normalized = allowed.rstrip(".").lower()
+        if not normalized:
+            continue
+        if candidate == normalized or candidate.endswith("." + normalized):
+            return True
+    return False
+
+
+def assert_network_hosts_allowed(
+    policy: ExecutionPolicy,
+    tool: str,
+    raw_input: Mapping[str, object],
+    effects: Sequence[ToolEffect],
+) -> None:
+    """Fail closed unless every network destination is on SOFIA_ALLOWED_HOSTS."""
+    if ToolEffect.NETWORK not in effects:
+        return
+    explicit = raw_input.get("url")
+    urls = collect_http_urls(raw_input)
+    if isinstance(explicit, str) and explicit and explicit not in urls:
+        urls.insert(0, explicit)
+    if not urls:
+        raise PermissionError("Network actions must expose an explicit HTTP(S) URL for allowlist enforcement.")
+    if not policy.allowed_hosts:
+        raise PermissionError("Network host is not allowlisted.")
+    for url in urls:
+        try:
+            parsed = urlsplit(url)
+        except ValueError as exc:
+            raise PermissionError("Invalid network URL.") from exc
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            raise PermissionError("Invalid network URL.")
+        if not host_is_allowed(parsed.hostname, policy.allowed_hosts):
+            raise PermissionError("Network host is not allowlisted.")
 
 
 def load_policy_from_env(environ: Mapping[str, str] | None = None) -> ExecutionPolicy:

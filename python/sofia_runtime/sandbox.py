@@ -12,6 +12,8 @@ import signal
 from pathlib import Path
 from typing import Any
 
+from .security import is_blocked_workspace_path, is_secret_filename
+
 
 class SandboxUnavailableError(RuntimeError):
     pass
@@ -102,6 +104,39 @@ class BubblewrapProcessRunner:
                 sandbox.extend(["--tmpfs", destination])
             else:
                 sandbox.extend(["--ro-bind", "/dev/null", destination])
+        masked = {Path(item).as_posix() for item in self.blocked_paths}
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            current = Path(dirpath)
+            relative_dir = current.relative_to(root).as_posix()
+            if relative_dir != "." and is_blocked_workspace_path(relative_dir, self.blocked_paths):
+                dirnames[:] = []
+                continue
+            kept_dirs = []
+            for name in dirnames:
+                child = current / name
+                relative = child.relative_to(root).as_posix()
+                if child.is_symlink():
+                    if is_blocked_workspace_path(relative, self.blocked_paths) or is_secret_filename(name):
+                        raise PermissionError(f"Sandbox refuses blocked-path symlinks: {relative}")
+                    continue
+                if is_blocked_workspace_path(relative, self.blocked_paths):
+                    if relative not in masked:
+                        sandbox.extend(["--tmpfs", "/workspace/" + relative])
+                        masked.add(relative)
+                    continue
+                kept_dirs.append(name)
+            dirnames[:] = kept_dirs
+            for name in filenames:
+                child = current / name
+                relative = child.relative_to(root).as_posix()
+                if not (is_secret_filename(name) or is_blocked_workspace_path(relative, self.blocked_paths)):
+                    continue
+                if child.is_symlink():
+                    raise PermissionError(f"Sandbox refuses blocked-path symlinks: {relative}")
+                if relative in masked:
+                    continue
+                sandbox.extend(["--ro-bind", "/dev/null", "/workspace/" + relative])
+                masked.add(relative)
         # Bind the host's shared libraries read-only when present.
         for target in ("/lib", "/lib64"):
             if Path(target).exists():

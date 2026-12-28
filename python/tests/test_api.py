@@ -34,6 +34,7 @@ class FakeBrain:
 def settings(**overrides):
     values = {
         "api_bearer_token": SecretStr("test-token"),
+        "api_approval_token": SecretStr("approval-token"),
         "api_principal_id": "test-owner",
         "model_base_url": "https://model.example.test/v1",
         "model_api_key": SecretStr("model-secret"),
@@ -47,6 +48,10 @@ def auth():
     return {"Authorization": "Bearer test-token"}
 
 
+def approval_auth():
+    return {"Authorization": "Bearer approval-token"}
+
+
 def test_health_and_readiness_are_distinct(tmp_path):
     app = create_app(Settings(state_dir=str(tmp_path)))
     client = TestClient(app)
@@ -54,7 +59,8 @@ def test_health_and_readiness_are_distinct(tmp_path):
     response = client.get("/ready")
     assert response.status_code == 200
     assert response.json()["ready"] is False
-    assert "SOFIA_API_BEARER_TOKEN" in response.json()["missing"]
+    assert "missing" not in response.json()
+    assert "SOFIA_API_BEARER_TOKEN" not in str(response.json())
 
 
 def test_run_requires_configured_bearer_token(tmp_path):
@@ -104,7 +110,7 @@ def test_readiness_requires_explicit_tool_gateway_even_with_injected_brain(tmp_p
     response = TestClient(app).get("/ready")
     assert response.status_code == 200
     assert response.json()["ready"] is False
-    assert "tool_gateway" in response.json()["missing"]
+    assert "missing" not in response.json()
 
 
 def test_run_fails_closed_without_gateway_even_if_brain_is_injected(tmp_path):
@@ -326,7 +332,7 @@ def test_opt_in_worker_fails_readiness_without_composed_gateway(tmp_path):
     response = TestClient(app).get("/ready")
     assert response.status_code == 200
     assert response.json()["ready"] is False
-    assert "durable_worker_requires_brain_and_tool_gateway" in response.json()["missing"]
+    assert "missing" not in response.json()
 
 
 def test_api_composes_project_gateway_only_from_explicit_root(tmp_path):
@@ -377,7 +383,7 @@ def test_tool_approval_api_is_authenticated_and_owner_scoped(tmp_path):
             principal_id="test-owner", tool="workspace.write_file",
             input_hash="d" * 64,
             input_preview={"path": "src/app.py", "content": "print('hello')"},
-            effects=(ToolEffect.WRITE,),
+            effects=(ToolEffect.WRITE,), run_id="run-approval",
         ))
         deadline = time.monotonic() + 1
         pending = []
@@ -388,7 +394,8 @@ def test_tool_approval_api_is_authenticated_and_owner_scoped(tmp_path):
         request = pending[0]
 
         assert client.get("/v1/tool-approvals").status_code == 401
-        listed = client.get("/v1/tool-approvals", headers=auth())
+        assert client.get("/v1/tool-approvals", headers=auth()).status_code == 403
+        listed = client.get("/v1/tool-approvals", headers=approval_auth())
         assert listed.status_code == 200
         assert listed.json()["approvals"][0]["input"]["path"] == "src/app.py"
 
@@ -398,12 +405,16 @@ def test_tool_approval_api_is_authenticated_and_owner_scoped(tmp_path):
         ))
         assert other.post(
             f"/v1/tool-approvals/{request['id']}/decision",
-            headers=auth(), json={"approve": True},
+            headers=approval_auth(), json={"approve": True},
         ).status_code == 404
 
-        decided = client.post(
+        assert client.post(
             f"/v1/tool-approvals/{request['id']}/decision",
             headers=auth(), json={"approve": True},
+        ).status_code == 403
+        decided = client.post(
+            f"/v1/tool-approvals/{request['id']}/decision",
+            headers=approval_auth(), json={"approve": True},
         )
         assert decided.status_code == 200
         assert await pending_task is True
@@ -592,7 +603,8 @@ def test_readiness_reports_missing_sandbox_when_shell_is_enabled(tmp_path):
     )
     response = TestClient(app).get("/ready")
     assert response.status_code == 200
-    assert "isolated_process_sandbox" in response.json()["missing"]
+    assert response.json()["ready"] is False
+    assert "missing" not in response.json()
 
 
 
