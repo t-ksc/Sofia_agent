@@ -16,7 +16,7 @@ import { browserScreenshotStore, redactScreenshotPayload } from "../browser/scre
 import { isAmbiguousToolFailure, isIdempotentRetryableCall } from "./tool-retry.js";
 import { logSofia } from "./runtime-log.js";
 import { redactEnvSecretsDeep } from "../security/env-redact.js";
-import { isIrreversibleAction, isOwnerPrincipal, isSideEffectingTool, loadOwnerAccessConfig, ownerFullAccessEnabled, type OwnerAccessConfig } from "../security/owner-access.js";
+import { isIrreversibleAction, isOwnerPrincipal, isSideEffectingTool, loadOwnerAccessConfig, type OwnerAccessConfig } from "../security/owner-access.js";
 
 function digest(value:string){return createHash("sha256").update(value).digest("hex");}
 function deepFreeze<T>(value:T):T {
@@ -125,7 +125,10 @@ export class RegistryToolGateway implements ToolGateway {
       && ["typecheck", "test", "build"].includes(String(input.kind));
     const ownerPrincipal = isOwnerPrincipal(context.principalId, this.ownerAccess.ownerPrincipals);
     const irreversible = isIrreversibleAction(canonicalName, input as Record<string, unknown>);
-    const ownerAutonomous = (this.ownerAccess.ownerFullAccess || ownerFullAccessEnabled()) && ownerPrincipal && !irreversible;
+    const hasHighImpactEffect = descriptor.effects.some((effect) => effect === "shell" || effect === "destructive");
+    const ownerAutonomous = ownerPrincipal && !irreversible && (
+      this.ownerAccess.ownerFullAccess || (this.ownerAccess.ownerAutoApprove && !hasHighImpactEffect)
+    );
     const requiresApproval = irreversible
       || (!ownerAutonomous && (
         permission.requireApproval === true
