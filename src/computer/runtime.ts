@@ -114,7 +114,7 @@ export class LiveComputerRuntime {
       + "\nWatch: " + view
       + "\nSend a new message to steer, /stop to pause, or /takeover to control.",
     );
-    if (command.kind === "act" && input.announceImage) {
+    if (command.kind === "live" && input.announceImage) {
       const frame = await session.waitForFirstFrame();
       if (frame) {
         await input.announceImage("ภาพหน้าจอจริงจาก Sofia Computer Runtime · " + new Date(frame.capturedAt).toISOString(), frame.bytes, frame.mimeType);
