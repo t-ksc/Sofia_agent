@@ -14,6 +14,10 @@ import { createDiscordMessageHandler } from "./discord-message-handler.js";
 import { discordAccessDenial, discordAccessDenialThai, logDiscordAccessDenied } from "../integrations/messaging/discord-access.js";
 import { isDiscordVoiceCommand } from "../voice/commands.js";
 import { createTelegramMessagingRuntime } from "../integrations/messaging/telegram-runtime.js";
+import { ArmyService } from "../army/army-service.js";
+import { FileArmyRepository } from "../army/file-army-repository.js";
+import { ArmyRunService } from "../army/army-run-service.js";
+import { FileArmyRunRepository } from "../army/file-army-run-repository.js";
 import { ChatApprovalBroker } from "../integrations/messaging/chat-approval.js";
 import { createDiscordApprovalAdapter } from "../integrations/messaging/discord-approval-adapter.js";
 import { createHash } from "node:crypto";
@@ -56,6 +60,18 @@ const chatApprovals = new ChatApprovalBroker({
   onDeliveryError: (platform) => console.error("Chat approval prompt delivery failed:", platform),
 });
 const deps = await createSofiaAgentDependenciesWithSessions(workspace, chatApprovals.handler);
+const armyService = new ArmyService(new FileArmyRepository(path.resolve(
+  process.env.SOFIA_ARMY_STORE_DIR ?? path.join(workspace, ".sofia", "armies"),
+)));
+const armyRunService = deps.jobRuntime
+  ? new ArmyRunService(
+      armyService,
+      new FileArmyRunRepository(path.resolve(
+        process.env.SOFIA_ARMY_RUN_STORE_DIR ?? path.join(workspace, ".sofia", "army-runs"),
+      )),
+      deps.jobRuntime,
+    )
+  : undefined;
 if (deps.jobRuntime) chatApprovals.setJobRuntime(deps.jobRuntime);
 let jobRecoveryTimer: ReturnType<typeof setInterval> | undefined;
 if (deps.jobRuntime) {
@@ -364,7 +380,7 @@ const server = createSofiaApi(deps, {
   ...(discordTransport ? { discordInteractionRoute: { transport: discordTransport } } : {}),
   chatApprovals,
   liveComputer,
-});
+}, { service: armyService, ...(armyRunService ? { runs: armyRunService } : {}) });
 const port = Number(process.env.PORT ?? 3000);
 if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error("Invalid PORT.");
 server.on("close", () => {
@@ -373,6 +389,9 @@ server.on("close", () => {
 });
 server.listen(port, "0.0.0.0", () => {
   console.log("Sofia Agent API listening on port " + port);
+  void armyRunService?.recover().catch((error) => {
+    console.error("Army run recovery failed:", error instanceof Error ? error.name : "UnknownError");
+  });
   void telegramRuntime?.start().catch((error) => {
     console.error("Telegram integration failed to start:", error instanceof Error ? error.name : "UnknownError");
   });
