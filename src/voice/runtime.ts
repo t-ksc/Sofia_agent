@@ -17,7 +17,7 @@ import {
   type DiscordVoiceSessionIo,
 } from "./session.js";
 import { VOICE_SPOKEN_STYLE_CONTEXT, normalizeSofiaSpokenThai, toSpokenReply, voiceJoinNotice, voiceLeaveNotice } from "./spoken.js";
-import { voiceJoinFailedThai, voiceNeedChannelThai, voiceNeedGuildThai, voiceNotInChannelThai } from "../persona/i18n.js";
+import { voiceJoinFailedThai, voiceJoinFailureReasonThai, voiceNeedChannelThai, voiceNeedGuildThai, voiceNotInChannelThai } from "../persona/i18n.js";
 import type { SpeechToTextProvider, TextToSpeechProvider } from "./workflow.js";
 
 export interface DiscordVoiceSender {
@@ -264,30 +264,59 @@ export async function createDiscordVoiceRuntime(options: DiscordVoiceRuntimeOpti
     return undefined;
   }
 
+  function joinFailureReason(error: unknown): string {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/permission|missing connect|50013/i.test(message)) return "missing_connect";
+    if (/librar/i.test(message)) return "voice_library";
+    if (/timeout|aborted|ETIMEDOUT/i.test(message)) return "timeout";
+    return error instanceof Error ? error.name + ": " + message.slice(0, 80) : "UnknownError";
+  }
+
+  async function replyJoin(message: VerifiedDiscordMessage, text: string): Promise<void> {
+    try {
+      await options.sender.sendMessage(message.channelId, text, undefined, message.id);
+    } catch (error) {
+      console.error("voice.join.reply_failed " + JSON.stringify({
+        error: error instanceof Error ? error.message : String(error),
+      }));
+    }
+  }
+
   async function handleJoin(message: VerifiedDiscordMessage): Promise<void> {
     const guildId = resolveGuildId(message);
+    console.log("voice.join.lookup " + JSON.stringify({ guildId: guildId ?? null, userId: message.author.id }));
     if (!guildId) {
       console.log("voice.join.error " + JSON.stringify({ reason: "missing_guild" }));
-      await options.sender.sendMessage(message.channelId, voiceNeedGuildThai(), undefined, message.id);
+      await replyJoin(message, voiceNeedGuildThai());
       return;
     }
     const voiceChannelId = await resolveCallerVoiceChannelId(guildId, message.author.id);
     if (!voiceChannelId) {
       console.log("voice.join.error " + JSON.stringify({ reason: "user_not_in_voice", guildId }));
-      await options.sender.sendMessage(message.channelId, voiceNeedChannelThai(), undefined, message.id);
+      await replyJoin(message, voiceNeedChannelThai());
       return;
     }
     console.log("voice.join.start " + JSON.stringify({ guildId, channelId: voiceChannelId }));
     try {
       const session = await connectSession(guildId, voiceChannelId, message.channelId, message.author.id);
-      await options.sender.sendMessage(message.channelId, voiceJoinNotice(true), undefined, message.id);
-      await session.playNotice(voiceJoinNotice(true)).catch(() => undefined);
+      await replyJoin(message, voiceJoinNotice(true));
+      await session.playNotice(voiceJoinNotice(true)).catch((error) => {
+        console.error("voice.join.greeting_failed " + JSON.stringify({
+          error: error instanceof Error ? error.message : String(error),
+        }));
+      });
       console.log("voice.join.ok " + JSON.stringify({ guildId, channelId: voiceChannelId }));
     } catch (error) {
-      const reason = error instanceof Error ? error.name : "UnknownError";
-      console.log("voice.join.error " + JSON.stringify({ reason, guildId, channelId: voiceChannelId }));
+      const reason = joinFailureReason(error);
+      console.log("voice.join.error " + JSON.stringify({
+        reason,
+        guildId,
+        channelId: voiceChannelId,
+        error: error instanceof Error ? error.message : String(error),
+        stack: error instanceof Error ? error.stack?.slice(0, 1_500) : undefined,
+      }));
       options.onError?.(error);
-      await options.sender.sendMessage(message.channelId, voiceJoinFailedThai(), undefined, message.id);
+      await replyJoin(message, voiceJoinFailedThai(voiceJoinFailureReasonThai(reason)));
     }
   }
 

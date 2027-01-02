@@ -149,8 +149,20 @@ export function voiceNeedChannelThai(): string {
   return "เข้าห้องเสียงก่อน แล้วใช้ /join ค่ะ";
 }
 
-export function voiceJoinFailedThai(): string {
-  return "โซเฟียเข้าห้องเสียงไม่ได้ค่ะ ตรวจสิทธิ์ Connect/Speak และการเชื่อม Gateway";
+export function voiceJoinFailedThai(reason?: string): string {
+  const detail = reason?.trim();
+  return detail
+    ? "โซเฟียเข้าห้องเสียงไม่ได้ค่ะ: " + detail
+    : "โซเฟียเข้าห้องเสียงไม่ได้ค่ะ ตรวจสิทธิ์ Connect/Speak และการเชื่อม Gateway";
+}
+
+export function voiceJoinFailureReasonThai(reason: string): string {
+  if (reason === "missing_guild") return "ไม่พบเซิร์ฟเวอร์ของคำสั่งนี้";
+  if (reason === "user_not_in_voice") return "ยังไม่ได้อยู่ในห้องเสียง";
+  if (reason === "missing_connect") return "ไม่มีสิทธิ์ Connect หรือ Speak";
+  if (reason === "voice_library") return "ไลบรารีเสียงยังไม่พร้อม";
+  if (reason === "timeout") return "เชื่อมห้องเสียงไม่ทันเวลา";
+  return reason.slice(0, 120);
 }
 
 export function voiceNotInChannelThai(): string {

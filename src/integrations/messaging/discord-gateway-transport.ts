@@ -1,7 +1,13 @@
 import type { DiscordTransport, VerifiedDiscordMessage } from "./discord.js";
 import { discordJsonBody, encodeDiscordMultipart, type DiscordOutboundPayload } from "./discord-multipart.js";
 import { collectDiscordMessageAttachments } from "../../media/discord-attachments.js";
-import { logDiscordInteractionAcked, logDiscordInteractionReceived } from "./discord-interaction-log.js";
+import {
+  logDiscordDeliveryFailed,
+  logDiscordInteractionAcked,
+  logDiscordInteractionReceived,
+  logDiscordMessageHandlerFailed,
+  readDiscordErrorBody,
+} from "./discord-interaction-log.js";
 import {
   DISCORD_COMMAND_PREFIX,
   DISCORD_DEFAULT_COMMAND_NAME,
@@ -130,15 +136,29 @@ export function createDiscordGatewayTransport(options: DiscordGatewayTransportOp
       ? { authorization: "Bot " + options.botToken }
       : {};
     headers["content-type"] = encoded ? encoded.contentType : "application/json";
-    const response = await fetchImpl(url, {
-      method,
-      headers,
-      body: encoded ? new Uint8Array(encoded.body) : discordJsonBody(payload),
-      signal: controller.signal,
-    });
+    let response: Response;
+    try {
+      response = await fetchImpl(url, {
+        method,
+        headers,
+        body: encoded ? new Uint8Array(encoded.body) : discordJsonBody(payload),
+        signal: controller.signal,
+      });
+    } catch (error) {
+      logDiscordDeliveryFailed({
+        endpoint: url,
+        method,
+        error: error instanceof Error ? error.message : String(error),
+        stack: error instanceof Error ? error.stack : undefined,
+      });
+      notify("delivery_failed");
+      throw error instanceof Error ? error : new Error("Discord message delivery failed.");
+    }
     if (!response.ok) {
+      const body = await readDiscordErrorBody(response);
+      logDiscordDeliveryFailed({ endpoint: url, method, status: response.status, body });
       notify("delivery_failed", response.status);
-      throw new Error("Discord message delivery failed.");
+      throw new Error("Discord message delivery failed with HTTP " + response.status + (body ? ": " + body : "") + ".");
     }
     const result: unknown = await response.json();
     if (!result || typeof result !== "object" || !("id" in result) || typeof result.id !== "string") {
@@ -156,22 +176,47 @@ export function createDiscordGatewayTransport(options: DiscordGatewayTransportOp
     const original = !pending.originalResponded;
     const base = "https://discord.com/api/v10/webhooks/" + encodeURIComponent(pending.applicationId) + "/" + encodeURIComponent(pending.token);
     const url = original ? base + "/messages/@original" : base;
-    const sent = await postDiscordPayload(url, original ? "PATCH" : "POST", payload, false);
-    pending.originalResponded = true;
-    return sent;
+    try {
+      const sent = await postDiscordPayload(url, original ? "PATCH" : "POST", payload, false);
+      pending.originalResponded = true;
+      return sent;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (original && /HTTP 404/.test(message)) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        const sent = await postDiscordPayload(url, "PATCH", payload, false);
+        pending.originalResponded = true;
+        return sent;
+      }
+      throw error;
+    }
   }
 
-  async function acknowledgeInteraction(interactionId: string, token: string, type: 5 | 6, receivedAt: number, name: string): Promise<void> {
+  async function acknowledgeInteraction(interactionId: string, token: string, type: 5 | 6, receivedAt: number, name: string): Promise<boolean> {
+    const endpoint = "https://discord.com/api/v10/interactions/" + interactionId + "/" + token + "/callback";
     try {
-      const response = await fetchImpl("https://discord.com/api/v10/interactions/" + interactionId + "/" + token + "/callback", {
+      const response = await fetchImpl(endpoint, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ type }),
         signal: controller?.signal,
       });
-      if (!response.ok) notify("delivery_failed", response.status);
-    } catch {
+      if (!response.ok) {
+        const body = await readDiscordErrorBody(response);
+        logDiscordDeliveryFailed({ endpoint, method: "POST", status: response.status, body });
+        notify("delivery_failed", response.status);
+        return false;
+      }
+      return true;
+    } catch (error) {
+      logDiscordDeliveryFailed({
+        endpoint,
+        method: "POST",
+        error: error instanceof Error ? error.message : String(error),
+        stack: error instanceof Error ? error.stack : undefined,
+      });
       notify("delivery_failed");
+      return false;
     } finally {
       logDiscordInteractionAcked(Date.now() - receivedAt, "gateway", name);
     }
@@ -184,22 +229,39 @@ export function createDiscordGatewayTransport(options: DiscordGatewayTransportOp
       if (pending && !pending.originalResponded) {
         try {
           await sendInteractionPayload(message.id, { content: "คำสั่งนี้ยังไม่มีคำตอบค่ะ" });
-        } catch {
+        } catch (error) {
+          logDiscordMessageHandlerFailed(error);
           notify("message_handler_failed");
         }
       }
       pendingInteractions.delete(message.id);
-    }).catch(async () => {
+    }).catch(async (error) => {
+      logDiscordMessageHandlerFailed(error);
       const pending = pendingInteractions.get(message.id);
       if (pending && !pending.originalResponded) {
         try {
           await sendInteractionPayload(message.id, { content: "โซเฟียทำคำสั่งนี้ไม่สำเร็จค่ะ" });
-        } catch {
+        } catch (replyError) {
+          logDiscordMessageHandlerFailed(replyError);
           notify("message_handler_failed");
         }
       }
       pendingInteractions.delete(message.id);
       notify("message_handler_failed");
+    });
+  }
+
+  function acknowledgeThenDispatch(
+    interactionId: string,
+    token: string,
+    type: 5 | 6,
+    receivedAt: number,
+    name: string,
+    message: VerifiedDiscordMessage,
+  ): void {
+    // Discord rejects @original edits until the deferred callback succeeds.
+    void acknowledgeInteraction(interactionId, token, type, receivedAt, name).then(() => {
+      dispatchInteraction(message);
     });
   }
   function wait(ms: number, signal: AbortSignal): Promise<void> {
@@ -385,16 +447,21 @@ export function createDiscordGatewayTransport(options: DiscordGatewayTransportOp
             if (!incomingCommand || !isDiscordSlashCommandName(incomingCommand)) return;
             if (!commandNames.includes(incomingCommand)) {
               logDiscordInteractionReceived(incomingCommand, "gateway");
+              pendingInteractions.set(interactionId, {
+                applicationId,
+                token,
+                expiresAt: receivedAt + 14 * 60_000,
+                originalResponded: false,
+              });
               void acknowledgeInteraction(interactionId, token, 5, receivedAt, incomingCommand).then(async () => {
-                pendingInteractions.set(interactionId, {
-                  applicationId,
-                  token,
-                  expiresAt: receivedAt + 14 * 60_000,
-                  originalResponded: false,
-                });
                 try {
                   await sendInteractionPayload(interactionId, { content: "คำสั่งนี้ยังไม่รองรับค่ะ" });
-                } catch {
+                } catch (error) {
+                  logDiscordDeliveryFailed({
+                    endpoint: "interaction-unsupported",
+                    error: error instanceof Error ? error.message : String(error),
+                    stack: error instanceof Error ? error.stack : undefined,
+                  });
                   notify("delivery_failed");
                 }
                 pendingInteractions.delete(interactionId);
@@ -428,9 +495,8 @@ export function createDiscordGatewayTransport(options: DiscordGatewayTransportOp
             expiresAt: receivedAt + 14 * 60_000,
             originalResponded: interactionType === 3,
           });
-          // ACK immediately. Voice join and other work happen after Discord has a deferred response.
-          void acknowledgeInteraction(interactionId, token, ackType, receivedAt, receivedName);
-          dispatchInteraction(message);
+          // ACK first. Editing @original before the deferred callback returns Discord 404.
+          acknowledgeThenDispatch(interactionId, token, ackType, receivedAt, receivedName, message);
           return;
         }
         if (payload.t !== "MESSAGE_CREATE") return;
@@ -549,8 +615,20 @@ export function createDiscordGatewayTransport(options: DiscordGatewayTransportOp
             signal: controller?.signal,
           },
         );
-        if (response.status === 404) return undefined;
-        if (!response.ok) return undefined;
+        if (response.status === 404) {
+          console.log("voice.state.lookup " + JSON.stringify({ guildId, userId, status: 404 }));
+          return undefined;
+        }
+        if (!response.ok) {
+          const body = await readDiscordErrorBody(response);
+          logDiscordDeliveryFailed({
+            endpoint: "https://discord.com/api/v10/guilds/" + guildId + "/voice-states/" + userId,
+            method: "GET",
+            status: response.status,
+            body,
+          });
+          return undefined;
+        }
         const payload: unknown = await response.json();
         const channelId = payload && typeof payload === "object" && "channel_id" in payload && typeof payload.channel_id === "string"
           ? payload.channel_id
