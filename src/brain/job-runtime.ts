@@ -14,6 +14,8 @@ import { clearJobImages, loadJobImages, saveJobImages } from "../media/job-image
 import type { ChatImage } from "../models/types.js";
 
 export type JobStatus = "queued" | "running" | "reconciling" | "completed" | "failed" | "cancelled";
+
+const MAX_AUTOMATIC_RESUME_ATTEMPTS = 3;
 export interface JobRecord {
   id: string;
   status: JobStatus;
@@ -392,7 +394,7 @@ class FileJobStateStore {
       if (hasUnresolvedSideEffects(record)) {
         record.status = "reconciling";
         record.error = "Job lease expired while a tool outcome was still unconfirmed; reconcile the saved snapshot before any retry.";
-      } else if ((record.autoResumeAttempts ?? 0) < 1) {
+      } else if ((record.autoResumeAttempts ?? 0) < MAX_AUTOMATIC_RESUME_ATTEMPTS) {
         // Keep the job resumable so startup recovery can continue from the checkpoint,
         // or restart the original request when the interruption happened before the
         // first checkpoint was saved, instead of presenting a terminal failure.
@@ -687,7 +689,7 @@ export class DurableJobRuntime implements JobRuntime {
         hasUnresolvedSideEffects(record) && Boolean(record.snapshot);
       if (hasUnresolvedSideEffects(record) && !needsReconciliation) continue;
       const attempts = record.autoResumeAttempts ?? 0;
-      const retryLimit = needsReconciliation ? 3 : 1;
+      const retryLimit = MAX_AUTOMATIC_RESUME_ATTEMPTS;
       if (attempts >= retryLimit) continue;
       const interrupted = record.status === "queued" && /automatic resume is pending|process restart/i.test(record.error ?? "");
       const legacyFailed = record.status === "failed" && /lease expired|interrupted|resume it from the saved snapshot/i.test(record.error ?? "");
