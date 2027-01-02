@@ -932,23 +932,26 @@ export class SofiaBrain {
         recoveryOutcome: "started",
         recoveryFingerprint,
       });
-      if (call.tool.startsWith("browser.") && call.tool !== "browser.observe") {
-        await this.observeBrowserAfterFailure({ ...step, call }, principalId, message);
-      }
       const definitive = outcome === "not_started" ||
         outcome === "safe_to_retry" ||
         outcome === "failed" ||
         retrySafeCall;
-      if (category === "permission_error" || (outcome === "not_started" && isPolicyBlockedFailure(message))) {
+      // A permission or policy denial is a hard boundary. Do not even run
+      // post-failure browser observation, because the denial may cover the
+      // entire interaction surface rather than only the failed action.
+      if (category === "permission_error" || isPolicyBlockedFailure(message)) {
         this.emit({
           type: "brain.recovery.stopped",
           stepId: step.id,
-          category,
+          category: "permission_error",
           recoveryStrategy: "stop_permission_boundary",
           recoveryOutcome: "stopped",
           recoveryFingerprint,
         });
         throw new Stop(userFacingBrainFailure(message));
+      }
+      if (call.tool.startsWith("browser.") && call.tool !== "browser.observe") {
+        await this.observeBrowserAfterFailure({ ...step, call }, principalId, message);
       }
       // An uncertain side effect is never replayed. Reconcile observable state
       // first, then let the planner choose a genuinely different next step.
