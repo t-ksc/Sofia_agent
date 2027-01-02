@@ -81,7 +81,7 @@ export class BrowserComputerSurface implements ComputerSurface {
     private readonly playwrightLoader: () => Promise<PlaywrightLike> = async () => {
       return await import("playwright") as unknown as PlaywrightLike;
     },
-    private readonly clickMemory?: ClickMemoryStore,
+    private readonly clickMemory: ClickMemoryStore | undefined = undefined,
   ) {
     this.frameWidth = config.screen.width;
     this.frameHeight = config.screen.height;
