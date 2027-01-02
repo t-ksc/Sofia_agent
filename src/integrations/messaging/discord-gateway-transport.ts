@@ -1,4 +1,5 @@
 import type { DiscordTransport, VerifiedDiscordMessage } from "./discord.js";
+import { discordJsonBody, encodeDiscordMultipart, type DiscordOutboundPayload } from "./discord-multipart.js";
 
 interface DiscordGatewayPayload {
   op?: number;
@@ -148,6 +149,38 @@ export function createDiscordGatewayTransport(options: DiscordGatewayTransportOp
           notify("gateway_ready");
           return;
         }
+        if (payload.t === "INTERACTION_CREATE") {
+          const data = payload.d;
+          const author = data?.member?.user ?? data?.user;
+          const customId = data?.data?.custom_id;
+          if (data?.type !== 3 || !data?.id || !data?.channel_id || !data?.application_id || !data?.token ||
+              !author?.id || author.bot === true || typeof customId !== "string") return;
+          const interactionId = String(data.id);
+          const channelId = String(data.channel_id);
+          const applicationId = String(data.application_id);
+          const token = String(data.token);
+          if (!/^\d{1,24}$/.test(interactionId) || !/^\d{1,24}$/.test(channelId) || !/^\d{1,24}$/.test(String(author.id)) ||
+              !/^\d{1,24}$/.test(applicationId) || !/^[A-Za-z0-9._-]{1,256}$/.test(token) ||
+              customId.length > 100 || /[\r\n\0]/.test(customId)) return;
+          void fetchImpl("https://discord.com/api/v10/interactions/" + interactionId + "/" + token + "/callback", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ type: 6 }),
+            signal: controller?.signal,
+          }).catch(() => notify("delivery_failed"));
+          const message: VerifiedDiscordMessage = {
+            signatureVerified: true,
+            id: interactionId,
+            channelId,
+            author: { id: String(author.id), ...(typeof author.username === "string" ? { username: author.username.slice(0, 128) } : {}), bot: false },
+            content: "",
+            createdAt: Date.now(),
+            attachments: [],
+            componentCustomId: customId,
+          };
+          void callback?.(message).catch(() => notify("message_handler_failed"));
+          return;
+        }
         if (payload.t !== "MESSAGE_CREATE") return;
         const data = payload.d;
         const author = data?.author;
@@ -204,19 +237,37 @@ export function createDiscordGatewayTransport(options: DiscordGatewayTransportOp
       if (signal.aborted) stopFromParent();
       loop = run(controller.signal).finally(() => signal.removeEventListener("abort", stopFromParent));
     },
+    async sendPayload(channelId, payload: DiscordOutboundPayload, replyToMessageId) {
+      if (stopped || !controller || controller.signal.aborted) throw new Error("Discord Gateway transport is stopped.");
+      if (!/^\d{1,24}$/.test(channelId)) throw new Error("Invalid Discord channel ID.");
+      try {
+        const outbound = { ...payload, ...(replyToMessageId ? { replyToMessageId } : {}) };
+        const multipart = Boolean(outbound.files?.length);
+        const encoded = multipart ? encodeDiscordMultipart(outbound) : undefined;
+        const response = await fetchImpl("https://discord.com/api/v10/channels/" + channelId + "/messages", {
+          method: "POST",
+          headers: {
+            authorization: "Bot " + options.botToken,
+            "content-type": encoded ? encoded.contentType : "application/json",
+          },
+          body: encoded ? new Uint8Array(encoded.body) : discordJsonBody(outbound),
+          signal: controller.signal,
+        });
+        if (!response.ok) { notify("delivery_failed", response.status); throw new Error("Discord message delivery failed."); }
+        const result: unknown = await response.json();
+        if (!result || typeof result !== "object" || !("id" in result) || typeof result.id !== "string") throw new Error("Discord response omitted message ID.");
+        return { messageId: result.id };
+      } catch { throw new Error("Discord message delivery failed."); }
+    },
     async sendMessage(channelId, text, replyToMessageId) {
       if (stopped || !controller || controller.signal.aborted) throw new Error("Discord Gateway transport is stopped.");
       if (!/^\d{1,24}$/.test(channelId)) throw new Error("Invalid Discord channel ID.");
       try {
+        const outbound = { content: text, ...(replyToMessageId ? { replyToMessageId } : {}) };
         const response = await fetchImpl("https://discord.com/api/v10/channels/" + channelId + "/messages", {
           method: "POST",
           headers: { authorization: "Bot " + options.botToken, "content-type": "application/json" },
-          body: JSON.stringify({
-            content: text,
-            ...(replyToMessageId && /^\d{1,24}$/.test(replyToMessageId)
-              ? { message_reference: { message_id: replyToMessageId, fail_if_not_exists: false } }
-              : {}),
-          }),
+          body: discordJsonBody(outbound),
           signal: controller.signal,
         });
         if (!response.ok) { notify("delivery_failed", response.status); throw new Error("Discord message delivery failed."); }

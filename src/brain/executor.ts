@@ -233,6 +233,9 @@ function preview(value: unknown, max = 2_000): {
   }
 
   text ??= String(value);
+  if (/"imageBase64"\s*:/.test(text) || (value && typeof value === "object" && value !== null && "imageBase64" in (value as Record<string, unknown>))) {
+    text = text.replace(/"imageBase64"\s*:\s*"[^"]*"/g, '"screenshotCaptured":true');
+  }
 
   if (text.length <= max) {
     return { text, truncated: false };
@@ -273,6 +276,8 @@ export class SofiaBrain {
   private state: BrainState = "idle";
   private started = false;
   private signal!: AbortSignal;
+  private pauseRunTimeout?: () => void;
+  private resumeRunTimeout?: () => void;
   private readonly limits: BrainLimits;
   private readonly trace = new ExecutionTrace();
 
@@ -722,11 +727,15 @@ export class SofiaBrain {
             descriptor.effects.includes("shell"),
           notifyApproval: (waiting) => {
             if (waiting) {
+              this.pauseRunTimeout?.();
               if (this.state === "executing") {
                 this.move("waiting_approval");
               }
-            } else if (this.state === "waiting_approval") {
-              this.move("executing");
+            } else {
+              if (this.state === "waiting_approval") {
+                this.move("executing");
+              }
+              this.resumeRunTimeout?.();
             }
           },
         }),
@@ -1016,10 +1025,29 @@ export class SofiaBrain {
     const onAbort = () => timeoutController.abort(this.signal.reason);
     this.signal.addEventListener("abort", onAbort, { once: true });
 
-    const timer = setTimeout(
-      () => timeoutController.abort(new Error("Brain execution timed out")),
-      this.limits.timeoutMs,
-    );
+    let remainingTimeoutMs = this.limits.timeoutMs;
+    let timeoutSliceStartedAt = Date.now();
+    let timeoutPaused = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const armTimeout = () => {
+      timer = setTimeout(
+        () => timeoutController.abort(new Error("Brain execution timed out")),
+        Math.max(1, remainingTimeoutMs),
+      );
+      timeoutSliceStartedAt = Date.now();
+    };
+    this.pauseRunTimeout = () => {
+      if (timeoutPaused) return;
+      timeoutPaused = true;
+      if (timer) clearTimeout(timer);
+      remainingTimeoutMs = Math.max(1, remainingTimeoutMs - (Date.now() - timeoutSliceStartedAt));
+    };
+    this.resumeRunTimeout = () => {
+      if (!timeoutPaused) return;
+      timeoutPaused = false;
+      armTimeout();
+    };
+    armTimeout();
 
     const signal = timeoutController.signal;
     const originalSignal = this.signal;
@@ -1652,7 +1680,9 @@ export class SofiaBrain {
         remainingRisks,
       );
     } finally {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
+      this.pauseRunTimeout = undefined;
+      this.resumeRunTimeout = undefined;
       this.signal.removeEventListener("abort", onAbort);
       this.signal = originalSignal;
       try {

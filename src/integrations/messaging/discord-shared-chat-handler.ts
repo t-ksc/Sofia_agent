@@ -5,9 +5,13 @@ import type { VerifiedDiscordMessage } from "./discord.js";
 import { buildDiscordSessionContext, waitForDiscordTask } from "./discord-durable-job.js";
 import type { InboundMessage } from "./types.js";
 import { messagingSessionKey } from "./session-key.js";
+import type { DiscordApprovalBroker } from "./discord-approval.js";
+import { browserScreenshotStore } from "../../browser/screenshot-store.js";
+import type { DiscordOutboundPayload } from "./discord-multipart.js";
 
 export interface DiscordChatSender {
   sendMessage(channelId: string, text: string, replyToMessageId?: string, interactionId?: string): Promise<{ messageId: string }>;
+  sendPayload?(channelId: string, payload: DiscordOutboundPayload, replyToMessageId?: string, interactionId?: string): Promise<{ messageId: string }>;
 }
 
 export interface DiscordSharedChatHandlerOptions {
@@ -19,7 +23,32 @@ export interface DiscordSharedChatHandlerOptions {
   signal: AbortSignal;
   commandPrefix?: string;
   pollIntervalMs?: number;
-  onError?: (kind: "completion_delivery_failed" | "completion_wait_failed") => void;
+  approvalBroker?: DiscordApprovalBroker;
+  onError?: (kind: "completion_delivery_failed" | "completion_wait_failed" | "screenshot_delivery_failed") => void;
+}
+
+function sanitizeDiscordReply(text: string): string {
+  return text
+    .replace(/"imageBase64"\s*:\s*"[^"]*"/g, '"screenshotCaptured":true')
+    .replace(/\bimageBase64\b/g, "screenshot");
+}
+
+async function deliverDiscordResult(
+  sender: DiscordChatSender,
+  channelId: string,
+  text: string,
+  screenshot?: { bytes: Uint8Array; contentType: string },
+): Promise<void> {
+  const content = sanitizeDiscordReply(text);
+  const clipped = content.length > 1_700 ? content.slice(0, 1_690) + "… (truncated)" : content;
+  if (screenshot && sender.sendPayload) {
+    await sender.sendPayload(channelId, {
+      content: clipped,
+      files: [{ filename: "sofia-screenshot.png", contentType: screenshot.contentType, bytes: screenshot.bytes }],
+    });
+    return;
+  }
+  await sender.sendMessage(channelId, clipped);
 }
 
 /**
@@ -51,6 +80,12 @@ export function createDiscordSharedChatHandler(options: DiscordSharedChatHandler
           sessionTask: input.task,
           ...(context ? { context } : {}),
         });
+        options.approvalBroker?.bindJob({
+          jobId: job.id,
+          userId: senderId,
+          channelId,
+          principalId,
+        });
         return { id: job.id, status: job.status };
       },
     };
@@ -76,11 +111,27 @@ export function createDiscordSharedChatHandler(options: DiscordSharedChatHandler
               ? "Sofia completed the task."
               : "Sofia job " + result.status + ".";
             const response = label + "\nJob ID: " + result.id + "\n" + result.summary;
-            await options.sender.sendMessage(channelId, response.length > 1_700 ? response.slice(0, 1_690) + "… (truncated)" : response);
+            const job = await options.runtime.get(result.id);
+            const brainRunId = job?.snapshot?.runId;
+            const screenshot = brainRunId ? browserScreenshotStore.take(brainRunId, principalId) : undefined;
+            try {
+              await deliverDiscordResult(options.sender, channelId, response, screenshot
+                ? { bytes: screenshot.bytes, contentType: screenshot.contentType }
+                : undefined);
+            } catch {
+              options.onError?.("screenshot_delivery_failed");
+              await options.sender.sendMessage(
+                channelId,
+                sanitizeDiscordReply(response).slice(0, 1_500) + "\nSofia could not attach the screenshot to this channel.",
+              );
+            }
             await options.runtime.markNotificationDelivered?.(result.id);
+            options.approvalBroker?.unbindJob(result.id);
+            if (brainRunId) browserScreenshotStore.clear(brainRunId);
           })
           .catch(async () => {
             options.onError?.("completion_wait_failed");
+            options.approvalBroker?.unbindJob(runId);
             try {
               await options.sender.sendMessage(channelId, "Sofia could not report the final result for job " + runId + ". Check the job status.");
             } catch {

@@ -1,0 +1,91 @@
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+export const DEFAULT_SCREENSHOT_MAX_BYTES = 8 * 1024 * 1024;
+const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
+
+export interface CapturedScreenshot {
+  runId: string;
+  principalId?: string;
+  bytes: Buffer;
+  contentType: "image/png";
+  capturedAt: number;
+}
+
+export interface ScreenshotCaptureResult {
+  screenshotCaptured: true;
+  contentType: "image/png";
+  byteLength: number;
+}
+
+function decodePngBase64(imageBase64: string, maxBytes: number): Buffer | undefined {
+  if (typeof imageBase64 !== "string" || imageBase64.length < 16 || imageBase64.length > Math.ceil(maxBytes * 4 / 3) + 8) {
+    return undefined;
+  }
+  if (!BASE64_PATTERN.test(imageBase64)) return undefined;
+  let bytes: Buffer;
+  try {
+    bytes = Buffer.from(imageBase64, "base64");
+  } catch {
+    return undefined;
+  }
+  if (bytes.length < PNG_MAGIC.length || bytes.length > maxBytes) return undefined;
+  if (!bytes.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC)) return undefined;
+  return bytes;
+}
+
+/**
+ * Process-local latest-screenshot store keyed by Brain run ID.
+ * Concurrent runs stay isolated; Discord delivery consumes only the matching run.
+ */
+export class BrowserScreenshotStore {
+  private readonly latest = new Map<string, CapturedScreenshot>();
+
+  constructor(private readonly maxBytes = DEFAULT_SCREENSHOT_MAX_BYTES) {}
+
+  captureFromToolResult(runId: string, principalId: string | undefined, data: unknown): ScreenshotCaptureResult | undefined {
+    if (!runId || !data || typeof data !== "object") return undefined;
+    const imageBase64 = (data as { imageBase64?: unknown }).imageBase64;
+    if (typeof imageBase64 !== "string") return undefined;
+    const bytes = decodePngBase64(imageBase64, this.maxBytes);
+    if (!bytes) return undefined;
+    const captured: CapturedScreenshot = {
+      runId,
+      bytes,
+      contentType: "image/png",
+      capturedAt: Date.now(),
+      ...(principalId ? { principalId } : {}),
+    };
+    this.latest.set(runId, captured);
+    return { screenshotCaptured: true, contentType: "image/png", byteLength: bytes.length };
+  }
+
+  peek(runId: string, principalId?: string): CapturedScreenshot | undefined {
+    const captured = this.latest.get(runId);
+    if (!captured) return undefined;
+    if (principalId && captured.principalId && captured.principalId !== principalId) return undefined;
+    return { ...captured, bytes: Buffer.from(captured.bytes) };
+  }
+
+  take(runId: string, principalId?: string): CapturedScreenshot | undefined {
+    const captured = this.peek(runId, principalId);
+    if (!captured) return undefined;
+    this.latest.delete(runId);
+    return captured;
+  }
+
+  clear(runId: string): void {
+    this.latest.delete(runId);
+  }
+}
+
+export const browserScreenshotStore = new BrowserScreenshotStore();
+
+export function redactScreenshotPayload(data: unknown): unknown {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return data;
+  if (!("imageBase64" in (data as Record<string, unknown>))) return data;
+  const record = { ...(data as Record<string, unknown>) };
+  const raw = record.imageBase64;
+  delete record.imageBase64;
+  record.screenshotCaptured = true;
+  if (typeof raw === "string") record.encodedLength = raw.length;
+  return record;
+}

@@ -156,12 +156,14 @@ The Discord interaction adapter supports allowlisted slash commands for durable 
 - `/run` submits a task and returns a job ID.
 - `/status` and `/cancel` are restricted to jobs owned by the invoking Discord user.
 - `/resume` can continue an eligible job from a saved checkpoint.
+- Interactive browser actions require an explicit Discord approval from the original allowlisted user in the original channel, using Approve/Deny buttons or `/approve` and `/deny`.
+- Browser screenshots from a Discord job are delivered as PNG attachments on the final channel reply.
 - Recent completed work can provide bounded, session-scoped context for the same user and channel; historical content is treated as untrusted input.
 - Restart recovery can notify the configured channel about interrupted jobs and whether a checkpoint is available.
 
 Discord is disabled unless its server-side configuration is supplied. Configure explicit user and channel ID allowlists, use HTTPS, keep the bot token/API key in a secret store, and use persistent storage for restart recovery. **CI does not replace a live Discord test.**
 
-See [Discord integration setup and smoke-test guide](docs/DISCORD_INTEGRATION_SETUP.md) for required environment variables, command registration, and a private-server acceptance checklist.
+See [Discord integration setup and smoke-test guide](docs/DISCORD_INTEGRATION_SETUP.md) for required environment variables, command registration, and a private-server acceptance checklist. Shared approval and screenshot adapters for Discord, Telegram, and the HTTP API are documented in [Chat approval adapters](docs/CHAT_APPROVAL_ADAPTERS.md).
 
 ## `> Browser & local runtime`
 

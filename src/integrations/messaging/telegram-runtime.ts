@@ -7,6 +7,11 @@ import { createTelegramAdapter } from "./telegram.js";
 import { createTelegramHttpTransport } from "./telegram-http-transport.js";
 import type { OutboundMessage } from "./types.js";
 import { redactSecrets } from "../../security/guard.js";
+import { createHash } from "node:crypto";
+import type { ChatApprovalBroker } from "./chat-approval.js";
+import { parseChatApprovalButton, parseChatApprovalText } from "./chat-approval.js";
+import { createTelegramApprovalAdapter } from "./telegram-approval-adapter.js";
+import { browserScreenshotStore } from "../../browser/screenshot-store.js";
 
 export interface TelegramMessagingRuntime {
   start(): Promise<void>;
@@ -138,6 +143,7 @@ export function createTelegramMessagingRuntime(
   env: TelegramMessagingEnvironment = process.env,
   workspace = process.cwd(),
   onWarning: (message: string) => void = (message) => console.error(message),
+  approvals?: ChatApprovalBroker,
 ): TelegramMessagingRuntime | undefined {
   const requested = env.SOFIA_MESSAGING_ENABLED === "true";
   if (!requested) return undefined;
@@ -165,6 +171,10 @@ export function createTelegramMessagingRuntime(
       throw new Error("Telegram owner-only mode requires exactly one matching private user and chat ID.");
     }
     const client = new SofiaClient({ apiKey, baseUrl });
+    const apiPrincipalId = createHash("sha256").update(apiKey).digest("hex").slice(0, 32);
+    const ownerUserId = [...allowedUsers][0]!;
+    const ownerChatId = [...allowedChats][0]!;
+    approvals?.addOwnerPrincipal("telegram:" + ownerUserId);
     const accessPolicy = {
       isAllowed(input: { platform: "telegram" | "discord" | "slack"; senderId: string; conversationId: string }) {
         return input.platform === "telegram" &&
@@ -180,27 +190,95 @@ export function createTelegramMessagingRuntime(
       client, accessPolicy, deduplicator, commandPrefix: "/run",
       onAccepted: ({ runId, runStatus, message }) => {
         onWarning("Telegram messaging event: telegram_run_accepted run_id=" + runId + " status=" + runStatus + ".");
+        approvals?.bindTarget({
+          platform: "telegram",
+          userId: message.identity.userId,
+          channelId: message.identity.conversationId,
+          principalId: apiPrincipalId,
+          apiRunId: runId,
+        });
         // Poll in the background so one long task does not block incoming Telegram updates.
         void reportTelegramRunCompletion({
           runId,
           conversationId: message.identity.conversationId,
           waitForRun: (id, options) => client.waitForRun(id, options),
-          send: (outbound) => gateway
-            ? gateway.send("telegram", outbound)
-            : Promise.resolve(false),
+          send: async (outbound) => {
+            const target = approvals?.findTargetByApiRun(runId);
+            const brainRunId = target?.brainRunId;
+            const screenshot = brainRunId ? browserScreenshotStore.take(brainRunId, apiPrincipalId) : undefined;
+            if (screenshot && telegramTransport.sendPhoto) {
+              try {
+                await telegramTransport.sendPhoto(outbound.conversationId, outbound.text.slice(0, 1024), screenshot.bytes, "sofia-screenshot.png");
+                approvals?.unbindTarget({ platform: "telegram", userId: ownerUserId, channelId: ownerChatId, apiRunId: runId, brainRunId });
+                return true;
+              } catch {
+                onWarning("Telegram messaging warning: telegram_screenshot_delivery_failed.");
+              }
+            }
+            const delivered = gateway ? await gateway.send("telegram", outbound) : false;
+            approvals?.unbindTarget({ platform: "telegram", userId: ownerUserId, channelId: ownerChatId, apiRunId: runId, ...(brainRunId ? { brainRunId } : {}) });
+            return delivered;
+          },
           onWarning: (event) => onWarning("Telegram messaging warning: " + event + "."),
           onEvent: (event) => onWarning("Telegram messaging event: " + event + "."),
         });
       },
     });
-    const adapter = createTelegramAdapter(createTelegramHttpTransport({
+    const telegramTransport = createTelegramHttpTransport({
       token,
       onError: (event, status, failureKind) => onWarning(
         "Telegram transport " + event +
         (failureKind ? " [" + failureKind + "]" : "") +
         (typeof status === "number" ? " (HTTP " + status + ")" : "") + ".",
       ),
-    }));
+    });
+    if (approvals) approvals.registerAdapter(createTelegramApprovalAdapter(telegramTransport));
+    const adapter = createTelegramAdapter(telegramTransport);
+    const originalStart = adapter.start.bind(adapter);
+    adapter.start = async (signal, onMessage) => {
+      await telegramTransport.start(signal, async (update) => {
+        const callback = update.callback_query;
+        if (callback?.id && callback.data && callback.from?.id && callback.message?.chat?.id) {
+          const userId = String(callback.from.id);
+          const chatId = String(callback.message.chat.id);
+          if (!allowedUsers.has(userId) || !allowedChats.has(chatId) || userId !== chatId) return;
+          const decision = parseChatApprovalButton(callback.data);
+          if (decision && approvals) {
+            const result = approvals.decide({
+              approvalId: decision.approvalId,
+              decision: decision.decision,
+              platform: "telegram",
+              userId,
+              channelId: chatId,
+              principalId: apiPrincipalId,
+            });
+            await telegramTransport.answerCallbackQuery?.(callback.id, result.accepted ? "Recorded" : "Rejected");
+            await telegramTransport.sendMessage(chatId, result.accepted
+              ? (decision.decision === "approve" ? "Approved. Sofia will continue." : "Denied. Sofia will not perform that action.")
+              : "This approval cannot be accepted.");
+          }
+          return;
+        }
+        const msg = update.message;
+        if (!msg || !Number.isSafeInteger(update.update_id) || !Number.isSafeInteger(msg.message_id) ||
+            !msg.from || !msg.chat || (!msg.text && !msg.document)) return;
+        const inbound = {
+          platform: "telegram" as const,
+          messageId: String(msg.message_id),
+          identity: {
+            platform: "telegram" as const,
+            userId: String(msg.from.id),
+            channelId: String(msg.chat.id),
+            conversationId: String(msg.chat.id),
+          },
+          text: msg.text ?? "",
+          attachments: [],
+          receivedAt: msg.date * 1000,
+        };
+        await onMessage(inbound);
+      });
+    };
+    void originalStart;
     gateway = createMessagingGateway({
       enabled: true,
       adapters: [adapter],
@@ -208,7 +286,25 @@ export function createTelegramMessagingRuntime(
       // The command handler owns the shared dedupe claim. Do not claim it twice in the gateway.
       maxMessagesPerWindow: 5,
       rateWindowMs: 60_000,
-      onMessage: (message) => handler(message),
+      onMessage: async (message) => {
+        const decision = parseChatApprovalText(message.text);
+        if (decision && approvals) {
+          if (!allowedUsers.has(message.identity.userId) || !allowedChats.has(message.identity.conversationId)) return;
+          const result = approvals.decide({
+            approvalId: decision.approvalId,
+            decision: decision.decision,
+            platform: "telegram",
+            userId: message.identity.userId,
+            channelId: message.identity.conversationId,
+            principalId: apiPrincipalId,
+          });
+          await telegramTransport.sendMessage(message.identity.conversationId, result.accepted
+            ? (decision.decision === "approve" ? "Approved. Sofia will continue." : "Denied. Sofia will not perform that action.")
+            : "This approval cannot be accepted.");
+          return;
+        }
+        return handler(message);
+      },
       logger: {
         info: (event) => onWarning("Telegram messaging event: " + event + "."),
         warn: (event) => onWarning("Telegram messaging warning: " + event + "."),

@@ -11,6 +11,8 @@ import { validateAgentRunInput } from "./validation.js";
 import type { RunRecord } from "./run-record-store.js";
 import { CronScheduler, type CronScheduleInput } from "../brain/cron-scheduler.js";
 import { createUserMemoryEntry, type UserMemoryKind } from "../brain/user-memory.js";
+import { browserScreenshotStore } from "../browser/screenshot-store.js";
+import { createApiApprovalAdapter } from "../integrations/messaging/api-approval-adapter.js";
 
 interface ActiveRun {
   id: string;
@@ -22,6 +24,7 @@ interface ActiveRun {
   updatedAt: number;
   ownerKeyId: string;
   desktopCapabilities: DesktopCapability[];
+  brainRunId?: string;
   /** Hashed owner-scoped idempotency key; raw client key is never persisted. */
   idempotencyId?: string;
   requestFingerprint?: string;
@@ -122,6 +125,8 @@ function pathId(url: string): string | null {
 
 export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) {
   const agent = new SofiaAgent(deps);
+  const chatApprovals = config.chatApprovals;
+  if (chatApprovals) chatApprovals.registerAdapter(createApiApprovalAdapter());
   const maxBytes = integerSetting("maxBodyBytes", config.maxBodyBytes, 1_000_000, 1, 10_000_000);
   const discordRoute = config.discordInteractionRoute;
   const discordRoutePath = discordRoute?.path ?? "/v1/integrations/discord/interactions";
@@ -224,7 +229,26 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
           ...(input.maxSteps ? { maxSteps: input.maxSteps } : {}),
           ...(input.acceptanceCriteria?.length ? { acceptanceCriteria: normalizeAcceptanceCriteria(input.acceptanceCriteria) } : {}),
           signal: run.controller.signal,
-          onEvent: (event) => { countToolCall(run.ownerKeyId, run.controller, event); },
+          onEvent: (event) => {
+            countToolCall(run.ownerKeyId, run.controller, event);
+            const brainRunId = typeof event.metadata?.brainRunId === "string" ? event.metadata.brainRunId : undefined;
+            if (brainRunId) {
+              run.brainRunId = brainRunId;
+              const existing = chatApprovals?.findTargetByApiRun(run.id);
+              if (existing && existing.platform !== "api") {
+                chatApprovals?.attachBrainRun({ principalId: run.ownerKeyId, apiRunId: run.id }, brainRunId);
+              } else {
+                chatApprovals?.bindTarget({
+                  platform: "api",
+                  userId: run.ownerKeyId,
+                  channelId: run.id,
+                  principalId: run.ownerKeyId,
+                  apiRunId: run.id,
+                  brainRunId,
+                });
+              }
+            }
+          },
         });
         if (run.controller.signal.aborted) {
           run.status = "cancelled";
@@ -294,6 +318,45 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
 
       const auth = authenticate(req, config);
       if (!auth) return json(res, 401, { error: "unauthorized" }, origin, config);
+
+      if (chatApprovals && req.method === "GET" && req.url === "/v1/tool-approvals") {
+        if (!auth.scopes.includes("agent:run") && !auth.scopes.includes("agent:read")) {
+          return json(res, 403, { error: "forbidden" }, origin, config);
+        }
+        return json(res, 200, { approvals: chatApprovals.listPending(auth.keyId) }, origin, config);
+      }
+      const approvalDecisionMatch = req.url?.match(/^\/v1\/tool-approvals\/([a-f0-9]{16,32})\/decision$/i);
+      if (chatApprovals && req.method === "POST" && approvalDecisionMatch) {
+        if (!auth.scopes.includes("agent:run")) return json(res, 403, { error: "forbidden", requiredScope: "agent:run" }, origin, config);
+        const raw = await body(req, maxBytes);
+        const approve = Boolean(raw && typeof raw === "object" && (raw as { approve?: unknown }).approve === true);
+        const pending = chatApprovals.listPending(auth.keyId).find((item) => item.id === approvalDecisionMatch[1]);
+        if (!pending) return json(res, 404, { error: "approval_not_found" }, origin, config);
+        const decided = chatApprovals.decide({
+          approvalId: approvalDecisionMatch[1]!,
+          decision: approve ? "approve" : "deny",
+          platform: String(pending.platform ?? "api"),
+          userId: String(pending.userId ?? auth.keyId),
+          channelId: String(pending.channelId),
+          principalId: auth.keyId,
+        });
+        if (!decided.accepted) return json(res, 409, { error: "approval_rejected", reason: decided.reason }, origin, config);
+        return json(res, 200, { id: approvalDecisionMatch[1], decision: decided.reason }, origin, config);
+      }
+      const screenshotMatch = req.url?.match(/^\/v1\/(?:agent\/runs|jobs)\/([^/?]+)\/screenshot$/);
+      if (req.method === "GET" && screenshotMatch) {
+        const id = screenshotMatch[1]!;
+        const run = runs.get(id);
+        const job = deps.jobRuntime ? await deps.jobRuntime.get(id) : undefined;
+        if (run && run.ownerKeyId !== auth.keyId) return json(res, 404, { error: "run_not_found" }, origin, config);
+        if (job && job.ownerKeyId !== auth.keyId) return json(res, 404, { error: "run_not_found" }, origin, config);
+        const brainRunId = run?.brainRunId ?? job?.snapshot?.runId;
+        const shot = brainRunId ? browserScreenshotStore.peek(brainRunId, run?.ownerKeyId ?? job?.ownerKeyId) : undefined;
+        if (!shot) return json(res, 404, { error: "screenshot_not_found" }, origin, config);
+        res.writeHead(200, { ...headers(origin, config), "content-type": "image/png", "cache-control": "no-store" });
+        res.end(shot.bytes);
+        return;
+      }
 
       const requestUrl = new URL(req.url ?? "/", "http://sofia.local");
       const isMemoryRequest = requestUrl.pathname === "/v1/memory" || requestUrl.pathname.startsWith("/v1/memory/");

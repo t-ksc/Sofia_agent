@@ -87,7 +87,7 @@ export function createTelegramHttpTransport(options: TelegramHttpTransportOption
       try {
         const updates = await request<TelegramUpdate[]>("getUpdates", {
           timeout: pollTimeoutSeconds,
-          allowed_updates: ["message"],
+          allowed_updates: ["message", "callback_query"],
           ...(offset === undefined ? {} : { offset }),
         }, signal);
         for (const update of updates) {
@@ -158,7 +158,7 @@ export function createTelegramHttpTransport(options: TelegramHttpTransportOption
       });
       // Return after launching the loop; the polling promise is joined by stop().
     },
-    async sendMessage(chatId, text, replyToMessageId) {
+    async sendMessage(chatId, text, replyToMessageId, replyMarkup) {
       if (stopped) throw new Error("Telegram transport is stopped.");
       const activeController = controller;
       if (!activeController || activeController.signal.aborted) throw new Error("Telegram transport is stopped.");
@@ -169,6 +169,7 @@ export function createTelegramHttpTransport(options: TelegramHttpTransportOption
           ...(replyToMessageId && /^\d+$/.test(replyToMessageId)
             ? { reply_parameters: { message_id: Number(replyToMessageId) } }
             : {}),
+          ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
         }, activeController.signal);
         if (!Number.isSafeInteger(result.message_id)) throw new Error("Telegram response omitted message ID.");
         return { messageId: String(result.message_id) };
@@ -176,6 +177,39 @@ export function createTelegramHttpTransport(options: TelegramHttpTransportOption
         try { options.onError?.("delivery_failed"); } catch { /* logging must not mask the delivery error */ }
         throw new Error("Telegram message delivery failed.");
       }
+    },
+    async sendPhoto(chatId, caption, bytes, filename) {
+      if (stopped) throw new Error("Telegram transport is stopped.");
+      const activeController = controller;
+      if (!activeController || activeController.signal.aborted) throw new Error("Telegram transport is stopped.");
+      try {
+        const form = new FormData();
+        form.set("chat_id", chatId);
+        form.set("caption", caption.slice(0, 1024));
+        form.set("photo", new Blob([Buffer.from(bytes)], { type: "image/png" }), filename);
+        const response = await fetchImpl(`${endpoint}/sendPhoto`, {
+          method: "POST",
+          body: form,
+          signal: activeController.signal,
+        });
+        const data = await response.json() as TelegramApiResponse<{ message_id: number }>;
+        if (!response.ok || data.ok !== true || !data.result || !Number.isSafeInteger(data.result.message_id)) {
+          throw new Error("Telegram photo delivery failed.");
+        }
+        return { messageId: String(data.result.message_id) };
+      } catch {
+        try { options.onError?.("delivery_failed"); } catch { /* logging must not mask the delivery error */ }
+        throw new Error("Telegram photo delivery failed.");
+      }
+    },
+    async answerCallbackQuery(callbackQueryId, text) {
+      if (stopped) throw new Error("Telegram transport is stopped.");
+      const activeController = controller;
+      if (!activeController || activeController.signal.aborted) throw new Error("Telegram transport is stopped.");
+      await request<boolean>("answerCallbackQuery", {
+        callback_query_id: callbackQueryId,
+        ...(text ? { text: text.slice(0, 180) } : {}),
+      }, activeController.signal);
     },
     async stop() {
       if (stopped) return;
