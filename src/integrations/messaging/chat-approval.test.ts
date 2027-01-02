@@ -64,6 +64,41 @@ test("verified owners auto-approve routine browser actions by default", async ()
   approvals.shutdown();
 });
 
+test("Discord allowlisted users are not silently promoted to owners", async () => {
+  let prompted = false;
+  const approvals = broker();
+  approvals.attach({
+    sender: {
+      async sendApprovalPrompt() {
+        prompted = true;
+        return { messageId: "approval-message" };
+      },
+    },
+    jobRuntime: {} as never,
+    allowedUserIds: new Set(["ordinary-user"]),
+    allowedChannelIds: new Set(["channel-1"]),
+  });
+  approvals.bindTarget({
+    platform: "discord",
+    userId: "ordinary-user",
+    channelId: "channel-1",
+    principalId: "discord:ordinary-user",
+    brainRunId: "run-ordinary",
+  });
+  const pending = approvals.handler({
+    runId: "run-ordinary",
+    principalId: "discord:ordinary-user",
+    toolName: "browser.click",
+    input: { selector: "button.open" },
+    actionHash: "ordinary-action",
+    risk: "high",
+  });
+  for (let i = 0; i < 20 && !prompted; i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(prompted, true);
+  approvals.shutdown();
+  assert.equal(await pending, false);
+});
+
 test("owner auto-approve skips prompts except for credential fields and writes an audit event", async () => {
   const audit = new MemorySecurityAudit();
   const approvals = broker({ autoApproveMode: "owner", ownerPrincipals: ["discord:owner"], audit });
