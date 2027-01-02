@@ -667,6 +667,18 @@ export class SofiaBrain {
 
     const firstRole = roleForTask(task, failureCategory);
     const availableTools = subagentToolCatalog(this.dependencies.tools);
+    // The delegated prompt is a separate context channel from the structured
+    // evidence object. Bound it too: otherwise a huge task string can overflow
+    // the provider context even after the coordinator has compacted context.
+    const maxDelegatedTaskBytes = 24 * 1024;
+    const taskBytes = Buffer.from(task, "utf8");
+    const boundedTask = taskBytes.byteLength <= maxDelegatedTaskBytes
+      ? task
+      : [
+          taskBytes.subarray(0, Math.floor(maxDelegatedTaskBytes * 0.75)).toString("utf8"),
+          "\n\n[SOFIA: middle of delegated task omitted to fit the specialist context budget]\n\n",
+          taskBytes.subarray(-Math.floor(maxDelegatedTaskBytes * 0.25)).toString("utf8"),
+        ].join("");
     const runRole = async (role: ReturnType<typeof roleForTask>, delegatedTask: string) => {
       if (this.usage.modelCalls >= this.limits.maxModelCalls) {
         throw new Stop("Model-call budget exhausted during subagent recovery");
@@ -684,7 +696,7 @@ export class SofiaBrain {
     let result: SubagentResult;
     this.emit({ type: "brain.recovery.started", recoveryStrategy: "run_specialist", recoveryOutcome: "started" });
     try {
-      result = await runRole(firstRole, task);
+      result = await runRole(firstRole, boundedTask);
       this.emit({ type: "brain.recovery.completed", recoveryStrategy: "run_specialist", recoveryOutcome: "completed" });
     } catch (firstError) {
       // One bounded fallback to a different specialist role; never replay the same prompt.
@@ -693,7 +705,7 @@ export class SofiaBrain {
       const failureFingerprint = createHash("sha256").update(firstRole + ":" + failure).digest("hex").slice(0, 16);
       this.emit({ type: "brain.recovery.replanned", category: "tool_error", recoveryStrategy: "switch_subagent_role:" + firstRole + "->" + fallbackRole, recoveryOutcome: "replanned", recoveryFingerprint: failureFingerprint });
       try {
-        result = await runRole(fallbackRole, task + "\n\nRECOVERY CONTEXT: The " + firstRole +
+        result = await runRole(fallbackRole, boundedTask + "\n\nRECOVERY CONTEXT: The " + firstRole +
           " subagent failed: " + failure + ". Reassess the supplied evidence independently. Do not assume the previous attempt succeeded.");
         this.emit({ type: "brain.recovery.completed", category: "tool_error", recoveryStrategy: "switch_subagent_role:" + firstRole + "->" + fallbackRole, recoveryOutcome: "completed", recoveryFingerprint: failureFingerprint });
       } catch (fallbackError) {
