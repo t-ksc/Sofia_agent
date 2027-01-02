@@ -1185,6 +1185,49 @@ test("DurableJobRuntime marks an expired running job reconciling when the snapsh
   assert.match(recovered?.error ?? "", /unconfirmed|reconcil/i);
 });
 
+test("DurableJobRuntime automatically resumes reconciling jobs through Brain snapshot reconciliation", async () => {
+  const namespace = "job-runtime-auto-reconcile-" + randomUUID();
+  const snapshot = uncertainSnapshot("submit the form", "run-auto-reconcile-" + randomUUID());
+  const firstRuntime = new DurableJobRuntime(({ onRunSnapshot }) => ({
+    run: async () => {
+      await onRunSnapshot?.(snapshot);
+      return {
+        completed: false,
+        state: "failed",
+        summary: "Browser action outcome is uncertain",
+        remainingRisks: ["Needs fresh page observation"],
+        verification: [],
+        usage: { steps: 1, toolCalls: 1, modelCalls: 0 },
+      };
+    },
+  } as unknown as SofiaBrain), undefined, namespace);
+  const submitted = await firstRuntime.submit({ task: snapshot.task });
+  const paused = await waitForJob(firstRuntime, submitted.id, (record) => record.status === "reconciling");
+  assert.equal(paused.status, "reconciling");
+
+  let resumedWithSnapshot = false;
+  const restartedRuntime = new DurableJobRuntime(() => ({
+    run: async (input: { resume?: import("./run-state.js").BrainRunSnapshot }) => {
+      resumedWithSnapshot = Boolean(input.resume?.inFlightStepIds?.includes("submit-form"));
+      return {
+        completed: true,
+        state: "completed",
+        summary: "Fresh page evidence confirmed the requested outcome.",
+        remainingRisks: [],
+        verification: [],
+        usage: { steps: 2, toolCalls: 2, modelCalls: 0 },
+      };
+    },
+  } as unknown as SofiaBrain), undefined, namespace);
+
+  const scheduled = await restartedRuntime.recoverInterruptedJobs();
+  assert.equal(scheduled.length, 1);
+  const completed = await waitForJob(restartedRuntime, submitted.id, (record) => record.status === "completed");
+  assert.equal(resumedWithSnapshot, true, "Brain must receive the original in-flight marker for reconciliation");
+  assert.equal(completed.status, "completed");
+  assert.equal(completed.autoResumeAttempts, 1);
+});
+
 test("DurableJobRuntime does not mark idempotent navigation in-flight as reconciling", async () => {
   const namespace = "job-runtime-nav-retry-" + randomUUID();
   const snapshot = uncertainSnapshot("open google", "run-nav-" + randomUUID());
