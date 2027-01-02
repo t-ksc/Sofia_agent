@@ -24,6 +24,14 @@ function validRecord(value: unknown, ownerId?: string, runId?: string): value is
         Array.isArray(member.dependsOnAgentIds) && typeof member.isCommander === "boolean"))) &&
     ["queued", "running", "completed", "failed", "cancelled"].includes(item.status ?? "") &&
     Number.isSafeInteger(item.currentAgentIndex) && (item.currentAgentIndex ?? -1) >= 0 &&
+    (item.completedMemberIndexes === undefined || (Array.isArray(item.completedMemberIndexes) &&
+      item.completedMemberIndexes.length <= 1_000 &&
+      item.completedMemberIndexes.every((index) => Number.isSafeInteger(index) && index >= 0 && index < 1_000))) &&
+    (item.activeJobs === undefined || (!!item.activeJobs && typeof item.activeJobs === "object" &&
+      !Array.isArray(item.activeJobs) && Object.entries(item.activeJobs).length <= 4 &&
+      Object.entries(item.activeJobs).every(([index, jobId]) =>
+        /^(0|[1-9][0-9]*)$/.test(index) && Number(index) < 1_000 &&
+        typeof jobId === "string" && jobId.length > 0 && jobId.length <= 256))) &&
     Array.isArray(item.reports) && item.reports.every((report) =>
       !!report && typeof report.armyId === "string" && typeof report.agentId === "string" && typeof report.agentName === "string" &&
       typeof report.jobId === "string" && typeof report.summary === "string" &&
