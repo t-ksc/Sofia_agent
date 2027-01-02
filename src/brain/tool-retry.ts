@@ -36,6 +36,12 @@ export function isIdempotentRetryableCall(
   input: Record<string, unknown> = {},
   effects?: readonly string[],
 ): boolean {
+  // A public GET/HEAD fetch is read-only and safe to retry after an uncertain
+  // transport failure. POST remains non-idempotent and must be reconciled.
+  if (tool === "http.fetch") {
+    const method = String(input.method ?? "GET").toUpperCase();
+    return method === "GET" || method === "HEAD";
+  }
   if (tool === "browser.action") {
     return IDEMPOTENT_BROWSER_ACTIONS.has(String(input.action ?? ""));
   }
