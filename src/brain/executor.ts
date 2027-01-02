@@ -1774,27 +1774,49 @@ export class SofiaBrain {
           }
 
           if (step.call.tool.startsWith("browser.")) {
-            const pageId = step.call.input.pageId ?? step.call.input.page_id;
-            if (typeof pageId === "string") {
-              try {
-                await this.io(() => this.dependencies.tools.execute(
-                  { tool: "browser.observe", input: { pageId } },
-                  {
-                    runId: this.runId,
-                    ...(input.principalId ? { principalId: input.principalId } : {}),
-                    signal: this.signal,
-                    requireApproval: false,
-                    notifyApproval: () => {},
+            const rawPageId = step.call.input.pageId ?? step.call.input.page_id;
+            const pageId = typeof rawPageId === "string" && !looksLikeUnresolvedStepReference(rawPageId)
+              ? rawPageId
+              : undefined;
+            try {
+              const observed = await this.io(() => this.dependencies.tools.execute(
+                { tool: "browser.observe", input: pageId ? { pageId } : {} },
+                {
+                  runId: this.runId,
+                  ...(input.principalId ? { principalId: input.principalId } : {}),
+                  signal: this.signal,
+                  requireApproval: false,
+                  notifyApproval: () => {},
+                },
+              ));
+              if (observed.ok && observed.evidenceId) {
+                // The previous click/type/submit may or may not have taken effect.
+                // Never replay it. Feed the fresh page state back into the graph as
+                // an explicitly uncertain observation so goal verification can
+                // decide whether another, different action is needed.
+                const data = observed.data && typeof observed.data === "object" && !Array.isArray(observed.data)
+                  ? { ...(observed.data as Record<string, unknown>) }
+                  : { observed: observed.data };
+                reconciledBrowserSteps.push({
+                  stepId,
+                  tool: "browser.observe",
+                  evidenceId: observed.evidenceId,
+                  data: {
+                    ...data,
+                    actionOutcome: "uncertain",
+                    actionNotReplayed: true,
+                    previousTool: step.call.tool,
                   },
-                ));
-              } catch {
-                // Observation is advisory; the user still has to confirm the page action.
+                });
+                continue;
               }
+            } catch {
+              // If fresh page evidence is unavailable, preserve the in-flight guard.
             }
           }
           throw new Stop(
-            "A persisted tool outcome is uncertain and cannot be replayed safely: " +
-            stepId + " (" + step.call.tool + "). Check the page, then resume this job.",
+            "A persisted tool outcome is uncertain and could not be reconciled from fresh page evidence: " +
+            stepId + " (" + step.call.tool + ").",
           );
         }
 
