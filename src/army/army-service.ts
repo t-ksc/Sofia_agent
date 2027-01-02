@@ -90,7 +90,7 @@ function validateDefinition(
   const ids = agents.map((agent) => agent.id);
   if (new Set(ids).size !== ids.length) throw new ArmyValidationError("Agent IDs must be unique within an army.");
   if (!ids.includes(value.commanderAgentId)) throw new ArmyValidationError("Commander must reference an agent in this army.");
-  const byId = new Map(agents.map((agent) => [agent.id, agent]));
+  const byId = new Map(agents.map((agent) => [agent.id, agent] as const));
   for (const agent of agents) {
     const dependencies = agent.dependsOnAgentIds ?? [];
     if (!Array.isArray(dependencies) || dependencies.length > limits.maxAgentsPerArmy) {
@@ -137,7 +137,7 @@ export class ArmyService {
 
   private async validateHierarchy(ownerId: string, candidate: ArmyDefinition): Promise<void> {
     const definitions = await this.repository.list(ownerId);
-    const byId = new Map(definitions.map((army) => [army.id, army]));
+    const byId = new Map(definitions.map((army) => [army.id, army] as const));
     byId.set(candidate.id, candidate);
 
     for (const army of byId.values()) {
