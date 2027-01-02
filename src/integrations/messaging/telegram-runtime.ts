@@ -17,6 +17,7 @@ import { chatConversationSessionId } from "../../memory/conversation-key.js";
 import { appendMediaContext, defaultImageTask, ingestMessagingAttachments } from "../../media/ingest.js";
 import { telegramMessageAttachments, telegramMessageText } from "./telegram.js";
 import type { ChatRunStarter } from "../chat-adapter.js";
+import { handleVaultCommand } from "../../security/vault.js";
 
 export interface TelegramMessagingRuntime {
   start(): Promise<void>;
@@ -333,6 +334,26 @@ export function createTelegramMessagingRuntime(
           await telegramTransport.sendMessage(message.identity.conversationId, result.accepted
             ? (decision.decision === "approve" ? "Approved. Sofia will continue." : "Denied. Sofia will not perform that action.")
             : "This approval cannot be accepted.");
+          return;
+        }
+        if (approvals && "consumeOwnerText" in approvals && approvals.consumeOwnerText({
+          platform: "telegram",
+          userId: message.identity.userId,
+          channelId: message.identity.conversationId,
+          principalId: apiPrincipalId,
+          text: message.text,
+        })) {
+          await telegramTransport.sendMessage(message.identity.conversationId, "Reply received. Sofia will continue.");
+          return;
+        }
+        try {
+          const vaultReply = await handleVaultCommand(apiPrincipalId, message.text);
+          if (vaultReply) {
+            await telegramTransport.sendMessage(message.identity.conversationId, vaultReply);
+            return;
+          }
+        } catch (error) {
+          await telegramTransport.sendMessage(message.identity.conversationId, error instanceof Error ? error.message : "Vault command failed.");
           return;
         }
         if (conversationMemory) {

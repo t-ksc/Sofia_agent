@@ -28,6 +28,8 @@ import { createToolRegistry } from "../tools/registry.js";
 import { assertSecurityConfiguration, effectiveBrowserHostPolicy, effectiveNetworkHostPolicy, loadExecutionPolicyFromEnv } from "../security/policy.js";
 import { logSofia } from "../brain/runtime-log.js";
 import { createBuiltinTools } from "../tools/builtin.js";
+import { createOwnerTools } from "../tools/owner-tools.js";
+import { loadOwnerAccessConfig } from "../security/owner-access.js";
 import { createBrowserTools } from "../browser/tools.js";
 import { BrowserProfileStore } from "../browser/profile-store.js";
 import { BrowserProfileSessionManager } from "../browser/profile-sessions.js";
@@ -99,7 +101,10 @@ function createBrainFactory(config:ReturnType<typeof loadModelConfigFromEnv>,pro
       ? createBrowserTools(
           new PlaywrightBrowserRuntime({ allowedHosts: dependencies.policy.browserAllowedHosts, cookieProfileId: principalId ?? "anonymous" }),
           (cleanup) => browserCleanups.push(cleanup),
-          loginEnabled ? { profileSessions: dependencies.profileSessions, ownerId: principalId!, allowLogin: true } : {},
+          {
+            ...(principalId ? { ownerId: principalId } : {}),
+            ...(loginEnabled ? { profileSessions: dependencies.profileSessions, allowLogin: true } : {}),
+          },
         )
       : [];
     const grantedDesktopCapabilities = desktopCapabilities ?? [];
@@ -116,8 +121,9 @@ function createBrainFactory(config:ReturnType<typeof loadModelConfigFromEnv>,pro
       ...dependencies.tools.list(),
       ...runBrowserTools,
       ...runDesktopTools,
+      ...createOwnerTools(principalId ? { ownerId: principalId } : {}),
     ]);
-    const toolGateway=new RegistryToolGateway({runtime:dependencies.runtime,tools:runTools},dependencies.policy,dependencies.approval,checkpointManager,dependencies.security,dependencies.audit);
+    const toolGateway=new RegistryToolGateway({runtime:dependencies.runtime,tools:runTools},dependencies.policy,dependencies.approval,checkpointManager,dependencies.security,dependencies.audit,loadOwnerAccessConfig());
     const rawSubagents=createSubagentRuntime(reasoner,toolGateway);
     const subagents=new CoordinatedSubagentRuntime(rawSubagents,{
       maxConcurrency:intEnv("SOFIA_SUBAGENT_MAX_CONCURRENCY",3,1),

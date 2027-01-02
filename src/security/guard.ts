@@ -142,7 +142,7 @@ export function assessAction(
     const discoveredUrls = collectHttpUrls(action.input).filter((url) => url !== explicitUrl);
     const urls = [...(explicitUrl ? [explicitUrl] : []), ...discoveredUrls];
     const opaqueGitNetworkOperation = action.toolName === "git.run" && isGitNetworkCommand(action.input);
-    if (urls.length === 0 && action.toolName !== "terminal.run" && !(action.toolName === "git.run" && !opaqueGitNetworkOperation) && !browserAction) {
+    if (urls.length === 0 && action.toolName !== "terminal.run" && action.toolName !== "runtime.script" && action.toolName !== "runtime.install" && !(action.toolName === "git.run" && !opaqueGitNetworkOperation) && !browserAction) {
       return { allowed: false, risk: "critical", requireApproval: true, reason: "Network actions must expose an explicit HTTP(S) URL for allowlist enforcement.", actionHash: hash };
     }
     if (urls.length === 0 && browserAction && (action.toolName === "browser.goto" || action.toolName === "browser.navigate" || action.toolName === "browser.login")) {

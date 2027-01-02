@@ -15,6 +15,8 @@ import { createDiscordApprovalAdapter } from "../integrations/messaging/discord-
 import { createHash } from "node:crypto";
 import { installProcessErrorHandlers } from "../platform/socket-guard.js";
 import { restartRecoveryNotice } from "../brain/job-recovery-notice.js";
+import { setOwnerReplyWaiter } from "../integrations/messaging/owner-reply.js";
+import { ownerFullAccessEnabled } from "../security/owner-access.js";
 
 installProcessErrorHandlers();
 
@@ -32,7 +34,7 @@ const chatApprovals = new ChatApprovalBroker({
   ...(Number.isSafeInteger(discordApprovalTimeoutMs) && discordApprovalTimeoutMs >= 1_000
     ? { timeoutMs: discordApprovalTimeoutMs }
     : {}),
-  autoApproveMode: process.env.SOFIA_BROWSER_AUTO_APPROVE,
+  autoApproveMode: ownerFullAccessEnabled() ? "owner" : process.env.SOFIA_BROWSER_AUTO_APPROVE,
   allowSensitiveAutoApprove: process.env.SOFIA_BROWSER_AUTO_APPROVE_SECRETS === "true",
   ownerPrincipals: (process.env.SOFIA_BROWSER_OWNER_PRINCIPALS ?? "").split(",").map((value) => value.trim()).filter(Boolean),
   onDeliveryError: (platform) => console.error("Chat approval prompt delivery failed:", platform),
@@ -51,6 +53,7 @@ if (deps.jobRuntime) {
   jobRecoveryTimer.unref?.();
 }
 chatApprovals.setAudit(deps.securityAudit);
+setOwnerReplyWaiter(chatApprovals);
 const apiPrincipalId = createHash("sha256").update(apiKey).digest("hex").slice(0, 32);
 if (process.env.SOFIA_BROWSER_AUTO_APPROVE?.trim().toLowerCase() === "owner") {
   chatApprovals.addOwnerPrincipal(apiPrincipalId);
