@@ -23,3 +23,4 @@ When `DISCORD_GATEWAY_ENABLED=true`, Sofia can join a Discord voice channel, lis
 - By default only `DISCORD_ALLOWED_USER_IDS` are transcribed. Set `SOFIA_VOICE_OPEN=true` to answer everyone in the channel.
 - Voice turns share conversation memory with the linked Discord text channel. Long jobs are announced by voice and detailed in that text channel.
 - If `@discordjs/voice` or Opus/sodium libraries fail to load, Sofia logs the failure and keeps text chat running.
+- At startup Sofia idempotently registers `/join` and `/leave` (guild-scoped when `DISCORD_GUILD_ID` is set, otherwise global) and logs `voice.stt.available` / `voice.tts.available` with the probe HTTP status.

@@ -72,6 +72,8 @@ export type { VoiceAudioInput, VoiceAudioOutput, SpeechToTextProvider, TextToSpe
 export { parseDiscordVoiceCommand } from "./voice/commands.js";
 export { createDiscordVoiceRuntime } from "./voice/runtime.js";
 export { DiscordVoicePipeline } from "./voice/pipeline.js";
+export { registerDiscordVoiceCommands } from "./voice/register-commands.js";
+export { probeSpeechToText, probeTextToSpeech } from "./voice/probe.js";
 
 export { createChatCommandHandler } from "./integrations/chat-adapter.js";
 export { FileChatMessageDeduplicator } from "./integrations/file-chat-deduplicator.js";

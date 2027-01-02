@@ -19,6 +19,9 @@ import { setOwnerReplyWaiter } from "../integrations/messaging/owner-reply.js";
 import { ownerFullAccessEnabled } from "../security/owner-access.js";
 import { createDiscordVoiceRuntime, type DiscordVoiceRuntime } from "../voice/runtime.js";
 import { parseDiscordVoiceCommand } from "../voice/commands.js";
+import { registerDiscordVoiceCommands } from "../voice/register-commands.js";
+import { loadDiscordVoiceRuntimeConfig } from "../voice/config.js";
+import { logSpeechProbe, probeSpeechToText, probeTextToSpeech } from "../voice/probe.js";
 import type { DiscordGatewayTransport } from "../integrations/messaging/discord-gateway-transport.js";
 
 installProcessErrorHandlers();
@@ -144,6 +147,15 @@ if (discordConfigured) {
     await dispatchDiscordMessage(message);
   };
   await discordTransport.start(discordAbort.signal, handleDiscordMessage);
+  try {
+    await registerDiscordVoiceCommands({
+      botToken: discordBotToken,
+      applicationId: process.env.DISCORD_APPLICATION_ID,
+      guildId: process.env.DISCORD_GUILD_ID,
+    });
+  } catch (error) {
+    console.error("Discord voice command registration failed:", error instanceof Error ? error.message : "UnknownError");
+  }
   // Gateway intake is opt-in and reuses the exact same allowlisted shared handler.
   // MESSAGE_CONTENT must also be enabled for the application in Discord Developer Portal.
   if (process.env.DISCORD_GATEWAY_ENABLED?.trim().toLowerCase() === "true") {
@@ -178,6 +190,14 @@ if (discordConfigured) {
       discordVoiceRuntime = undefined;
       console.error("Discord Gateway disabled:", error instanceof Error ? error.name : "UnknownError");
     }
+  }
+  try {
+    const speech = loadDiscordVoiceRuntimeConfig();
+    logSpeechProbe("stt", await probeSpeechToText(speech.stt));
+    logSpeechProbe("tts", await probeTextToSpeech(speech.tts));
+  } catch {
+    logSpeechProbe("stt", { available: false, status: 0 });
+    logSpeechProbe("tts", { available: false, status: 0 });
   }
 
   // Retry recovery notifications while the process is alive. A crashed worker may
