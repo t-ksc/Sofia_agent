@@ -7,7 +7,7 @@ import type { ComputerAction, ComputerFrame, ComputerSurface } from "./types.js"
 const execFileAsync = promisify(execFile);
 
 const APP_COMMANDS: Record<string, { command: string; args: string[] }> = {
-  chromium: { command: "chromium", args: ["--no-first-run", "--disable-gpu"] },
+  chromium: { command: "chromium", args: ["--no-sandbox", "--no-first-run", "--disable-gpu", "--disable-dev-shm-usage"] },
   chrome: { command: "google-chrome", args: ["--no-first-run", "--disable-gpu"] },
   terminal: { command: "xfce4-terminal", args: [] },
   xterm: { command: "xterm", args: [] },
@@ -45,7 +45,23 @@ export class VirtualDesktop {
       stdio: "ignore",
       env: this.env,
     });
-    await delay(250);
+    const readyDeadline = Date.now() + 8_000;
+    let ready = false;
+    while (Date.now() < readyDeadline) {
+      if (this.xvfb.exitCode !== null) throw new Error("Xvfb exited before the virtual display became ready.");
+      try {
+        await execFileAsync("xdpyinfo", ["-display", this.config.display], { env: this.env, timeout: 1_000 });
+        ready = true;
+        break;
+      } catch {
+        await delay(100);
+      }
+    }
+    if (!ready) {
+      this.xvfb.kill();
+      this.xvfb = undefined;
+      throw new Error("Virtual display did not become ready within 8 seconds.");
+    }
     const wm = (await commandExists("fluxbox")) ? "fluxbox" : (await commandExists("openbox")) ? "openbox" : undefined;
     if (wm) {
       this.wm = spawn(wm, [], { stdio: "ignore", env: this.env, detached: true });
