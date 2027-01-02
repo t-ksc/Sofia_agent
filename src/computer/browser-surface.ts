@@ -248,7 +248,7 @@ export class BrowserComputerSurface implements ComputerSurface {
           width: Math.round(rect.width), height: Math.round(rect.height),
           disabled: Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true') }];
       });
-    })()`).catch(() => []);
+    })()`).catch(() => []) ?? [];
     if (controls.length) {
       tree += "\nINTERACTIVE CONTROLS (visible viewport coordinates):\n" +
         controls.map((item) => JSON.stringify(item)).join("\n");
