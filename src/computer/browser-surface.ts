@@ -16,6 +16,8 @@ interface BrowserLike {
 
 interface ContextLike {
   newPage(): Promise<PageLike>;
+  pages?(): PageLike[];
+  on?(event: "page", listener: (page: PageLike) => void): void;
   newCDPSession?(page: PageLike): Promise<CdpLike>;
   close(): Promise<void>;
 }
@@ -43,6 +45,9 @@ interface PageLike {
   accessibility?: { snapshot(): Promise<unknown> };
   evaluate?<T>(expression: string): Promise<T>;
   close(): Promise<void>;
+  isClosed?(): boolean;
+  bringToFront?(): Promise<void>;
+  on?(event: "close" | "popup", listener: (page?: PageLike) => void): void;
 }
 
 interface CdpLike {
@@ -70,6 +75,7 @@ export class BrowserComputerSurface implements ComputerSurface {
   private browser: BrowserLike | undefined;
   private context: ContextLike | undefined;
   private page: PageLike | undefined;
+  private readonly pages: PageLike[] = [];
   private frameWidth: number;
   private frameHeight: number;
   private readonly learnedTargets = new Map<string, string>();
@@ -98,6 +104,39 @@ export class BrowserComputerSurface implements ComputerSurface {
       viewport: { width: this.config.screen.width, height: this.config.screen.height },
     });
     this.page = await this.context.newPage();
+    this.trackPage(this.page);
+    // Playwright emits a context-level page event for both new tabs and popups.
+    // Switch the active surface to the newest page so the next observation and
+    // planner turn operate on the page the site just opened.
+    this.context.on?.("page", (page) => this.trackPage(page, true));
+  }
+
+  private trackPage(page: PageLike, activate = false): void {
+    if (!this.pages.includes(page)) {
+      this.pages.push(page);
+      page.on?.("close", () => {
+        const index = this.pages.indexOf(page);
+        if (index >= 0) this.pages.splice(index, 1);
+        if (this.page === page) {
+          this.page = [...this.pages].reverse().find((candidate) => !candidate.isClosed?.());
+        }
+      });
+      page.on?.("popup", (popup) => {
+        if (popup) this.trackPage(popup, true);
+      });
+    }
+    if (activate || !this.page || this.page.isClosed?.()) this.page = page;
+  }
+
+  private async activateLatestPage(): Promise<PageLike> {
+    const candidates = (this.context?.pages?.() ?? this.pages).filter((page) => !page.isClosed?.());
+    for (const page of candidates) this.trackPage(page);
+    const latest = candidates[candidates.length - 1];
+    if (latest && latest !== this.page) {
+      this.page = latest;
+      await latest.bringToFront?.().catch(() => undefined);
+    }
+    return this.requirePage();
   }
 
   async stop(): Promise<void> {
@@ -105,6 +144,7 @@ export class BrowserComputerSurface implements ComputerSurface {
     await this.context?.close().catch(() => undefined);
     await this.browser?.close().catch(() => undefined);
     this.page = undefined;
+    this.pages.length = 0;
     this.context = undefined;
     this.browser = undefined;
   }
@@ -144,7 +184,7 @@ export class BrowserComputerSurface implements ComputerSurface {
   }
 
   async observeTree(): Promise<{ url?: string; title?: string; tree: string }> {
-    const page = this.requirePage();
+    const page = await this.activateLatestPage();
     const title = await page.title().catch(() => "");
     let tree = "";
     try {
@@ -195,6 +235,17 @@ export class BrowserComputerSurface implements ComputerSurface {
     if (controls.length) {
       tree += "\nINTERACTIVE CONTROLS (visible viewport coordinates):\n" +
         controls.map((item) => JSON.stringify(item)).join("\n");
+    }
+    const openPages = (this.context?.pages?.() ?? this.pages).filter((candidate) => !candidate.isClosed?.());
+    if (openPages.length > 1) {
+      const tabSummary = await Promise.all(openPages.map(async (candidate, index) => ({
+        index,
+        active: candidate === page,
+        url: candidate.url(),
+        title: await candidate.title().catch(() => ""),
+      })));
+      tree += "\\nOPEN TABS (newest page is active):\\n" + tabSummary
+        .map((tab) => JSON.stringify(tab)).join("\\n");
     }
     return { url: page.url(), title, tree: tree.slice(0, 12_000) };
   }
@@ -267,7 +318,7 @@ export class BrowserComputerSurface implements ComputerSurface {
   }
 
   async execute(action: ComputerAction): Promise<void> {
-    const page = this.requirePage();
+    const page = await this.activateLatestPage();
     if (action.type === "goto") {
       await page.goto(action.url, { waitUntil: "domcontentloaded", timeout: 20_000 });
       return;
