@@ -1829,12 +1829,20 @@ test("Brain emits a stopped recovery event and never replans across a permission
   const tools = makeTools();
   const events: Array<{ type: string; recoveryStrategy?: string; recoveryOutcome?: string }> = [];
   let executions = 0;
+  let postDenialObservations = 0;
   let replans = 0;
   tools.listTools = () => [
     { name: "browser.goto", description: "Navigate", effects: ["browser", "read"] as const },
+    { name: "browser.observe", description: "Observe", effects: ["read"] as const },
   ];
-  tools.describe = (name) => name === "browser.goto" ? { effects: ["browser", "read"] } : undefined;
-  tools.execute = async () => {
+  tools.describe = (name) => name === "browser.goto"
+    ? { effects: ["browser", "read"] }
+    : name === "browser.observe" ? { effects: ["read"] } : undefined;
+  tools.execute = async (call) => {
+    if (call.tool === "browser.observe") {
+      postDenialObservations += 1;
+      return { ok: true, outcome: "completed", data: { url: "https://example.com/protected" }, evidenceId: "post-denial-observe" };
+    }
     executions += 1;
     return {
       ok: false,
@@ -1866,6 +1874,7 @@ test("Brain emits a stopped recovery event and never replans across a permission
     },
   });
   assert.equal(executions, 1);
+  assert.equal(postDenialObservations, 0, "permission denial must stop before any follow-up browser observation");
   assert.equal(replans, 0);
   assert.equal(report.completed, false);
   assert.ok(events.some((event) => event.type === "brain.recovery.started" && event.recoveryOutcome === "started"));
