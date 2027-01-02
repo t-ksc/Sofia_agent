@@ -135,7 +135,7 @@ export class ArmyRunService {
     const visit = async (army: ArmyDefinition): Promise<void> => {
       if (visiting.has(army.id)) throw new Error("Army hierarchy contains a cycle.");
       if (visited.has(army.id)) return;
-      if (visited.size >= MAX_EXPANDED_ARMIES) {
+      if (visited.size + visiting.size >= MAX_EXPANDED_ARMIES) {
         throw new Error("Expanded Army hierarchy exceeds the limit of " + MAX_EXPANDED_ARMIES + " armies.");
       }
       visiting.add(army.id);
