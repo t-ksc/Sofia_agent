@@ -6,7 +6,49 @@ import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { DurableJobRuntime } from "./job-runtime.js";
+import type { JobRecord } from "./job-runtime.js";
 import type { SofiaBrain } from "./executor.js";
+
+async function waitForJob(
+  runtime: DurableJobRuntime,
+  id: string,
+  predicate: (record: JobRecord) => boolean,
+): Promise<JobRecord> {
+  return runtime.waitUntil(id, predicate);
+}
+
+function waitForChildOutput(
+  child: ReturnType<typeof spawn>,
+  predicate: (output: string) => boolean,
+  read: () => string,
+  timeoutMs = 12_000,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error("Timed out waiting for child process output: " + read()));
+    }, timeoutMs);
+    const onData = () => {
+      if (predicate(read())) {
+        cleanup();
+        resolve();
+      }
+    };
+    const onClose = () => {
+      cleanup();
+      if (predicate(read())) resolve();
+      else reject(new Error("Child process exited before the expected output: " + read()));
+    };
+    const cleanup = () => {
+      clearTimeout(timer);
+      child.stdout?.off("data", onData);
+      child.off("close", onClose);
+    };
+    child.stdout?.on("data", onData);
+    child.on("close", onClose);
+    onData();
+  });
+}
 
 test("DurableJobRuntime marks an interrupted persisted job recoverable after restart", async () => {
   const namespace = "job-runtime-restart-" + randomUUID();
@@ -19,12 +61,8 @@ test("DurableJobRuntime marks an interrupted persisted job recoverable after res
 
   // Wait until the worker has atomically claimed the job, then simulate a crashed
   // worker by expiring its lease in the persisted record.
-  let active = await firstRuntime.get(submitted.id);
-  for (let attempt = 0; attempt < 100 && active?.status !== "running"; attempt += 1) {
-    await new Promise<void>((resolve) => setTimeout(resolve, 5));
-    active = await firstRuntime.get(submitted.id);
-  }
-  assert.equal(active?.status, "running");
+  const active = await waitForJob(firstRuntime, submitted.id, (record) => record.status === "running");
+  assert.equal(active.status, "running");
   const stateFile = path.join(os.tmpdir(), "sofia-agents-jobs", createHash("sha256").update(namespace).digest("hex") + ".json");
   const records = JSON.parse(await readFile(stateFile, "utf8")) as Array<{ id: string; leaseExpiresAt?: string }>;
   const saved = records.find((item) => item.id === submitted.id);
@@ -66,12 +104,8 @@ test("DurableJobRuntime auto-resumes an interrupted job from its checkpoint afte
     },
   } as unknown as SofiaBrain), undefined, namespace);
   const submitted = await firstRuntime.submit({ task: snapshot.task });
-  let active = await firstRuntime.get(submitted.id);
-  for (let attempt = 0; attempt < 100 && !active?.snapshot; attempt += 1) {
-    await new Promise<void>((resolve) => setTimeout(resolve, 5));
-    active = await firstRuntime.get(submitted.id);
-  }
-  assert.ok(active?.snapshot);
+  const active = await waitForJob(firstRuntime, submitted.id, (record) => Boolean(record.snapshot));
+  assert.ok(active.snapshot);
   const stateFile = path.join(os.tmpdir(), "sofia-agents-jobs", createHash("sha256").update(namespace).digest("hex") + ".json");
   const records = JSON.parse(await readFile(stateFile, "utf8")) as Array<{ id: string; leaseExpiresAt?: string }>;
   const saved = records.find((item) => item.id === submitted.id);
@@ -88,14 +122,10 @@ test("DurableJobRuntime auto-resumes an interrupted job from its checkpoint afte
     },
   } as unknown as SofiaBrain), undefined, namespace);
   await restartedRuntime.recoverInterruptedJobs();
-  let current = await restartedRuntime.get(submitted.id);
-  for (let attempt = 0; attempt < 100 && current?.status !== "completed"; attempt += 1) {
-    await new Promise<void>((resolve) => setTimeout(resolve, 10));
-    current = await restartedRuntime.get(submitted.id);
-  }
+  const current = await waitForJob(restartedRuntime, submitted.id, (record) => record.status === "completed");
   assert.equal(resumed, true);
-  assert.equal(current?.status, "completed");
-  assert.equal(current?.autoResumeAttempts, 1);
+  assert.equal(current.status, "completed");
+  assert.equal(current.autoResumeAttempts, 1);
 });
 
 test("DurableJobRuntime does not auto-replay a non-idempotent in-flight submit after restart", async () => {
@@ -108,11 +138,7 @@ test("DurableJobRuntime does not auto-replay a non-idempotent in-flight submit a
     },
   } as unknown as SofiaBrain), undefined, namespace);
   const submitted = await firstRuntime.submit({ task: snapshot.task });
-  let active = await firstRuntime.get(submitted.id);
-  for (let attempt = 0; attempt < 100 && !active?.snapshot; attempt += 1) {
-    await new Promise<void>((resolve) => setTimeout(resolve, 5));
-    active = await firstRuntime.get(submitted.id);
-  }
+  await waitForJob(firstRuntime, submitted.id, (record) => Boolean(record.snapshot));
   const stateFile = path.join(os.tmpdir(), "sofia-agents-jobs", createHash("sha256").update(namespace).digest("hex") + ".json");
   const records = JSON.parse(await readFile(stateFile, "utf8")) as Array<{ id: string; leaseExpiresAt?: string }>;
   const saved = records.find((item) => item.id === submitted.id);
@@ -128,21 +154,22 @@ test("DurableJobRuntime does not auto-replay a non-idempotent in-flight submit a
       return { completed: true, state: "completed" };
     },
   } as unknown as SofiaBrain), undefined, namespace);
-  let recovered = await restartedRuntime.get(submitted.id);
-  for (let attempt = 0; attempt < 50 && recovered?.status !== "reconciling"; attempt += 1) {
-    // The original worker may still heartbeat under suite load and restore the lease.
-    // Re-expire it and wait until recovery marks the non-idempotent job reconciling.
+  const expireLease = async (): Promise<void> => {
     const latest = JSON.parse(await readFile(stateFile, "utf8")) as Array<{ id: string; leaseExpiresAt?: string }>;
     const current = latest.find((item) => item.id === submitted.id);
-    if (current) {
-      current.leaseExpiresAt = new Date(0).toISOString();
-      await writeFile(stateFile + ".test-tmp", JSON.stringify(latest, null, 2), "utf8");
-      await (await import("node:fs/promises")).rename(stateFile + ".test-tmp", stateFile);
-    }
-    await restartedRuntime.recoverInterruptedJobs();
-    recovered = await restartedRuntime.get(submitted.id);
-    if (recovered?.status === "reconciling") break;
-    await new Promise<void>((resolve) => setTimeout(resolve, 10));
+    if (!current) return;
+    current.leaseExpiresAt = new Date(0).toISOString();
+    await writeFile(stateFile + ".test-tmp", JSON.stringify(latest, null, 2), "utf8");
+    await (await import("node:fs/promises")).rename(stateFile + ".test-tmp", stateFile);
+  };
+  await expireLease();
+  await restartedRuntime.recoverInterruptedJobs();
+  let recovered = await restartedRuntime.get(submitted.id);
+  if (recovered?.status !== "reconciling") {
+    // The original worker may still heartbeat and restore the lease. Re-expire
+    // it, then wait for the recovery event instead of a fixed poll window.
+    await expireLease();
+    recovered = await waitForJob(restartedRuntime, submitted.id, (record) => record.status === "reconciling");
   }
   assert.equal(recovered?.status, "reconciling");
   assert.equal(resumes, 0);
@@ -168,12 +195,8 @@ test("DurableJobRuntime cancels an active run and persists the terminal state", 
   await running;
   assert.equal(await runtime.cancel(submitted.id), true);
 
-  let finalRecord = await runtime.get(submitted.id);
-  for (let attempt = 0; attempt < 20 && finalRecord?.status === "running"; attempt++) {
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    finalRecord = await runtime.get(submitted.id);
-  }
-  assert.equal(finalRecord?.status, "cancelled");
+  const finalRecord = await waitForJob(runtime, submitted.id, (record) => record.status === "cancelled");
+  assert.equal(finalRecord.status, "cancelled");
 
   const restartedRuntime = new DurableJobRuntime(() => brain, undefined, namespace);
   assert.equal((await restartedRuntime.get(submitted.id))?.status, "cancelled");
@@ -189,12 +212,8 @@ test("DurableJobRuntime rejects resume when a job has no saved checkpoint", asyn
 
   // submit() starts execution asynchronously; wait until the run has settled before
   // asserting that resume rejects for a missing checkpoint rather than a live run.
-  let current = await runtime.get(submitted.id);
-  for (let attempt = 0; attempt < 100 && current?.status !== "failed"; attempt++) {
-    await new Promise<void>((resolve) => setTimeout(resolve, 5));
-    current = await runtime.get(submitted.id);
-  }
-  assert.equal(current?.status, "failed");
+  const current = await waitForJob(runtime, submitted.id, (record) => record.status === "failed");
+  assert.equal(current.status, "failed");
   await assert.rejects(() => runtime.resume(submitted.id), /no resumable snapshot/i);
 });
 
@@ -234,25 +253,12 @@ test("DurableJobRuntime resumes a saved checkpoint and passes it to the brain", 
   } as unknown as SofiaBrain), undefined, namespace);
 
   const submitted = await runtime.submit({ task: "resume checkpoint" });
-  let current = await runtime.get(submitted.id);
-  for (let attempt = 0; attempt < 100 && current?.status !== "failed"; attempt++) {
-    await new Promise<void>((resolve) => setTimeout(resolve, 10));
-    current = await runtime.get(submitted.id);
-  }
+  const current = await waitForJob(runtime, submitted.id, (record) => record.status === "failed");
 
-  assert.equal(current?.status, "failed");
-  assert.equal(current?.snapshot?.checkpointId, "checkpoint-1");
+  assert.equal(current.status, "failed");
+  assert.equal(current.snapshot?.checkpointId, "checkpoint-1");
 
-  let resumed: Awaited<ReturnType<typeof runtime.resume>> | undefined;
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    try {
-      resumed = await runtime.resume(submitted.id);
-      break;
-    } catch (error) {
-      if (!(error instanceof Error) || error.message !== "Job is already running") throw error;
-      await new Promise<void>((resolve) => setTimeout(resolve, 10));
-    }
-  }
+  const resumed = await runtime.resume(submitted.id);
   assert.ok(resumed, "job execution should release its controller before resume");
   assert.equal(resumed.status, "completed");
   assert.equal(calls, 2);
@@ -320,13 +326,9 @@ test("DurableJobRuntime prevents two callers from executing the same checkpoint 
   } as unknown as SofiaBrain), undefined, namespace);
 
   const submitted = await runtime.submit({ task: "duplicate resume" });
-  let current = await runtime.get(submitted.id);
-  for (let attempt = 0; attempt < 100 && current?.status !== "failed"; attempt += 1) {
-    await new Promise<void>((resolve) => setTimeout(resolve, 5));
-    current = await runtime.get(submitted.id);
-  }
-  assert.equal(current?.status, "failed");
-  assert.equal(current?.snapshot?.checkpointId, snapshot.checkpointId);
+  const current = await waitForJob(runtime, submitted.id, (record) => record.status === "failed");
+  assert.equal(current.status, "failed");
+  assert.equal(current.snapshot?.checkpointId, snapshot.checkpointId);
 
   const first = runtime.resume(submitted.id);
   await resumeStarted;
@@ -381,13 +383,9 @@ test("DurableJobRuntime rejects resume for a cancelled job even when a checkpoin
   const submitted = await runtime.submit({ task: "cancelled checkpoint" });
   await running;
   assert.equal(await runtime.cancel(submitted.id), true);
-  let current = await runtime.get(submitted.id);
-  for (let attempt = 0; attempt < 50 && current?.status !== "cancelled"; attempt++) {
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    current = await runtime.get(submitted.id);
-  }
-  assert.equal(current?.status, "cancelled");
-  assert.ok(current?.snapshot, "cancelled job should retain its checkpoint");
+  const current = await waitForJob(runtime, submitted.id, (record) => record.status === "cancelled");
+  assert.equal(current.status, "cancelled");
+  assert.ok(current.snapshot, "cancelled job should retain its checkpoint");
   await assert.rejects(() => runtime.resume(submitted.id), /cancelled jobs cannot be resumed/i);
 });
 
@@ -422,13 +420,9 @@ test("DurableJobRuntime preserves a resumable embedded checkpoint when the snaps
   } as unknown as SofiaBrain), unavailableStore, namespace);
 
   const submitted = await runtime.submit({ task: "checkpoint fallback" });
-  let current = await runtime.get(submitted.id);
-  for (let attempt = 0; attempt < 100 && current?.status !== "failed"; attempt += 1) {
-    await new Promise<void>((resolve) => setTimeout(resolve, 5));
-    current = await runtime.get(submitted.id);
-  }
-  assert.equal(current?.status, "failed");
-  assert.equal(current?.snapshot?.checkpointId, snapshot.checkpointId);
+  const current = await waitForJob(runtime, submitted.id, (record) => record.status === "failed");
+  assert.equal(current.status, "failed");
+  assert.equal(current.snapshot?.checkpointId, snapshot.checkpointId);
 
   const restarted = new DurableJobRuntime(() => ({
     run: async () => ({ completed: false, state: "failed" }),
@@ -447,13 +441,7 @@ test("DurableJobRuntime recovers a persisted running job across an actual Node.j
       run: async () => new Promise(() => undefined),
     }), undefined, namespace);
     const job = await runtime.submit({ task: "recover across process restart" });
-    for (let attempt = 0; attempt < 100; attempt += 1) {
-      const current = await runtime.get(job.id);
-      if (current?.status === "running") break;
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
-    // Let the atomic state-file replacement finish before this worker exits.
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    await runtime.waitUntil(job.id, (record) => record.status === "running");
     process.stdout.write(job.id);
   `;
   const start = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", startScript], {
@@ -498,8 +486,8 @@ test("DurableJobRuntime stores job state with owner-only file permissions on POS
   const runtime = new DurableJobRuntime(() => ({
     run: async () => new Promise(() => undefined),
   } as unknown as SofiaBrain), undefined, namespace);
-  await runtime.submit({ task: "private persisted job" });
-  await new Promise<void>((resolve) => setTimeout(resolve, 40));
+  const submitted = await runtime.submit({ task: "private persisted job" });
+  await waitForJob(runtime, submitted.id, (record) => record.status === "running");
 
   const file = path.join(
     os.tmpdir(),
@@ -545,12 +533,7 @@ test("DurableJobRuntime resumes a saved checkpoint after a real process restart"
       },
     }), undefined, namespace);
     const job = await runtime.submit({ task: "resume after process restart" });
-    for (let attempt = 0; attempt < 100; attempt += 1) {
-      const current = await runtime.get(job.id);
-      if (current?.snapshot?.checkpointId === checkpointId) break;
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    await runtime.waitUntil(job.id, (record) => record.snapshot?.checkpointId === checkpointId);
     process.stdout.write(job.id);
   `;
   const started = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", startScript], {
@@ -711,13 +694,9 @@ test("DurableJobRuntime admits only one resumed execution across separate proces
     },
   } as unknown as SofiaBrain), undefined, namespace);
   const seeded = await seedRuntime.submit({ task: "prove single worker claim" });
-  let seedRecord = await seedRuntime.get(seeded.id);
-  for (let attempt = 0; attempt < 100 && seedRecord?.status !== "failed"; attempt += 1) {
-    await new Promise<void>((resolve) => setTimeout(resolve, 5));
-    seedRecord = await seedRuntime.get(seeded.id);
-  }
-  assert.equal(seedRecord?.status, "failed");
-  assert.equal(seedRecord?.snapshot?.checkpointId, snapshot.checkpointId);
+  const seedRecord = await waitForJob(seedRuntime, seeded.id, (record) => record.status === "failed");
+  assert.equal(seedRecord.status, "failed");
+  assert.equal(seedRecord.snapshot?.checkpointId, snapshot.checkpointId);
 
   const workerScript = `
     import { appendFile } from "node:fs/promises";
@@ -803,27 +782,17 @@ test("DurableJobRuntime serializes competing stale-lock reclamation without losi
     ));
     assert.equal(submitted.length, 8);
 
-    let persisted: Array<{ id: string; status: string }> = [];
-    let locksReleased = false;
-    for (let attempt = 0; attempt < 500; attempt += 1) {
-      try {
-        persisted = JSON.parse(await readFile(stateFile, "utf8")) as Array<{ id: string; status: string }>;
-      } catch { /* wait for the first atomic state write */ }
-      const allDurable = submitted.every((job) =>
-        persisted.some((record) => record.id === job.id && ["failed", "completed", "cancelled"].includes(record.status)),
-      );
-      if (allDurable) {
-        let lockExists = false;
-        let reclaimExists = false;
-        try { await stat(lockFile); lockExists = true; }
-        catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-        try { await stat(reclaimFile); reclaimExists = true; }
-        catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-        locksReleased = !lockExists && !reclaimExists;
-        if (locksReleased) break;
-      }
-      await new Promise<void>((resolve) => setTimeout(resolve, 10));
-    }
+    await Promise.all(submitted.map((job, index) =>
+      waitForJob(runtimes[index]!, job.id, (record) => ["failed", "completed", "cancelled"].includes(record.status)),
+    ));
+    const persisted = JSON.parse(await readFile(stateFile, "utf8")) as Array<{ id: string; status: string }>;
+    let lockExists = false;
+    let reclaimExists = false;
+    try { await stat(lockFile); lockExists = true; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+    try { await stat(reclaimFile); reclaimExists = true; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+    const locksReleased = !lockExists && !reclaimExists;
 
     assert.equal(persisted.length, submitted.length, "concurrent reclaimers must not lose job records");
     assert.deepEqual(new Set(persisted.map((record) => record.id)), new Set(submitted.map((job) => job.id)));
@@ -852,13 +821,8 @@ test("DurableJobRuntime redacts credential-shaped values from persisted and relo
     const submitted = await runtime.submit({ task: "task token=" + secret });
     assert.ok(!JSON.stringify(submitted).includes(secret), "submit response must redact credential-shaped task content");
     assert.equal(submitted.leaseOwnerToken, undefined, "submit response must not expose lease ownership");
-    let record = await runtime.get(submitted.id);
-    for (let attempt = 0; attempt < 50 && record?.status !== "completed"; attempt += 1) {
-      await new Promise<void>((resolve) => setTimeout(resolve, 10));
-      record = await runtime.get(submitted.id);
-    }
-    assert.equal(record?.status, "completed");
-    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    const record = await waitForJob(runtime, submitted.id, (job) => job.status === "completed");
+    assert.equal(record.status, "completed");
     const file = path.join(root, "sofia-agents-jobs", createHash("sha256").update(namespace).digest("hex") + ".json");
     const persisted = await readFile(file, "utf8");
     assert.ok(!persisted.includes(secret), "persisted job file must not contain credential-shaped values");
@@ -898,13 +862,7 @@ test("DurableJobRuntime cross-process cancellation aborts the active lease owner
     const job = await runtime.submit({ task: "cross-process cancellation" });
     process.stdout.write("job:" + job.id + "\\n");
     const keepAlive = setInterval(() => {}, 1000);
-    const deadline = Date.now() + 12000;
-    let record;
-    while (Date.now() < deadline) {
-      record = await runtime.get(job.id);
-      if (record && ["cancelled", "completed", "failed"].includes(record.status)) break;
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
+    const record = await runtime.waitUntil(job.id, (current) => ["cancelled", "completed", "failed"].includes(current.status));
     clearInterval(keepAlive);
     process.stdout.write("final:" + (record?.status ?? "missing") + "\\n");
     process.exitCode = record?.status === "cancelled" ? 0 : 1;
@@ -921,11 +879,7 @@ test("DurableJobRuntime cross-process cancellation aborts the active lease owner
   child.stdout.on("data", (chunk: string) => { output += chunk; });
   child.stderr.on("data", (chunk: string) => { errors += chunk; });
   try {
-    const startedDeadline = Date.now() + 8_000;
-    while (!(output.includes("started\n") && /job:([0-9a-f-]+)/i.test(output)) && Date.now() < startedDeadline) {
-      if (child.exitCode !== null) break;
-      await new Promise<void>((resolve) => setTimeout(resolve, 20));
-    }
+    await waitForChildOutput(child, (text) => text.includes("started\n") && /job:([0-9a-f-]+)/i.test(text), () => output);
     assert.ok(output.includes("started\n"), "child worker must acquire its lease before cancellation: " + errors + " stdout=" + output);
     const jobId = /job:([0-9a-f-]+)/i.exec(output)?.[1];
     assert.ok(jobId, "child worker must report its job ID");
@@ -933,14 +887,9 @@ test("DurableJobRuntime cross-process cancellation aborts the active lease owner
       run: async () => ({ completed: false, state: "failed", summary: "unused" }),
     } as unknown as SofiaBrain), undefined, namespace);
     assert.equal(await canceller.cancel(jobId), true);
-    const finalDeadline = Date.now() + 10_000;
-    while (!output.includes("final:cancelled\n") && Date.now() < finalDeadline) {
-      if (child.exitCode !== null) break;
-      await new Promise<void>((resolve) => setTimeout(resolve, 25));
-    }
-    const exitDeadline = Date.now() + 2_000;
-    while (child.exitCode === null && Date.now() < exitDeadline) {
-      await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    await waitForChildOutput(child, (text) => text.includes("final:cancelled\n"), () => output);
+    if (child.exitCode === null) {
+      await new Promise<void>((resolve) => child.once("exit", () => resolve()));
     }
     if (child.exitCode === null) {
       child.kill();
@@ -1040,12 +989,8 @@ test("DurableJobRuntime redacts secrets before writing snapshots to the separate
       },
     } as unknown as SofiaBrain), runStore, namespace);
     const submitted = await runtime.submit({ task: "task token=" + secret });
-    let record = await runtime.get(submitted.id);
-    for (let attempt = 0; attempt < 100 && record?.status !== "failed"; attempt += 1) {
-      await new Promise<void>((resolve) => setTimeout(resolve, 5));
-      record = await runtime.get(submitted.id);
-    }
-    assert.equal(record?.status, "failed");
+    const record = await waitForJob(runtime, submitted.id, (job) => job.status === "failed");
+    assert.equal(record.status, "failed");
     assert.ok(record);
     assert.ok(!JSON.stringify(record).includes(secret), "public job reads must redact credential-shaped content");
     assert.equal(record.leaseOwnerToken, undefined, "public job reads must not expose lease ownership");
@@ -1059,21 +1004,12 @@ test("DurableJobRuntime redacts secrets before writing snapshots to the separate
     // get() may observe the in-memory terminal status just before the final
     // atomic state write and lock cleanup finish. Wait for the durable terminal
     // record and lock release before removing the temporary state directory.
-    const cleanupDeadline = Date.now() + 5_000;
-    let durableTerminal = false;
+    await waitForJob(runtime, submitted.id, (job) => job.status === "failed");
+    const persisted = JSON.parse(await readFile(stateFile, "utf8")) as Array<{ id: string; status: string }>;
+    const durableTerminal = persisted.some((job) => job.id === submitted.id && job.status === "failed");
     let lockReleased = false;
-    while (Date.now() < cleanupDeadline) {
-      try {
-        const persisted = JSON.parse(await readFile(stateFile, "utf8")) as Array<{ id: string; status: string }>;
-        durableTerminal = persisted.some((job) => job.id === submitted.id && job.status === "failed");
-      } catch { /* wait for the first durable state file */ }
-      if (durableTerminal) {
-        try { await stat(lockFile); lockReleased = false; }
-        catch (error) { lockReleased = (error as NodeJS.ErrnoException).code === "ENOENT"; }
-        if (lockReleased) break;
-      }
-      await new Promise<void>((resolve) => setTimeout(resolve, 10));
-    }
+    try { await stat(lockFile); }
+    catch (error) { lockReleased = (error as NodeJS.ErrnoException).code === "ENOENT"; }
     assert.ok(durableTerminal && lockReleased, "job state write and lock cleanup must finish before test cleanup");
   } finally {
     if (previousRoot === undefined) delete process.env.SOFIA_STATE_DIR;
@@ -1095,11 +1031,7 @@ test("DurableJobRuntime preserves the selected model route on submitted jobs", a
   }, undefined, namespace);
 
   const submitted = await runtime.submit({ task: "run with selected model", modelRouteId: "coding" });
-  let current = await runtime.get(submitted.id);
-  for (let attempt = 0; attempt < 100 && current?.status !== "completed"; attempt += 1) {
-    await new Promise<void>((resolve) => setTimeout(resolve, 5));
-    current = await runtime.get(submitted.id);
-  }
+  const current = await waitForJob(runtime, submitted.id, (record) => record.status === "completed");
 
   assert.equal(selectedRoute, "coding");
   assert.equal(current?.modelRouteId, "coding");
@@ -1157,23 +1089,15 @@ test("DurableJobRuntime persists reconciling when a Brain run ends with unresolv
   } as unknown as SofiaBrain), undefined, namespace);
 
   const submitted = await runtime.submit({ task: snapshot.task });
-  let current = await runtime.get(submitted.id);
-  for (let attempt = 0; attempt < 100 && current?.status !== "reconciling"; attempt += 1) {
-    await new Promise<void>((resolve) => setTimeout(resolve, 5));
-    current = await runtime.get(submitted.id);
-  }
-  assert.equal(current?.status, "reconciling");
-  assert.deepEqual(current?.snapshot?.inFlightStepIds, ["submit-form"]);
-  assert.match(current?.error ?? "", /reconciliation/i);
+  const current = await waitForJob(runtime, submitted.id, (record) => record.status === "reconciling");
+  assert.equal(current.status, "reconciling");
+  assert.deepEqual(current.snapshot?.inFlightStepIds, ["submit-form"]);
+  assert.match(current.error ?? "", /reconciliation/i);
 
   const restarted = new DurableJobRuntime(() => ({
     run: async () => { throw new Error("restart must not execute a reconciling job automatically"); },
   } as unknown as SofiaBrain), undefined, namespace);
-  let recovered = await restarted.get(submitted.id);
-  for (let attempt = 0; attempt < 50 && recovered?.status !== "reconciling"; attempt += 1) {
-    await new Promise<void>((resolve) => setTimeout(resolve, 10));
-    recovered = await restarted.get(submitted.id);
-  }
+  const recovered = await restarted.get(submitted.id);
   assert.equal(recovered?.status, "reconciling");
   assert.deepEqual(recovered?.snapshot?.inFlightStepIds, ["submit-form"]);
 });
@@ -1208,12 +1132,8 @@ test("DurableJobRuntime resume of a reconciling job does not drop the in-flight 
   } as unknown as SofiaBrain), undefined, namespace);
 
   const submitted = await runtime.submit({ task: snapshot.task });
-  let current = await runtime.get(submitted.id);
-  for (let attempt = 0; attempt < 100 && current?.status !== "reconciling"; attempt += 1) {
-    await new Promise<void>((resolve) => setTimeout(resolve, 5));
-    current = await runtime.get(submitted.id);
-  }
-  assert.equal(current?.status, "reconciling");
+  const current = await waitForJob(runtime, submitted.id, (record) => record.status === "reconciling");
+  assert.equal(current.status, "reconciling");
 
   const resumed = await runtime.resume(submitted.id);
   assert.equal(resumeSawInFlight, true, "resume must present the durable in-flight marker to Brain");
@@ -1235,19 +1155,11 @@ test("DurableJobRuntime marks an expired running job reconciling when the snapsh
   } as unknown as SofiaBrain), undefined, namespace);
   const submitted = await firstRuntime.submit({ task: snapshot.task });
 
-  let active = await firstRuntime.get(submitted.id);
-  for (let attempt = 0; attempt < 100 && (active?.status !== "running" || !active.snapshot); attempt += 1) {
-    await new Promise<void>((resolve) => setTimeout(resolve, 5));
-    active = await firstRuntime.get(submitted.id);
-  }
-  assert.equal(active?.status, "running");
+  const active = await waitForJob(firstRuntime, submitted.id, (record) =>
+    record.status === "running" && Boolean(record.snapshot?.inFlightStepIds?.includes("submit-form")));
+  assert.equal(active.status, "running");
   const stateFile = path.join(os.tmpdir(), "sofia-agents-jobs", createHash("sha256").update(namespace).digest("hex") + ".json");
-  let records: Array<{ id: string; leaseExpiresAt?: string; snapshot?: { inFlightStepIds?: string[] } }> = [];
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    records = JSON.parse(await readFile(stateFile, "utf8")) as typeof records;
-    if (records.find((item) => item.id === submitted.id)?.snapshot?.inFlightStepIds?.includes("submit-form")) break;
-    await new Promise<void>((resolve) => setTimeout(resolve, 5));
-  }
+  const records = JSON.parse(await readFile(stateFile, "utf8")) as Array<{ id: string; leaseExpiresAt?: string; snapshot?: { inFlightStepIds?: string[] } }>;
   const saved = records.find((item) => item.id === submitted.id);
   assert.ok(saved);
   assert.deepEqual(saved.snapshot?.inFlightStepIds, ["submit-form"]);
@@ -1285,10 +1197,6 @@ test("DurableJobRuntime does not mark idempotent navigation in-flight as reconci
     },
   } as unknown as SofiaBrain), undefined, namespace);
   const submitted = await runtime.submit({ task: snapshot.task });
-  let current = await runtime.get(submitted.id);
-  for (let attempt = 0; attempt < 100 && current?.status !== "failed" && current?.status !== "reconciling"; attempt += 1) {
-    await new Promise<void>((resolve) => setTimeout(resolve, 5));
-    current = await runtime.get(submitted.id);
-  }
-  assert.equal(current?.status, "failed");
+  const current = await waitForJob(runtime, submitted.id, (record) => record.status === "failed" || record.status === "reconciling");
+  assert.equal(current.status, "failed");
 });
