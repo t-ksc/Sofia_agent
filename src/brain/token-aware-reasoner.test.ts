@@ -37,6 +37,8 @@ test("understanding prompt routes weather as read-only lookup and forbids UI cli
   assert.match(prompt, /read-only information lookup/);
   assert.match(prompt, /Do not plan browser\\.click/);
   assert.match(prompt, /browser\\.search/);
+  assert.match(prompt, /browser\\.screenshot/);
+  assert.match(prompt, /Screenshot capture is read-only/);
   assert.match(prompt, /browser\\.observe/);
 });
 
