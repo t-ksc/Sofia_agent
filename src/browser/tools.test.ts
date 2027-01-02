@@ -15,13 +15,15 @@ function setup() {
   let pageCounter = 0;
   const makePage = (id: string) => {
     let currentUrl = "about:blank";
+    let pageText = "";
     return {
     id,
     url: async () => currentUrl,
     title: async () => "",
-    content: async () => "",
+    content: async () => pageText,
+    state: async () => ({ url: currentUrl, title: "", text: pageText, elements: [] }),
     goto: async (url: string) => { currentUrl = url; },
-    click: async () => {},
+    click: async () => { pageText = "Action completed"; },
     type: async () => {},
     select: async () => {},
     scroll: async () => {},
@@ -62,6 +64,14 @@ test("browser.open accepts url and navigates with goto semantics", async () => {
   assert.equal(opened.url, "https://google.com/");
   const viaHref = await harness.tool("browser.open").execute({ href: "https://example.com/" }, {} as never) as { url: string };
   assert.equal(viaHref.url, "https://example.com/");
+});
+
+test("browser.click returns settled post-action page evidence", async () => {
+  const harness = setup();
+  const opened = await harness.tool("browser.open").execute({ url: "https://example.com/" }, {} as never) as { pageId: string };
+  const clicked = await harness.tool("browser.click").execute({ pageId: opened.pageId, selector: "button" }, {} as never) as { content: string; url: string };
+  assert.equal(clicked.url, "https://example.com/");
+  assert.match(clicked.content, /Action completed/);
 });
 
 test("browser.goto and browser.navigate accept snake-case page_id", async () => {

@@ -112,7 +112,12 @@ const TRANSITIONS: Record<BrainState, readonly BrainState[]> = {
 
 const TERMINAL = new Set<BrainState>(["completed", "failed", "cancelled"]);
 
-class Stop extends Error {}
+class Stop extends Error {
+  constructor(message: string, readonly noSideEffectStarted = false) {
+    super(message);
+    this.name = "Stop";
+  }
+}
 
 class RecoverableFailure extends Error {
   constructor(
@@ -958,7 +963,7 @@ export class SofiaBrain {
           recoveryOutcome: "stopped",
           recoveryFingerprint,
         });
-        throw new Stop(userFacingBrainFailure(message));
+        throw new Stop(userFacingBrainFailure(message), outcome === "not_started");
       }
       if (call.tool.startsWith("browser.") && call.tool !== "browser.observe") {
         await this.observeBrowserAfterFailure({ ...step, call }, principalId, message);
@@ -1874,6 +1879,7 @@ export class SofiaBrain {
             },
             retainInFlightOnFailure: (step, error) => {
               if (error instanceof RecoverableFailure && error.retrySafe) return false;
+              if (error instanceof Stop && error.noSideEffectStarted) return false;
               const effects = this.dependencies.tools.describe(step.call.tool)?.effects;
               if (isIdempotentRetryableCall(step.call.tool, step.call.input, effects)) return false;
               return error instanceof RecoverableFailure
@@ -1895,7 +1901,8 @@ export class SofiaBrain {
                   step.call.input,
                   this.dependencies.tools.describe(step.call.tool)?.effects,
                 );
-                if (retrySafe || idempotent) {
+                const noSideEffectStarted = error instanceof Stop && error.noSideEffectStarted;
+                if (retrySafe || idempotent || noSideEffectStarted) {
                   // Record a definitive failure (or a retry-safe miss) instead of
                   // leaving the started marker dangling.
                   const previousInFlight = inFlightStepIds;

@@ -7,6 +7,24 @@ const PNG = Buffer.concat([
   Buffer.alloc(24, 1),
 ]);
 
+test("screenshot store never exposes a principal-scoped capture to another or anonymous principal", () => {
+  const store = new BrowserScreenshotStore(64);
+  store.captureFromToolResult("run-private", "telegram:owner", { imageBase64: PNG.toString("base64") });
+  assert.equal(store.peek("run-private", "telegram:owner")?.principalId, "telegram:owner");
+  assert.equal(store.peek("run-private", "telegram:other"), undefined);
+  assert.equal(store.peek("run-private"), undefined);
+});
+
+test("screenshot store evicts oldest runs when its run bound is exceeded", () => {
+  const store = new BrowserScreenshotStore(64, 60_000, 2);
+  for (const runId of ["run-1", "run-2", "run-3"]) {
+    store.captureFromToolResult(runId, undefined, { imageBase64: PNG.toString("base64") });
+  }
+  assert.equal(store.peek("run-1"), undefined);
+  assert.ok(store.peek("run-2"));
+  assert.ok(store.peek("run-3"));
+});
+
 test("screenshot store keeps concurrent runs isolated and rejects oversized or non-PNG payloads", () => {
   const store = new BrowserScreenshotStore(64);
   const first = store.captureFromToolResult("run-a", "discord:1", { imageBase64: PNG.toString("base64") });
