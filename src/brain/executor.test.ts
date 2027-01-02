@@ -1735,6 +1735,64 @@ test("Brain reconciles an uncertain non-idempotent submit click instead of retry
   assert.equal(report.completed, true, report.summary);
 });
 
+
+test("Brain does not treat a missing selector on an unchanged page as proof that a timed-out click succeeded", async () => {
+  const tools = makeTools();
+  let clicks = 0;
+  let observations = 0;
+  tools.listTools = () => [
+    { name: "browser.goto", description: "Navigate", effects: ["browser", "read"] as const },
+    { name: "browser.click", description: "Click", effects: ["browser"] as const },
+    { name: "browser.observe", description: "Observe", effects: ["read"] as const },
+  ];
+  tools.describe = (name) => name === "browser.observe"
+    ? { effects: ["read"] }
+    : name === "browser.goto" ? { effects: ["browser", "read"] } : { effects: ["browser"] };
+  tools.execute = async (call) => {
+    if (call.tool === "browser.goto") {
+      return { ok: true, outcome: "completed", data: { url: "https://example.com/form", title: "Form" }, evidenceId: "goto-form" };
+    }
+    if (call.tool === "browser.click") {
+      clicks += 1;
+      return {
+        ok: false,
+        outcome: "uncertain",
+        data: null,
+        evidenceId: "click-timeout",
+        error: { category: "tool_error", message: "browser.click timed out after 15000ms." },
+      };
+    }
+    if (call.tool === "browser.observe") {
+      observations += 1;
+      return {
+        ok: true,
+        outcome: "completed",
+        data: { url: "https://example.com/form", title: "Form", content: "The submit selector is no longer present." },
+        evidenceId: "observe-unchanged",
+      };
+    }
+    return { ok: false, data: null, evidenceId: "unknown", error: { category: "tool_error", message: "unknown" } };
+  };
+  const brain = createSofiaBrain({
+    dependencies: { reasoner: makeReasoner(), tools, allowShell: false, allowNetwork: false, onRunSnapshot() {} },
+    limits: { maxSteps: 4, maxToolCalls: 10, maxReplans: 0, maxModelCalls: 4, maxTokens: 1000, maxContextTokens: 500, maxOutputTokens: 100, timeoutMs: 5000 },
+  });
+  const report = await brain.run({
+    task: "Open the form and submit it",
+    plan: {
+      strategy: "initial",
+      reason: "Open the form and submit.",
+      steps: [
+        { id: "open-form", objective: "Open form", dependencies: [], call: { tool: "browser.goto", input: { pageId: "page-1", url: "https://example.com/form" } } },
+        { id: "submit-form", objective: "Submit form", dependencies: ["open-form"], call: { tool: "browser.click", input: { pageId: "page-1", selector: "button[type=submit]" } } },
+      ],
+    },
+  });
+  assert.equal(clicks, 1);
+  assert.ok(observations >= 1, "Brain must inspect the page after the uncertain click");
+  assert.equal(report.completed, false, "unchanged URL and missing selector are not success evidence");
+});
+
 test("Brain observes the page after a browser tool failure and does not repeat the same broken call", async () => {
   const tools = makeTools();
   let typeCalls = 0;
