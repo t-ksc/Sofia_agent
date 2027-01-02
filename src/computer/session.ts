@@ -234,10 +234,12 @@ export class LiveComputerSession {
   }
 
   private async observe(): Promise<ComputerObservation> {
-    const frame = this.latestFrame ?? await this.options.surface.capture({
+    // Screencast callbacks are best-effort and may lag behind navigation or scrolling.
+    const frame = await this.options.surface.capture({
       maxWidth: this.options.config.frameMaxWidth,
       quality: this.options.config.jpegQuality,
     });
+    this.latestFrame = frame;
     const changed = changedFrame(this.lastFrame, frame);
     if (changed) {
       this.metrics.framesSent += 1;
