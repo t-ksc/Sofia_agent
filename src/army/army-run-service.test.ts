@@ -88,14 +88,14 @@ test("Army coordinator rejects execution beyond its bounded member limit", async
   const armies = new ArmyService(new MemoryArmies());
   await armies.create("owner-1", {
     id: "large", name: "Large", commanderAgentId: "a0",
-    agents: Array.from({ length: 9 }, (_, index) => ({
+    agents: Array.from({ length: 1_001 }, (_, index) => ({
       id: "a" + index, role: "worker", name: "Agent " + index,
       objective: "Work", capabilityLabels: [],
     })),
   });
   const runtime = { submit: async () => { throw new Error("must not submit"); }, get: async () => undefined, list: async () => [], cancel: async () => false, resume: async () => { throw new Error("unused"); } } as unknown as JobRuntime;
   const service = new ArmyRunService(armies, new MemoryRuns(), runtime);
-  await assert.rejects(() => service.start("owner-1", "large", "Do work"), /execution limit of 8/);
+  await assert.rejects(() => service.start("owner-1", "large", "Do work"), /execution limit of 1000/);
 });
 
 test("Army coordinator recovers a queued parent run after process restart", async () => {
