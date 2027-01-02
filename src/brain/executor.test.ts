@@ -1666,3 +1666,91 @@ test("Brain reconciles an uncertain non-idempotent submit click instead of retry
   assert.match(report.summary, /outcome was not durably confirmed|cannot be replayed safely|reconcile/i);
 });
 
+test("Brain observes the page after a browser tool failure and does not repeat the same broken call", async () => {
+  const tools = makeTools();
+  let typeCalls = 0;
+  let observeCalls = 0;
+  let searchCalls = 0;
+  tools.listTools = () => [
+    { name: "browser.type", description: "Type", effects: ["browser"] as const },
+    { name: "browser.observe", description: "Observe", effects: ["read"] as const },
+    { name: "browser.search", description: "Search", effects: ["browser"] as const },
+  ];
+  tools.describe = (name) => name === "browser.observe"
+    ? { effects: ["read"] }
+    : name.startsWith("browser.") ? { effects: ["browser"] } : undefined;
+  tools.execute = async (call) => {
+    if (call.tool === "browser.type") {
+      typeCalls += 1;
+      return {
+        ok: false,
+        outcome: "failed",
+        data: null,
+        evidenceId: "type-failed",
+        error: { category: "tool_error", message: "browser.type requires pageId or page_id" },
+      };
+    }
+    if (call.tool === "browser.observe") {
+      observeCalls += 1;
+      return { ok: true, outcome: "completed", data: { url: "https://google.com/", title: "Google", content: "search" }, evidenceId: "observe-" + observeCalls };
+    }
+    if (call.tool === "browser.search") {
+      searchCalls += 1;
+      return { ok: true, outcome: "completed", data: { url: "https://google.com/search?q=weather", title: "weather" }, evidenceId: "search-ok" };
+    }
+    return { ok: false, data: null, evidenceId: "unknown", error: { category: "tool_error", message: "unknown" } };
+  };
+  const reasoner: BrainReasoner = {
+    async prepare() {
+      return {
+        inputTokens: 1,
+        async invoke() {
+          return {
+            value: {
+              strategy: "alternative-tool",
+              reason: "Use search after observing the page.",
+              steps: [{ id: "search-weather", objective: "Search weather", dependencies: [], call: { tool: "browser.search", input: { query: "weather in Rayong" } } }],
+            },
+            usage: { inputTokens: 1, outputTokens: 1 },
+          };
+        },
+      };
+    },
+  };
+  const brain = createSofiaBrain({
+    dependencies: { reasoner, tools, allowShell: false, allowNetwork: false, onRunSnapshot() {} },
+    limits: { maxSteps: 6, maxToolCalls: 12, maxReplans: 2, maxModelCalls: 4, maxTokens: 1000, maxContextTokens: 500, maxOutputTokens: 100, timeoutMs: 5000 },
+  });
+  const report = await brain.run({
+    task: "open Google and search weather in Rayong",
+    understanding: {
+      objective: "Search weather",
+      constraints: [],
+      assumptions: [],
+      requiredCapabilities: ["browser"],
+      requiredTools: ["browser.type", "browser.search"],
+      risk: "low",
+      successCriteria: ["weather results are visible"],
+      ambiguities: [],
+    },
+    plan: {
+      strategy: "initial",
+      reason: "Type the query.",
+      steps: [{ id: "type-query", objective: "Type query", dependencies: [], call: { tool: "browser.type", input: { selector: "textarea[name=q]", text: "weather in Rayong" } } }],
+    },
+    acceptanceCriteria: [{
+      id: "searched",
+      description: "Search completed",
+      probe: { tool: "browser.observe", input: {} },
+      evaluate(data) {
+        return { passed: !!data && typeof data === "object" && String((data as { url?: string }).url ?? "").includes("google.com"), detail: "Google is open." };
+      },
+    }],
+  });
+  assert.equal(typeCalls, 1, "the same broken browser.type call must not be retried");
+  assert.ok(observeCalls >= 1, "Brain must observe the page after a browser tool failure");
+  assert.equal(searchCalls, 1);
+  assert.equal(report.completed, true, report.summary);
+});
+
+

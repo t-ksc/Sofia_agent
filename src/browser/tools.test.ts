@@ -100,12 +100,26 @@ test("browser page tools accept page_id for click, type, action, screenshot, obs
 
 test("browser tools report missing page, selector and closed session errors", async () => {
   const harness = setup();
-  await assert.rejects(harness.tool("browser.click").execute({ selector: "button" }, {} as never), /requires pageId or page_id/);
+  const clicked = await harness.tool("browser.click").execute({ selector: "button" }, {} as never) as { ok: boolean; pageId: string };
+  assert.equal(clicked.ok, true);
+  assert.equal(typeof clicked.pageId, "string");
   const opened = await harness.tool("browser.open").execute({}, {} as never) as { pageId: string };
   await assert.rejects(harness.tool("browser.click").execute({ pageId: opened.pageId }, {} as never), /non-empty selector/);
   await assert.rejects(harness.tool("browser.observe").execute({ pageId: "missing-page" }, {} as never), /Unknown browser page/);
   await harness.tool("browser.close").execute({}, {} as never);
   await assert.rejects(harness.tool("browser.observe").execute({ pageId: opened.pageId }, {} as never), /session is closed/);
+});
+
+test("page-scoped browser tools default to the active page when pageId is omitted", async () => {
+  const harness = setup();
+  const opened = await harness.tool("browser.open").execute({ url: "https://example.com/" }, {} as never) as { pageId: string };
+  const typed = await harness.tool("browser.type").execute({ selector: "input", text: "weather in Rayong" }, {} as never) as { pageId: string };
+  assert.equal(typed.pageId, opened.pageId);
+  const observed = await harness.tool("browser.observe").execute({}, {} as never) as { pageId: string; url: string };
+  assert.equal(observed.pageId, opened.pageId);
+  const navigated = await harness.tool("browser.goto").execute({ url: "https://example.com/search" }, {} as never) as { pageId: string; url: string };
+  assert.equal(navigated.pageId, opened.pageId);
+  assert.equal(navigated.url, "https://example.com/search");
 });
 
 test("concurrent browser.open calls launch a single session", async () => {
@@ -402,4 +416,40 @@ test("browser.login keeps the authenticated session available across Brain runs"
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("browser.type pressEnter submits after filling and browser.search types then presses Enter", async () => {
+  const calls: string[] = [];
+  const page = {
+    id: "page-search",
+    url: async () => "https://google.com/",
+    title: async () => "Google",
+    content: async () => "",
+    goto: async () => {},
+    click: async () => {},
+    type: async (selector: string, text: string) => { calls.push("type:" + selector + ":" + text); },
+    fill: async (selector: string, text: string) => { calls.push("fill:" + selector + ":" + text); },
+    select: async () => {},
+    scroll: async () => {},
+    wait: async () => {},
+    press: async (selector: string, key: string) => { calls.push("press:" + selector + ":" + key); },
+    back: async () => {},
+    forward: async () => {},
+    reload: async () => {},
+    screenshot: async () => "",
+    close: async () => {},
+  };
+  const tools = createBrowserTools({
+    launch: async () => ({
+      id: "session-search",
+      newPage: async () => page,
+      close: async () => {},
+    }),
+  });
+  const tool = (name: string) => tools.find((item) => item.name === name)!;
+  await tool("browser.open").execute({}, {} as never);
+  await tool("browser.type").execute({ selector: "textarea[name=q]", text: "weather in Rayong", pressEnter: true }, {} as never);
+  await tool("browser.search").execute({ query: "weather in Rayong" }, {} as never);
+  assert.equal(calls.some((item) => item.startsWith("type:textarea[name=q]:weather in Rayong")), true);
+  assert.equal(calls.filter((item) => item.endsWith(":Enter")).length >= 2, true);
 });

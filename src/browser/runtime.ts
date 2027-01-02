@@ -2,6 +2,7 @@ import { createServer, request as httpRequest, type IncomingMessage, type Outgoi
 import { connect as connectTcp, isIP, type Socket } from "node:net";
 import { lookup } from "node:dns/promises";
 import { browserHostIsAllowed, normalizeHostToken } from "../security/host-policy.js";
+import { attachHttpServerGuards, attachSocketErrorHandler, destroyPeer } from "../platform/socket-guard.js";
 
 export interface BrowserPageState {
   url: string;
@@ -97,16 +98,11 @@ export interface PlaywrightPageHandle {
   title(): Promise<string>;
   content(): Promise<string>;
   goto(url: string, options?: Record<string, unknown>): Promise<unknown>;
-  locator(selector: string): {
-    click(options?: Record<string, unknown>): Promise<void>;
-    fill(text: string, options?: Record<string, unknown>): Promise<void>;
-    selectOption(value: string, options?: Record<string, unknown>): Promise<unknown>;
-    press(key: string, options?: Record<string, unknown>): Promise<void>;
-    hover?(options?: Record<string, unknown>): Promise<void>;
-  };
-  getByText?(text: string, options?: Record<string, unknown>): { click(options?: Record<string, unknown>): Promise<void>; fill?(text: string, options?: Record<string, unknown>): Promise<void>; hover?(options?: Record<string, unknown>): Promise<void> };
-  getByRole?(role: string, options?: Record<string, unknown>): { click(options?: Record<string, unknown>): Promise<void>; fill?(text: string, options?: Record<string, unknown>): Promise<void>; hover?(options?: Record<string, unknown>): Promise<void> };
-  frameLocator?(selector: string): { locator(selector: string): { click(options?: Record<string, unknown>): Promise<void>; fill(text: string, options?: Record<string, unknown>): Promise<void>; hover?(options?: Record<string, unknown>): Promise<void> } };
+  locator(selector: string): PlaywrightLocatorHandle;
+  getByText?(text: string, options?: Record<string, unknown>): PlaywrightLocatorHandle;
+  getByRole?(role: string, options?: Record<string, unknown>): PlaywrightLocatorHandle;
+  frameLocator?(selector: string): { locator(selector: string): PlaywrightLocatorHandle };
+  keyboard?: { press(key: string): Promise<void> };
   mouse: { wheel(x: number, y: number): Promise<void>; click?(x: number, y: number): Promise<void>; move?(x: number, y: number): Promise<void> };
   on?(event: "dialog" | "popup", listener: (payload: any) => void): void;
   innerText?(selector?: string): Promise<string>;
@@ -116,6 +112,19 @@ export interface PlaywrightPageHandle {
   reload(options?: Record<string, unknown>): Promise<unknown>;
   screenshot(options?: Record<string, unknown>): Promise<Buffer>;
   close(): Promise<void>;
+}
+
+export interface PlaywrightLocatorHandle {
+  click(options?: Record<string, unknown>): Promise<void>;
+  fill(text: string, options?: Record<string, unknown>): Promise<void>;
+  selectOption?(value: string, options?: Record<string, unknown>): Promise<unknown>;
+  press(key: string, options?: Record<string, unknown>): Promise<void>;
+  hover?(options?: Record<string, unknown>): Promise<void>;
+  filter?(options: { visible?: boolean }): PlaywrightLocatorHandle;
+  first?(): PlaywrightLocatorHandle;
+  count?(): Promise<number>;
+  isVisible?(): Promise<boolean>;
+  isEnabled?(): Promise<boolean>;
 }
 
 export interface PlaywrightRouteHandle {
@@ -351,16 +360,33 @@ export async function createBrowserEgressProxy(allowedHosts: readonly string[] =
           headers,
           timeout: 15_000,
         }, (upstreamResponse) => {
-          response.writeHead(upstreamResponse.statusCode ?? 502, upstreamResponse.headers);
+          upstreamResponse.on("error", () => {
+            destroyPeer(response.socket ?? undefined);
+          });
+          if (!response.headersSent) {
+            response.writeHead(upstreamResponse.statusCode ?? 502, upstreamResponse.headers);
+          }
           upstreamResponse.pipe(response);
         });
         upstream.setTimeout(15_000, () => upstream.destroy(new Error("Browser upstream request timed out.")));
-        upstream.once("socket", (socket) => {
+        upstream.on("socket", (socket) => {
           const upstreamSocket = socket as Socket;
+          attachSocketErrorHandler(upstreamSocket, () => destroyPeer(request.socket));
           upstreamSockets.add(upstreamSocket);
           upstreamSocket.once("close", () => upstreamSockets.delete(upstreamSocket));
         });
-        upstream.once("error", (error) => sendProxyError(response, 502, String(error)));
+        upstream.on("error", (error) => {
+          sendProxyError(response, 502, String(error));
+          destroyPeer(request.socket);
+        });
+        request.on("error", () => {
+          upstream.destroy();
+          destroyPeer(response.socket ?? undefined);
+        });
+        response.on("error", () => {
+          upstream.destroy();
+          destroyPeer(request.socket);
+        });
         request.pipe(upstream);
       } catch (error) {
         sendProxyError(response, 403, error instanceof Error ? error.message : "Browser egress request blocked.");
@@ -368,14 +394,19 @@ export async function createBrowserEgressProxy(allowedHosts: readonly string[] =
     })();
   });
 
+  attachHttpServerGuards(server);
+
   server.on("connection", (rawSocket) => {
     const socket = rawSocket as Socket;
+    attachSocketErrorHandler(socket);
     clientSockets.add(socket);
     socket.once("close", () => clientSockets.delete(socket));
   });
 
   server.on("connect", (request: IncomingMessage, rawSocket, head: Buffer) => {
     const client = rawSocket as Socket;
+    attachSocketErrorHandler(client);
+    request.on("error", () => destroyPeer(client));
     void (async () => {
       try {
         const target = assertSafeBrowserUrl("https://" + (request.url ?? "") + "/");
@@ -384,15 +415,22 @@ export async function createBrowserEgressProxy(allowedHosts: readonly string[] =
         const address = await resolvePublicHostAddress(target.hostname);
         if (closed || client.destroyed) return;
         const upstream = connectTcp({ host: address, family: isIP(address), port: 443 });
+        attachSocketErrorHandler(upstream, () => destroyPeer(client));
+        attachSocketErrorHandler(client, () => destroyPeer(upstream));
         upstreamSockets.add(upstream);
         upstream.once("close", () => upstreamSockets.delete(upstream));
         let connected = false;
-        upstream.once("error", () => {
+        upstream.on("error", () => {
           if (!connected) sendSocketError(client, 502);
-          else client.destroy();
+          else destroyPeer(client);
         });
+        client.on("error", () => destroyPeer(upstream));
         upstream.once("connect", () => {
           connected = true;
+          if (client.destroyed) {
+            destroyPeer(upstream);
+            return;
+          }
           client.write("HTTP/1.1 200 Connection Established\r\nProxy-Agent: Sofia\r\n\r\n");
           if (head.length > 0) upstream.write(head);
           upstream.pipe(client);
@@ -436,6 +474,100 @@ async function defaultLoadPlaywright(): Promise<PlaywrightModule> {
 
 function disconnectedError(): Error {
   return new Error(BROWSER_DISCONNECTED_MESSAGE);
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+export function isStrictModeViolation(error: unknown): boolean {
+  return /strict mode violation/i.test(errorMessage(error));
+}
+
+function isSubmitLikeTarget(target: { selector?: string; text?: string; role?: string; name?: string }): boolean {
+  const haystack = [target.selector, target.text, target.role, target.name].filter(Boolean).join(" ").toLowerCase();
+  return /btnk|submit|search|google search|button\[type=.?submit/.test(haystack);
+}
+
+async function clickFirstVisibleEnabled(locator: PlaywrightLocatorHandle): Promise<boolean> {
+  const visible = locator.filter ? locator.filter({ visible: true }) : locator;
+  const candidate = visible.first ? visible.first() : visible;
+  if (candidate.isVisible && !(await candidate.isVisible().catch(() => false))) return false;
+  if (candidate.isEnabled && !(await candidate.isEnabled().catch(() => true))) return false;
+  await candidate.click({ timeout: PAGE_TIMEOUT_MS });
+  return true;
+}
+
+export async function clickWithFallback(
+  page: PlaywrightPageHandle,
+  target: { selector?: string; text?: string; role?: string; name?: string; frame?: string; x?: number; y?: number },
+  resolveLocator: (page: PlaywrightPageHandle, target: { selector?: string; text?: string; role?: string; name?: string; frame?: string }) => PlaywrightLocatorHandle,
+): Promise<void> {
+  if (typeof target.x === "number" && typeof target.y === "number" && page.mouse.click) {
+    await page.mouse.click(target.x, target.y);
+    return;
+  }
+  const locator = resolveLocator(page, target);
+  try {
+    await locator.click({ timeout: PAGE_TIMEOUT_MS });
+    return;
+  } catch (error) {
+    if (isStrictModeViolation(error)) {
+      try {
+        if (await clickFirstVisibleEnabled(locator)) return;
+      } catch { /* try the next fallback */ }
+    }
+    if (page.getByRole) {
+      const role = target.role || (isSubmitLikeTarget(target) ? "button" : undefined);
+      if (role) {
+        try {
+          const byRole = page.getByRole(role, target.name || target.text ? { name: target.name ?? target.text } : undefined);
+          await byRole.click({ timeout: PAGE_TIMEOUT_MS });
+          return;
+        } catch {
+          try {
+            if (await clickFirstVisibleEnabled(page.getByRole(role, target.name || target.text ? { name: target.name ?? target.text } : undefined))) return;
+          } catch { /* try Enter for submit-like targets */ }
+        }
+      }
+    }
+    if (target.selector && target.text && page.getByText) {
+      try {
+        await page.getByText(target.text).click({ timeout: PAGE_TIMEOUT_MS });
+        return;
+      } catch { /* try Enter for submit-like targets */ }
+    }
+    if (isSubmitLikeTarget(target) || isStrictModeViolation(error)) {
+      try {
+        if (target.selector) await page.locator(target.selector).first?.().press("Enter", { timeout: PAGE_TIMEOUT_MS });
+        else if (page.keyboard) await page.keyboard.press("Enter");
+        else await page.locator("body").press("Enter", { timeout: PAGE_TIMEOUT_MS });
+        return;
+      } catch { /* surface the original click failure */ }
+    }
+    throw error;
+  }
+}
+
+async function fillWithFallback(
+  page: PlaywrightPageHandle,
+  target: { selector?: string; text?: string; role?: string; name?: string; frame?: string },
+  text: string,
+  resolveLocator: (page: PlaywrightPageHandle, target: { selector?: string; text?: string; role?: string; name?: string; frame?: string }) => PlaywrightLocatorHandle,
+): Promise<PlaywrightLocatorHandle> {
+  const locator = resolveLocator(page, target);
+  try {
+    if (!locator.fill) throw new Error("Browser type target cannot be filled.");
+    await locator.fill(text, { timeout: PAGE_TIMEOUT_MS });
+    return locator;
+  } catch (error) {
+    if (!isStrictModeViolation(error)) throw error;
+    const visible = locator.filter ? locator.filter({ visible: true }) : locator;
+    const candidate = visible.first ? visible.first() : visible;
+    if (!candidate.fill) throw error;
+    await candidate.fill(text, { timeout: PAGE_TIMEOUT_MS });
+    return candidate;
+  }
 }
 
 function closedSessionError(): Error {
@@ -572,10 +704,14 @@ export class PlaywrightBrowserRuntime implements BrowserRuntime {
           assertBrowserHostAllowed(target.hostname, this.allowedHosts);
           await page.goto(target.toString(), { waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS });
         }),
-        click: (selector: string) => run(() => page.locator(selector).click({ timeout: PAGE_TIMEOUT_MS })),
-        type: (selector: string, text: string) => run(() => page.locator(selector).fill(text, { timeout: PAGE_TIMEOUT_MS })),
-        fill: (selector: string, text: string) => run(() => page.locator(selector).fill(text, { timeout: PAGE_TIMEOUT_MS })),
-        select: (selector: string, value: string) => run(async () => { await page.locator(selector).selectOption(value, { timeout: PAGE_TIMEOUT_MS }); }),
+        click: (selector: string) => run(() => clickWithFallback(page, { selector }, resolveLocator)),
+        type: (selector: string, text: string) => run(async () => { await fillWithFallback(page, { selector }, text, resolveLocator); }),
+        fill: (selector: string, text: string) => run(async () => { await fillWithFallback(page, { selector }, text, resolveLocator); }),
+        select: (selector: string, value: string) => run(async () => {
+          const locator = page.locator(selector);
+          if (!locator.selectOption) throw new Error("Browser select is unavailable in this runtime.");
+          await locator.selectOption(value, { timeout: PAGE_TIMEOUT_MS });
+        }),
         scroll: (x: number, y: number) => run(() => page.mouse.wheel(x, y)),
         wait: (ms: number) => run(() => page.waitForTimeout(Math.max(0, Math.min(ms, 30_000)))),
         press: (selector: string, key: string) => run(() => page.locator(selector).press(key, { timeout: PAGE_TIMEOUT_MS })),
@@ -593,25 +729,9 @@ export class PlaywrightBrowserRuntime implements BrowserRuntime {
           if (locator.hover) await locator.hover({ timeout: PAGE_TIMEOUT_MS });
           else await locator.click({ timeout: PAGE_TIMEOUT_MS, trial: true });
         }),
-        clickTarget: (target) => run(async () => {
-          if (typeof target.x === "number" && typeof target.y === "number" && page.mouse.click) {
-            await page.mouse.click(target.x, target.y);
-            return;
-          }
-          try {
-            await resolveLocator(page, target).click({ timeout: PAGE_TIMEOUT_MS });
-          } catch (error) {
-            if (target.selector && target.text && page.getByText) {
-              await page.getByText(target.text).click({ timeout: PAGE_TIMEOUT_MS });
-              return;
-            }
-            throw error;
-          }
-        }),
+        clickTarget: (target) => run(() => clickWithFallback(page, target, resolveLocator)),
         typeTarget: (target, text) => run(async () => {
-          const locator = resolveLocator(page, target);
-          if (!locator.fill) throw new Error("Browser type target cannot be filled.");
-          await locator.fill(text, { timeout: PAGE_TIMEOUT_MS });
+          await fillWithFallback(page, target, text, resolveLocator);
         }),
         state: () => run(async () => {
           const text = page.innerText ? (await page.innerText("body")).slice(0, 1_500) : (await page.content()).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 1_500);

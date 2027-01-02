@@ -40,6 +40,100 @@ test("DurableJobRuntime marks an interrupted persisted job recoverable after res
   assert.match(recovered?.error ?? "", /interrupted|lease expired/i);
 });
 
+test("DurableJobRuntime auto-resumes an interrupted job from its checkpoint after restart", async () => {
+  const namespace = "job-runtime-auto-resume-" + randomUUID();
+  const snapshot = {
+    version: 1,
+    runId: "auto-resume-run-" + randomUUID(),
+    task: "search weather",
+    understanding: {},
+    plan: {},
+    acceptanceCriteria: [],
+    completedStepIds: ["goto-google"],
+    checkpointId: "checkpoint-auto",
+    usage: { steps: 1, toolCalls: 1, modelCalls: 1, reservedOrUsedTokens: 0, replans: 0 },
+    observations: [],
+    diagnoses: [],
+    decisions: [],
+    recoveryRounds: 0,
+    trace: [],
+  } as unknown as import("./run-state.js").BrainRunSnapshot;
+
+  const firstRuntime = new DurableJobRuntime(({ onRunSnapshot }) => ({
+    run: async () => {
+      await onRunSnapshot?.(snapshot);
+      await new Promise(() => undefined);
+    },
+  } as unknown as SofiaBrain), undefined, namespace);
+  const submitted = await firstRuntime.submit({ task: snapshot.task });
+  let active = await firstRuntime.get(submitted.id);
+  for (let attempt = 0; attempt < 100 && !active?.snapshot; attempt += 1) {
+    await new Promise<void>((resolve) => setTimeout(resolve, 5));
+    active = await firstRuntime.get(submitted.id);
+  }
+  assert.ok(active?.snapshot);
+  const stateFile = path.join(os.tmpdir(), "sofia-agents-jobs", createHash("sha256").update(namespace).digest("hex") + ".json");
+  const records = JSON.parse(await readFile(stateFile, "utf8")) as Array<{ id: string; leaseExpiresAt?: string }>;
+  const saved = records.find((item) => item.id === submitted.id);
+  assert.ok(saved);
+  saved.leaseExpiresAt = new Date(0).toISOString();
+  await writeFile(stateFile + ".test-tmp", JSON.stringify(records, null, 2), "utf8");
+  await (await import("node:fs/promises")).rename(stateFile + ".test-tmp", stateFile);
+
+  let resumed = false;
+  const restartedRuntime = new DurableJobRuntime(() => ({
+    run: async (input: { resume?: unknown }) => {
+      resumed = Boolean(input.resume);
+      return { completed: true, state: "completed", summary: "continued" };
+    },
+  } as unknown as SofiaBrain), undefined, namespace);
+  await restartedRuntime.recoverInterruptedJobs();
+  let current = await restartedRuntime.get(submitted.id);
+  for (let attempt = 0; attempt < 100 && current?.status !== "completed"; attempt += 1) {
+    await new Promise<void>((resolve) => setTimeout(resolve, 10));
+    current = await restartedRuntime.get(submitted.id);
+  }
+  assert.equal(resumed, true);
+  assert.equal(current?.status, "completed");
+  assert.equal(current?.autoResumeAttempts, 1);
+});
+
+test("DurableJobRuntime does not auto-replay a non-idempotent in-flight submit after restart", async () => {
+  const namespace = "job-runtime-no-replay-" + randomUUID();
+  const snapshot = uncertainSnapshot("submit the form", "run-no-replay-" + randomUUID());
+  const firstRuntime = new DurableJobRuntime(({ onRunSnapshot }) => ({
+    run: async () => {
+      await onRunSnapshot?.(snapshot);
+      await new Promise(() => undefined);
+    },
+  } as unknown as SofiaBrain), undefined, namespace);
+  const submitted = await firstRuntime.submit({ task: snapshot.task });
+  let active = await firstRuntime.get(submitted.id);
+  for (let attempt = 0; attempt < 100 && !active?.snapshot; attempt += 1) {
+    await new Promise<void>((resolve) => setTimeout(resolve, 5));
+    active = await firstRuntime.get(submitted.id);
+  }
+  const stateFile = path.join(os.tmpdir(), "sofia-agents-jobs", createHash("sha256").update(namespace).digest("hex") + ".json");
+  const records = JSON.parse(await readFile(stateFile, "utf8")) as Array<{ id: string; leaseExpiresAt?: string }>;
+  const saved = records.find((item) => item.id === submitted.id);
+  assert.ok(saved);
+  saved.leaseExpiresAt = new Date(0).toISOString();
+  await writeFile(stateFile + ".test-tmp", JSON.stringify(records, null, 2), "utf8");
+  await (await import("node:fs/promises")).rename(stateFile + ".test-tmp", stateFile);
+
+  let resumes = 0;
+  const restartedRuntime = new DurableJobRuntime(() => ({
+    run: async () => {
+      resumes += 1;
+      return { completed: true, state: "completed" };
+    },
+  } as unknown as SofiaBrain), undefined, namespace);
+  await restartedRuntime.recoverInterruptedJobs();
+  const recovered = await restartedRuntime.get(submitted.id);
+  assert.equal(recovered?.status, "reconciling");
+  assert.equal(resumes, 0);
+});
+
 
 test("DurableJobRuntime cancels an active run and persists the terminal state", async () => {
   const namespace = "job-runtime-cancel-" + randomUUID();

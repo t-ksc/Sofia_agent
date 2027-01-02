@@ -13,6 +13,10 @@ import { createTelegramMessagingRuntime } from "../integrations/messaging/telegr
 import { ChatApprovalBroker } from "../integrations/messaging/chat-approval.js";
 import { createDiscordApprovalAdapter } from "../integrations/messaging/discord-approval-adapter.js";
 import { createHash } from "node:crypto";
+import { installProcessErrorHandlers } from "../platform/socket-guard.js";
+import { restartRecoveryNotice } from "../brain/job-recovery-notice.js";
+
+installProcessErrorHandlers();
 
 const processStartedAt = Date.now();
 const workspace = path.resolve(process.env.SOFIA_WORKSPACE ?? process.cwd());
@@ -35,6 +39,17 @@ const chatApprovals = new ChatApprovalBroker({
 });
 const deps = await createSofiaAgentDependenciesWithSessions(workspace, chatApprovals.handler);
 if (deps.jobRuntime) chatApprovals.setJobRuntime(deps.jobRuntime);
+let jobRecoveryTimer: ReturnType<typeof setInterval> | undefined;
+if (deps.jobRuntime) {
+  const recoverJobs = async (): Promise<void> => {
+    await deps.jobRuntime?.recoverInterruptedJobs?.();
+  };
+  await recoverJobs();
+  jobRecoveryTimer = setInterval(() => {
+    void recoverJobs().catch(() => undefined);
+  }, 5_000);
+  jobRecoveryTimer.unref?.();
+}
 chatApprovals.setAudit(deps.securityAudit);
 const apiPrincipalId = createHash("sha256").update(apiKey).digest("hex").slice(0, 32);
 if (process.env.SOFIA_BROWSER_AUTO_APPROVE?.trim().toLowerCase() === "owner") {
@@ -131,20 +146,24 @@ if (discordConfigured) {
   const notificationInFlight = new Set<string>();
   const notifyRecoveredJobs = async (): Promise<void> => {
     if (!deps.jobRuntime || !discordTransport || discordAbort.signal.aborted) return;
+    await deps.jobRuntime.recoverInterruptedJobs?.();
     const recoveredJobs = await deps.jobRuntime.list();
     for (const job of recoveredJobs) {
       if (!job.ownerKeyId?.startsWith("discord:") || !job.notificationChannelId ||
-          job.notificationDelivered || job.status === "queued" || job.status === "running" ||
           Date.parse(job.createdAt) >= processStartedAt || notificationInFlight.has(job.id)) continue;
+      const continuing = (job.autoResumeAttempts ?? 0) > 0 && (job.status === "running" || job.status === "queued");
+      if (continuing) {
+        if (job.recoveryNoticeDelivered) continue;
+      } else if (job.notificationDelivered || job.status === "queued" || job.status === "running") {
+        continue;
+      }
       notificationInFlight.add(job.id);
       try {
-        const message = job.status === "completed"
-          ? "Sofia has an undelivered completion notice for job " + job.id + ". Status: completed."
-          : job.snapshot
-            ? "Sofia recovered job " + job.id + ". Status: " + job.status + ". Use /resume job_id:" + job.id + " to continue from its checkpoint."
-            : "Sofia recovered job " + job.id + ". Status: " + job.status + ". No resumable checkpoint is available.";
+        const message = restartRecoveryNotice(job);
+        if (!message) continue;
         await discordTransport.sendMessage(job.notificationChannelId, message);
-        await deps.jobRuntime.markNotificationDelivered?.(job.id);
+        if (continuing) await deps.jobRuntime.markRecoveryNoticeDelivered?.(job.id);
+        else await deps.jobRuntime.markNotificationDelivered?.(job.id);
       } catch {
         // Keep the marker unset so the next retry can attempt delivery again.
       } finally {
@@ -184,6 +203,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     discordAbort.abort();
     chatApprovals.shutdown();
     if (typeof discordRecoveryTimer !== "undefined") clearInterval(discordRecoveryTimer);
+    if (typeof jobRecoveryTimer !== "undefined") clearInterval(jobRecoveryTimer);
     void discordTransport?.stop();
     void discordGatewayTransport?.stop();
     void telegramRuntime?.stop().catch(() => console.error("Telegram integration shutdown failed."));

@@ -6,12 +6,15 @@ import {
   assertSafeBrowserUrl,
   BROWSER_DISCONNECTED_MESSAGE,
   chromiumContainerLaunchArgs,
+  clickWithFallback,
   createBrowserEgressProxy,
   createBrowserRouteHandler,
   isBrowserHostAllowed,
   PlaywrightBrowserRuntime,
   resolvePublicHostAddress,
+  type PlaywrightLocatorHandle,
   type PlaywrightModule,
+  type PlaywrightPageHandle,
 } from "./runtime.js";
 
 test("browser URL policy allows public HTTP(S) destinations", () => {
@@ -333,4 +336,74 @@ test("disconnected browser fails in-flight work and the next launch starts clean
   assert.equal(await nextPage.url(), "https://example.com/");
   await next.close();
   assert.equal(second.launches(), 1);
+});
+
+test("browser egress proxy CONNECT tunnel survives ECONNRESET without crashing", async () => {
+  const proxy = await createBrowserEgressProxy();
+  const address = new URL(proxy.url);
+  const crashes: unknown[] = [];
+  const onCrash = (error: unknown) => { crashes.push(error); };
+  process.on("uncaughtException", onCrash);
+  process.on("unhandledRejection", onCrash);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const socket = connectTcp(Number(address.port), address.hostname);
+      const timer = setTimeout(() => {
+        socket.destroy();
+        resolve();
+      }, 2500);
+      socket.once("connect", () => {
+        socket.write("CONNECT 8.8.8.8:443 HTTP/1.1\r\nHost: 8.8.8.8:443\r\n\r\n");
+      });
+      socket.on("data", () => {
+        socket.resetAndDestroy();
+      });
+      socket.once("error", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      socket.once("close", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      socket.once("timeout", () => reject(new Error("proxy CONNECT timed out")));
+    });
+    await new Promise<void>((resolve) => setTimeout(resolve, 50));
+    assert.equal(crashes.length, 0, "proxy CONNECT reset must not crash the process");
+    const blocked = await proxyConnect(proxy.url, "127.0.0.1:443");
+    assert.match(blocked, /^HTTP\/1\.1 403 Forbidden/);
+  } finally {
+    process.removeListener("uncaughtException", onCrash);
+    process.removeListener("unhandledRejection", onCrash);
+    await proxy.close();
+  }
+});
+
+test("click fallback uses the first visible enabled match after a strict mode violation", async () => {
+  const clicks: string[] = [];
+  const visible: PlaywrightLocatorHandle = {
+    click: async () => { clicks.push("visible"); },
+    fill: async () => {},
+    press: async () => { clicks.push("enter"); },
+    isVisible: async () => true,
+    isEnabled: async () => true,
+  };
+  const locator: PlaywrightLocatorHandle = {
+    click: async () => {
+      throw new Error("locator.click: Error: strict mode violation: locator('input[name=\"btnK\"]') resolved to 2 elements");
+    },
+    fill: async () => {},
+    press: async () => {},
+    filter: () => ({
+      ...visible,
+      first: () => visible,
+    }),
+    first: () => visible,
+  };
+  const page = {
+    locator: () => locator,
+    mouse: { wheel: async () => {} },
+  } as unknown as PlaywrightPageHandle;
+  await clickWithFallback(page, { selector: 'input[name="btnK"]' }, (handle, target) => handle.locator(target.selector || "body"));
+  assert.deepEqual(clicks, ["visible"]);
 });

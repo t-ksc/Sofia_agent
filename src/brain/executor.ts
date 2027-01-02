@@ -15,6 +15,11 @@ import {
 } from "./tool-retry.js";
 import { logSofia } from "./runtime-log.js";
 
+function isDefinitiveBrowserToolFailure(tool: string, message: string): boolean {
+  if (!tool.startsWith("browser.")) return false;
+  return /requires pageId|requires a non-empty selector|Unknown browser page|strict mode violation|requires query or text|requires text/i.test(message);
+}
+
 import {
   digest,
   parsePlan,
@@ -767,6 +772,10 @@ export class SofiaBrain {
       if (result?.ok) break;
       // Policy and schema denials never started, so retrying the same call cannot help.
       if (result?.outcome === "not_started") break;
+      const failureText = result?.error?.message ?? "";
+      // Repeating a definitive browser failure (missing selector, strict mode, unknown
+      // page) cannot succeed; observe and adapt instead of issuing the same call again.
+      if (isDefinitiveBrowserToolFailure(step.call.tool, failureText)) break;
       if (!retrySafeCall || attempt === maxAttempts) break;
     }
 
@@ -805,6 +814,9 @@ export class SofiaBrain {
         outcome: result.outcome ?? (retrySafeCall ? "safe_to_retry" : "uncertain"),
         error: message.slice(0, 500),
       });
+      if (step.call.tool.startsWith("browser.") && step.call.tool !== "browser.observe") {
+        await this.observeBrowserAfterFailure(step, principalId, message);
+      }
       const definitive = result.outcome === "not_started" ||
         result.outcome === "safe_to_retry" ||
         result.outcome === "failed" ||
@@ -823,17 +835,55 @@ export class SofiaBrain {
     return observation;
   }
 
+  private async observeBrowserAfterFailure(
+    step: ExecutionPlan["steps"][number],
+    principalId: string | undefined,
+    failureMessage: string,
+  ): Promise<void> {
+    const pageId = step.call.input.pageId ?? step.call.input.page_id;
+    try {
+      const observed = await this.dependencies.tools.execute(
+        { tool: "browser.observe", input: typeof pageId === "string" ? { pageId } : {} },
+        {
+          runId: this.runId,
+          ...(principalId ? { principalId } : {}),
+          signal: this.signal,
+          requireApproval: false,
+          notifyApproval: () => {},
+        },
+      );
+      const previewText = preview(observed.data).text;
+      this.observations.push({
+        stepId: step.id + ":recover-observe",
+        tool: "browser.observe",
+        ok: observed.ok,
+        evidenceId: observed.evidenceId,
+        preview: fenceUntrustedOutput("browser.observe", previewText).text,
+        truncated: preview(observed.data).truncated,
+      });
+      logSofia("brain.browser.observe_after_failure", {
+        runId: this.runId,
+        stepId: step.id,
+        tool: step.call.tool,
+        observed: observed.ok,
+        error: failureMessage.slice(0, 200),
+      });
+    } catch {
+      // Observation is advisory; replanning still proceeds from the tool error.
+    }
+  }
+
   private async confirmBrowserNavigation(
     step: ExecutionPlan["steps"][number],
     principalId?: string,
   ): Promise<ToolResult | undefined> {
     const navigationPageId = step.call.input.pageId ?? step.call.input.page_id;
-    if (typeof navigationPageId !== "string" || typeof step.call.input.url !== "string") {
+    if (typeof step.call.input.url !== "string") {
       return undefined;
     }
     try {
       const observed = await this.dependencies.tools.execute(
-        { tool: "browser.observe", input: { pageId: navigationPageId } },
+        { tool: "browser.observe", input: typeof navigationPageId === "string" ? { pageId: navigationPageId } : {} },
         {
           runId: this.runId,
           ...(principalId ? { principalId } : {}),
@@ -969,6 +1019,7 @@ export class SofiaBrain {
       this.selectedSkillIds.add(skills[0].id);
       this.activeSkillId = skills[0].id;
     }
+    const lastBrowserObservation = [...this.observations].reverse().find((item) => item.tool === "browser.observe");
     const plan = await this.inferValidatedPlan("replan", {
       task,
       understanding,
@@ -977,6 +1028,14 @@ export class SofiaBrain {
       strategy,
       matchedSkills: compactSkillContext(skills),
       repository: this.repositoryMap ? compactRepositoryMap(this.repositoryMap) : undefined,
+      ...(diagnosis.message && /browser\./i.test(diagnosis.message + JSON.stringify(previousPlan))
+        ? {
+            browserRecovery: {
+              instruction: "A browser tool failed. Read the latest page observation and choose a different action. Do not repeat the same broken call or selector. pageId is optional. Prefer browser.search or browser.type with pressEnter for search boxes, and click a visible role/name if a selector matches multiple nodes.",
+              lastObservation: lastBrowserObservation,
+            },
+          }
+        : {}),
     });
 
     const previousFingerprint = planFingerprint(previousPlan);

@@ -52,6 +52,7 @@ async function withTimeout<T>(operation: Promise<T>, timeoutMs: number, label: s
 export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (cleanup: () => Promise<void>) => void, options: BrowserToolOptions = {}): SofiaTool[] {
   let session: BrowserSession | undefined;
   let activeProfileId: string | undefined;
+  let activePageId: string | undefined;
   const pages = new Map<string, Awaited<ReturnType<BrowserSession["newPage"]>>>();
   const withLock = createMutex();
 
@@ -61,6 +62,7 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
     if (!sessionClosed()) return;
     session = undefined;
     activeProfileId = undefined;
+    activePageId = undefined;
     pages.clear();
   };
 
@@ -69,6 +71,7 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
     const managedProfileSession = activeProfileId !== undefined;
     session = undefined;
     activeProfileId = undefined;
+    activePageId = undefined;
     pages.clear();
     if (closing && !managedProfileSession) await closing.close();
   };
@@ -86,11 +89,33 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
     for (const extra of session?.pages?.() ?? []) pages.set(extra.id, extra);
   };
 
+  const rememberPage = (id: string): void => {
+    activePageId = id;
+  };
+
   const page = (id: string) => {
     requireSession();
     syncSessionPages();
     const value = pages.get(id);
     if (!value) throw new Error("Unknown browser page: " + id);
+    rememberPage(id);
+    return value;
+  };
+
+  const ensureSessionUnlocked = async (): Promise<BrowserSession> => {
+    dropDeadSession();
+    if (session && activeProfileId) await disposeUnlocked();
+    session ??= await runtime.launch();
+    const current = session;
+    if (!current) throw new Error("Browser session failed to launch.");
+    return current;
+  };
+
+  const createPageUnlocked = async (): Promise<Awaited<ReturnType<BrowserSession["newPage"]>>> => {
+    const current = session ?? await ensureSessionUnlocked();
+    const value = await current.newPage();
+    pages.set(value.id, value);
+    rememberPage(value.id);
     return value;
   };
 
@@ -121,6 +146,38 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
     }
     if (typeof pageId !== "string" || !pageId) throw new Error(tool + " requires pageId or page_id");
     return pageId;
+  };
+
+  const resolvePage = async (input: Record<string, unknown>, tool: string, options: { createIfMissing?: boolean } = {}) => {
+    dropDeadSession();
+    const requested = readPageId(input, tool, false);
+    if (requested) return page(requested);
+    if (session) {
+      syncSessionPages();
+      if (activePageId && pages.has(activePageId)) return page(activePageId);
+      const latest = [...pages.keys()].at(-1);
+      if (latest) return page(latest);
+    }
+    if (options.createIfMissing === false) throw new Error(tool + " requires an open browser page");
+    return withLock(async () => {
+      dropDeadSession();
+      if (session) {
+        syncSessionPages();
+        if (activePageId && pages.has(activePageId)) return page(activePageId);
+        const latest = [...pages.keys()].at(-1);
+        if (latest) return page(latest);
+      }
+      return createPageUnlocked();
+    });
+  };
+
+  const wantsSubmit = (input: Record<string, unknown>): boolean =>
+    input.pressEnter === true || input.submit === true || input.enter === true;
+
+  const submitAfterFill = async (targetPage: ReturnType<typeof page>, input: Record<string, unknown>): Promise<void> => {
+    if (!wantsSubmit(input)) return;
+    const selector = readSelector(input, "browser.type", false) ?? "body";
+    await targetPage.press(selector, "Enter");
   };
 
   const readSelector = (input: Record<string, unknown>, tool: string, required: boolean): string | undefined => {
@@ -154,7 +211,7 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
   const tools: SofiaTool[] = [
     {
       name: "browser.open",
-      description: "Launch an isolated browser page. Optionally navigate to url/href/link, or use this user's saved profileId.",
+      description: "Launch an isolated browser page and return pageId. Optionally navigate to url/href/link, or use this user's saved profileId. Later page tools may omit pageId and reuse this page.",
       inputSchema: { type: "object", properties: { profileId: { type: "string" }, ...BROWSER_URL_PROPERTIES }, additionalProperties: false },
       async execute(input, context) {
         return withTimeout(withLock(async () => {
@@ -174,6 +231,7 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
           if (!current) throw new Error("Browser session failed to launch.");
           const value = await current.newPage();
           pages.set(value.id, value);
+          rememberPage(value.id);
           const target = readUrl(input, "browser.open", false);
           if (target) await value.goto(target);
           return { pageId: value.id, url: await value.url(), title: await value.title() };
@@ -182,89 +240,89 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
     },
     {
       name: "browser.goto",
-      description: "Navigate an existing browser page.",
+      description: "Navigate a browser page. pageId/page_id is optional and defaults to the active page; a page is created if none exists. Returns pageId, url, and title.",
       inputSchema: { type: "object", properties: { ...BROWSER_PAGE_ID_PROPERTIES, ...BROWSER_URL_PROPERTIES }, required: ["url"], additionalProperties: false },
       async execute(input, context) {
         return withTimeout((async () => {
           const target = readUrl(input, "browser.goto", true)!;
-          const pageId = readPageId(input, "browser.goto", true)!;
-          const p = page(pageId);
+          const p = await resolvePage(input, "browser.goto");
           await p.goto(target);
-          return { url: await p.url(), title: await p.title() };
+          return { pageId: p.id, url: await p.url(), title: await p.title() };
         })(), NAVIGATION_TOOL_TIMEOUT_MS, "browser.goto", context.signal);
       },
     },
     {
       name: "browser.navigate",
-      description: "Compatibility alias for browser.goto: navigate an existing browser page.",
+      description: "Compatibility alias for browser.goto: navigate a browser page. pageId/page_id is optional and defaults to the active page. Returns pageId.",
       inputSchema: { type: "object", properties: { ...BROWSER_PAGE_ID_PROPERTIES, ...BROWSER_URL_PROPERTIES }, required: ["url"], additionalProperties: false },
       async execute(input, context) {
         return withTimeout((async () => {
           const target = readUrl(input, "browser.navigate", true)!;
-          const pageId = readPageId(input, "browser.navigate", true)!;
-          const p = page(pageId);
+          const p = await resolvePage(input, "browser.navigate");
           await p.goto(target);
-          return { url: await p.url(), title: await p.title() };
+          return { pageId: p.id, url: await p.url(), title: await p.title() };
         })(), NAVIGATION_TOOL_TIMEOUT_MS, "browser.navigate", context.signal);
       },
     },
     {
       name: "browser.click",
-      description: "Click a page selector, visible text, role, iframe target, or screenshot coordinates.",
+      description: "Click a page selector, visible text, role, iframe target, or screenshot coordinates. pageId/page_id is optional and defaults to the active page. On a strict-mode match, the first visible enabled element is used.",
       inputSchema: { type: "object", properties: { ...BROWSER_PAGE_ID_PROPERTIES, ...BROWSER_SELECTOR_PROPERTIES, textTarget: { type: "string" }, role: { type: "string" }, name: { type: "string" }, frame: { type: "string" }, x: { type: "number" }, y: { type: "number" } }, additionalProperties: false },
       async execute(input, context) {
         return executePageTool("browser.click", context, async () => {
-          const targetPage = page(readPageId(input, "browser.click", true)!);
+          const targetPage = await resolvePage(input, "browser.click");
           const target = actionTarget(input);
           if (targetPage.clickTarget) await targetPage.clickTarget(target);
           else {
             const selector = readSelector(input, "browser.click", true)!;
             await targetPage.click(selector);
           }
-          return { ok: true, ...(await pageState(targetPage)), pages: [...pages.keys()] };
+          return { ok: true, pageId: targetPage.id, ...(await pageState(targetPage)), pages: [...pages.keys()] };
         });
       },
     },
     {
       name: "browser.type",
-      description: "Fill a page input.",
-      inputSchema: { type: "object", properties: { ...BROWSER_PAGE_ID_PROPERTIES, ...BROWSER_SELECTOR_PROPERTIES, text: { type: "string" }, textTarget: { type: "string" }, role: { type: "string" }, name: { type: "string" }, frame: { type: "string" } }, required: ["text"], additionalProperties: false },
+      description: "Fill a page input. pageId/page_id is optional and defaults to the active page. Set pressEnter or submit to true to press Enter after typing, which submits search boxes.",
+      inputSchema: { type: "object", properties: { ...BROWSER_PAGE_ID_PROPERTIES, ...BROWSER_SELECTOR_PROPERTIES, text: { type: "string" }, textTarget: { type: "string" }, role: { type: "string" }, name: { type: "string" }, frame: { type: "string" }, pressEnter: { type: "boolean" }, submit: { type: "boolean" } }, required: ["text"], additionalProperties: false },
       async execute(input, context) {
         return executePageTool("browser.type", context, async () => {
           if (typeof input.text !== "string") throw new Error("browser.type requires text");
-          const targetPage = page(readPageId(input, "browser.type", true)!);
+          const targetPage = await resolvePage(input, "browser.type");
           const target = actionTarget(input);
           if (targetPage.typeTarget && (target.selector || target.text || target.role || target.frame)) await targetPage.typeTarget(target, input.text);
           else {
-            const selector = readSelector(input, "browser.type", true)!;
+            const selector = readSelector(input, "browser.type", false) ?? "textarea[name='q'], input[name='q'], input[type='search'], input[name='search'], input[type='text']";
             await targetPage.type(selector, input.text);
           }
-          return { ok: true, ...(await pageState(targetPage)) };
+          await submitAfterFill(targetPage, input);
+          return { ok: true, pageId: targetPage.id, ...(await pageState(targetPage)) };
         });
       },
     },
     {
       name: "browser.fill",
-      description: "Fill a form field on the current browser page.",
-      inputSchema: { type: "object", properties: { ...BROWSER_PAGE_ID_PROPERTIES, ...BROWSER_SELECTOR_PROPERTIES, text: { type: "string" }, frame: { type: "string" } }, required: ["text"], additionalProperties: false },
+      description: "Fill a form field on the current browser page. pageId/page_id is optional. Set pressEnter or submit to true to press Enter after filling.",
+      inputSchema: { type: "object", properties: { ...BROWSER_PAGE_ID_PROPERTIES, ...BROWSER_SELECTOR_PROPERTIES, text: { type: "string" }, frame: { type: "string" }, pressEnter: { type: "boolean" }, submit: { type: "boolean" } }, required: ["text"], additionalProperties: false },
       async execute(input, context) {
         return executePageTool("browser.fill", context, async () => {
           const selector = readSelector(input, "browser.fill", true)!;
           if (typeof input.text !== "string") throw new Error("browser.fill requires text");
-          const targetPage = page(readPageId(input, "browser.fill", true)!);
+          const targetPage = await resolvePage(input, "browser.fill");
           if (targetPage.fill) await targetPage.fill(selector, input.text);
           else await targetPage.type(selector, input.text);
-          return { ok: true, ...(await pageState(targetPage)) };
+          await submitAfterFill(targetPage, input);
+          return { ok: true, pageId: targetPage.id, ...(await pageState(targetPage)) };
         });
       },
     },
     {
       name: "browser.hover",
-      description: "Hover a page selector, text, role, or coordinates.",
+      description: "Hover a page selector, text, role, or coordinates. pageId/page_id is optional and defaults to the active page.",
       inputSchema: { type: "object", properties: { ...BROWSER_PAGE_ID_PROPERTIES, ...BROWSER_SELECTOR_PROPERTIES, textTarget: { type: "string" }, role: { type: "string" }, name: { type: "string" }, frame: { type: "string" }, x: { type: "number" }, y: { type: "number" } }, additionalProperties: false },
       async execute(input, context) {
         return executePageTool("browser.hover", context, async () => {
-          const targetPage = page(readPageId(input, "browser.hover", true)!);
+          const targetPage = await resolvePage(input, "browser.hover");
           if (!targetPage.hover) throw new Error("browser.hover is unavailable in this runtime.");
           await targetPage.hover(actionTarget(input));
           return { ok: true, ...(await pageState(targetPage)) };
@@ -273,22 +331,22 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
     },
     {
       name: "browser.observe",
-      description: "Read URL, title and current HTML for evidence.",
+      description: "Read URL, title and current HTML for evidence. pageId/page_id is optional and defaults to the active page.",
       inputSchema: { type: "object", properties: { ...BROWSER_PAGE_ID_PROPERTIES }, additionalProperties: false },
       async execute(input, context) {
         return executePageTool("browser.observe", context, async () => {
-          const p = page(readPageId(input, "browser.observe", true)!);
-          return { url: await p.url(), title: await p.title(), content: (await p.content()).slice(0, 50_000) };
+          const p = await resolvePage(input, "browser.observe");
+          return { pageId: p.id, url: await p.url(), title: await p.title(), content: (await p.content()).slice(0, 50_000) };
         });
       },
     },
     {
       name: "browser.action",
-      description: "Perform select, scroll, wait, press, hover, back, forward, reload, or dialog handling.",
+      description: "Perform select, scroll, wait, press, hover, back, forward, reload, or dialog handling. pageId/page_id is optional and defaults to the active page.",
       inputSchema: { type: "object", properties: { ...BROWSER_PAGE_ID_PROPERTIES, action:{type:"string",enum:["select","scroll","wait","press","hover","back","forward","reload","dialog"]}, ...BROWSER_SELECTOR_PROPERTIES, value:{type:"string"}, x:{type:"number"}, y:{type:"number"}, ms:{type:"number"}, frame:{type:"string"} }, required:["action"], additionalProperties:false },
       async execute(input, context) {
         return executePageTool("browser.action", context, async () => {
-          const p = page(readPageId(input, "browser.action", true)!);
+          const p = await resolvePage(input, "browser.action");
           const action = String(input.action);
           if (action === "select") {
             const selector = readSelector(input, "browser.action", true)!;
@@ -311,18 +369,38 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
           else if (action === "reload") await p.reload();
           else throw new Error("browser.action requires a supported action");
           syncSessionPages();
-          return { ...(await pageState(p)), pages: [...pages.keys()] };
+          return { pageId: p.id, ...(await pageState(p)), pages: [...pages.keys()] };
         });
       },
     },
     {
       name: "browser.screenshot",
-      description: "Capture the current browser page.",
+      description: "Capture the current browser page. pageId/page_id is optional and defaults to the active page.",
       inputSchema: { type:"object", properties:{ ...BROWSER_PAGE_ID_PROPERTIES }, additionalProperties:false },
       async execute(input, context) {
         return executePageTool("browser.screenshot", context, async () => {
-          return { imageBase64: await page(readPageId(input, "browser.screenshot", true)!).screenshot() };
+          const targetPage = await resolvePage(input, "browser.screenshot");
+          return { pageId: targetPage.id, imageBase64: await targetPage.screenshot() };
         });
+      },
+    },
+    {
+      name: "browser.search",
+      description: "Search the active page: type query/text into a search box and press Enter. pageId is optional. Optionally goto url first. Prefer this over click on Google's duplicate search buttons.",
+      inputSchema: { type: "object", properties: { ...BROWSER_PAGE_ID_PROPERTIES, ...BROWSER_URL_PROPERTIES, ...BROWSER_SELECTOR_PROPERTIES, query: { type: "string" }, text: { type: "string" } }, additionalProperties: false },
+      async execute(input, context) {
+        return withTimeout((async () => {
+          const query = [input.query, input.text, input.q].find((value) => typeof value === "string" && value.trim());
+          if (typeof query !== "string" || !query.trim()) throw new Error("browser.search requires query or text");
+          const targetPage = await resolvePage(input, "browser.search");
+          const targetUrl = readUrl(input, "browser.search", false);
+          if (targetUrl) await targetPage.goto(targetUrl);
+          const selector = readSelector(input, "browser.search", false) ?? "textarea[name='q'], input[name='q'], input[type='search'], input[name='search'], input[type='text']";
+          if (targetPage.fill) await targetPage.fill(selector, query);
+          else await targetPage.type(selector, query);
+          await targetPage.press(selector, "Enter");
+          return { ok: true, pageId: targetPage.id, ...(await pageState(targetPage)) };
+        })(), NAVIGATION_TOOL_TIMEOUT_MS, "browser.search", context.signal);
       },
     },
     {
@@ -341,6 +419,7 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
             } finally {
               // Never leave a closed or partially-closed page addressable by later actions.
               pages.delete(id);
+              if (activePageId === id) activePageId = [...pages.keys()].at(-1);
             }
             return { ok: true, closed: "page", pageId: id };
           }
@@ -369,6 +448,7 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
             activeProfileId = profile.id;
             const value = await session.newPage();
             pages.set(value.id, value);
+            rememberPage(value.id);
             await value.goto(target);
             return { profileId: profile.id, pageId: value.id, url: await value.url(), loginHandoff: "Complete sign-in in the visible browser window. Do not paste credentials into Sofia chat." };
           } catch (error) {
