@@ -16,10 +16,16 @@ function validRecord(value: unknown, ownerId?: string, runId?: string): value is
     (!ownerId || item.ownerId === ownerId) &&
     typeof item.armyId === "string" && !!item.armySnapshot && typeof item.armySnapshot === "object" &&
     item.armySnapshot.id === item.armyId && Array.isArray(item.armySnapshot.agents) && typeof item.task === "string" &&
+    (item.executionPlan === undefined || (Array.isArray(item.executionPlan) && item.executionPlan.length <= 1_000 &&
+      item.executionPlan.every((member) => !!member && typeof member.armyId === "string" &&
+        typeof member.armyName === "string" && typeof member.agentId === "string" &&
+        typeof member.agentName === "string" && typeof member.role === "string" &&
+        typeof member.objective === "string" && Array.isArray(member.capabilityLabels) &&
+        Array.isArray(member.dependsOnAgentIds)))) &&
     ["queued", "running", "completed", "failed", "cancelled"].includes(item.status ?? "") &&
     Number.isSafeInteger(item.currentAgentIndex) && (item.currentAgentIndex ?? -1) >= 0 &&
     Array.isArray(item.reports) && item.reports.every((report) =>
-      !!report && typeof report.agentId === "string" && typeof report.agentName === "string" &&
+      !!report && typeof report.armyId === "string" && typeof report.agentId === "string" && typeof report.agentName === "string" &&
       typeof report.jobId === "string" && typeof report.summary === "string" &&
       typeof report.completedAt === "string") &&
     Number.isSafeInteger(item.version) && (item.version ?? 0) > 0 &&
