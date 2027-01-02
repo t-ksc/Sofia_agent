@@ -1016,12 +1016,12 @@ export class SofiaBrain {
       );
       const data = observed.data && typeof observed.data === "object" ? observed.data as Record<string, unknown> : undefined;
       const url = typeof data?.url === "string" ? data.url : undefined;
-      const content = typeof data?.content === "string" ? data.content : "";
+      // A selector disappearing or generic search-like text is not proof that
+      // the requested action succeeded. Only a real URL transition can
+      // reconcile a timed-out low-risk click/search; acceptance criteria still
+      // verify the task's actual postcondition.
       const navigated = Boolean(url && this.lastBrowserUrl && url !== this.lastBrowserUrl);
-      const target = typeof step.call.input.selector === "string" ? step.call.input.selector : "";
-      const targetGone = Boolean(target && content && !content.includes(target.replace(/[^a-z0-9_-]/gi, " ").trim()));
-      const resultsVisible = /[?&]q=|\/search|weather/i.test((url ?? "") + " " + content);
-      if (observed.ok && observed.evidenceId && (navigated || targetGone || resultsVisible)) {
+      if (observed.ok && observed.evidenceId && navigated) {
         if (url) this.lastBrowserUrl = url;
         return {
           ok: true,
