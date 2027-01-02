@@ -79,17 +79,19 @@ export class ArmyRunService {
   async cancel(ownerId: string, runId: string): Promise<boolean> {
     const current = await this.repository.get(ownerId, runId);
     if (!current || terminal(current.status)) return false;
-    const next: ArmyRunRecord = {
-      ...current,
-      status: "cancelled",
-      updatedAt: new Date().toISOString(),
-      version: current.version + 1,
-    };
-    if (!(await this.repository.replace(next, current.version))) return false;
     const childIds = new Set<string>([
       ...(current.currentJobId ? [current.currentJobId] : []),
       ...Object.values(current.activeJobs ?? {}),
     ]);
+    const next: ArmyRunRecord = {
+      ...current,
+      status: "cancelled",
+      activeJobs: {},
+      currentJobId: undefined,
+      updatedAt: new Date().toISOString(),
+      version: current.version + 1,
+    };
+    if (!(await this.repository.replace(next, current.version))) return false;
     await Promise.all([...childIds].map((jobId) => this.jobs.cancel(jobId).catch(() => false)));
     return true;
   }
@@ -292,7 +294,24 @@ export class ArmyRunService {
               };
               const current = await this.repository.get(ownerId, runId);
               if (!current || terminal(current.status)) return;
-              run = await this.save(current, { reports: [...current.reports, report] });
+              // Commit the report and its completion checkpoint together. If the
+              // process stops immediately after this write, recovery will not
+              // append the same child result a second time.
+              const nextCompleted = [...new Set([...(current.completedMemberIndexes ?? []), ...completed, index])]
+                .sort((a, b) => a - b);
+              const nextActive = new Map<number, string>(
+                Object.entries(current.activeJobs ?? {}).map(([memberIndex, id]) => [Number(memberIndex), id]),
+              );
+              nextActive.delete(index);
+              run = await this.save(current, {
+                reports: current.reports.some((item) => item.jobId === child.id)
+                  ? current.reports
+                  : [...current.reports, report],
+                completedMemberIndexes: nextCompleted,
+                activeJobs: Object.fromEntries(nextActive),
+                currentAgentIndex: nextCompleted.length,
+                currentJobId: nextActive.values().next().value,
+              });
               completed.add(index);
             }
             activeJobs.delete(index);
@@ -303,12 +322,13 @@ export class ArmyRunService {
             if (current && !terminal(current.status)) {
               await this.save(current, {
                 status: child.status === "cancelled" ? "cancelled" : "failed",
-                activeJobs: Object.fromEntries(activeJobs),
-                currentJobId: child.id,
+                activeJobs: {},
+                currentJobId: undefined,
                 error: child.error ?? child.result?.summary ?? "Army member execution failed.",
               });
             }
             for (const id of activeJobs.values()) if (id !== child.id) await this.jobs.cancel(id).catch(() => false);
+            activeJobs.clear();
             return;
           }
         }
