@@ -22,6 +22,7 @@ import { handleVaultCommand } from "../../security/vault.js";
 import { handleAssistantChat } from "../../scheduler/commands.js";
 import { getAssistantScheduler } from "../../scheduler/runtime.js";
 import type { AssistantScheduler } from "../../scheduler/assistant-scheduler.js";
+import type { LiveComputerRuntime } from "../../computer/runtime.js";
 
 export interface TelegramMessagingRuntime {
   start(): Promise<void>;
@@ -155,6 +156,7 @@ export function createTelegramMessagingRuntime(
   approvals?: ChatApprovalBroker,
   conversationMemory?: ConversationMemoryService,
   assistantScheduler?: AssistantScheduler,
+  liveComputer?: LiveComputerRuntime,
 ): TelegramMessagingRuntime | undefined {
   const requested = env.SOFIA_MESSAGING_ENABLED === "true";
   if (!requested) return undefined;
@@ -186,6 +188,7 @@ export function createTelegramMessagingRuntime(
     const ownerUserId = [...allowedUsers][0]!;
     const ownerChatId = [...allowedChats][0]!;
     approvals?.addOwnerPrincipal("telegram:" + ownerUserId);
+    liveComputer?.owners.add("telegram:" + ownerUserId);
     const accessPolicy = {
       isAllowed(input: { platform: "telegram" | "discord" | "slack"; senderId: string; conversationId: string }) {
         return input.platform === "telegram" &&
@@ -372,6 +375,32 @@ export function createTelegramMessagingRuntime(
             await telegramTransport.sendMessage(message.identity.conversationId, memoryReply);
             return;
           }
+        }
+        if (liveComputer?.enabled()) {
+          const handled = await liveComputer.handleChat({
+            text: message.text,
+            principalId: "telegram:" + message.identity.userId,
+            channelKey: "telegram:" + message.identity.conversationId,
+            userId: message.identity.userId,
+            platform: "telegram",
+            announce: async (text) => {
+              await telegramTransport.sendMessage(message.identity.conversationId, text);
+            },
+            announceImage: async (caption, bytes, mimeType = "image/png") => {
+              if (telegramTransport.sendPhoto) {
+                const isJpeg = mimeType === "image/jpeg";
+                await telegramTransport.sendPhoto(
+                  message.identity.conversationId,
+                  caption.slice(0, 1024),
+                  bytes,
+                  isJpeg ? "sofia-screen.jpg" : "sofia-screen.png",
+                );
+              } else {
+                await telegramTransport.sendMessage(message.identity.conversationId, caption);
+              }
+            },
+          });
+          if (handled) return;
         }
         const scheduler = assistantScheduler ?? getAssistantScheduler();
         if (scheduler) {
