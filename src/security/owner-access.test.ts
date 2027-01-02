@@ -35,7 +35,7 @@ test("owner gating blocks side-effecting tools for non-owners", async () => {
     undefined,
     undefined,
     undefined,
-    { ownerPrincipals: ["discord:owner"], ownerFullAccess: true, enforceOwnerGating: true },
+    { ownerPrincipals: ["discord:owner"], ownerFullAccess: true, ownerAutoApprove: true, enforceOwnerGating: true },
   );
   const denied = await gateway.execute(
     { tool: "terminal.run", input: { command: "uname" } },
