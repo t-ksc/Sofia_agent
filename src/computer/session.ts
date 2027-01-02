@@ -25,7 +25,7 @@ interface ComputerFailureDiagnosis {
   instruction: string;
 }
 
-function diagnoseComputerFailure(
+export function diagnoseComputerFailure(
   detail: string,
   action: ComputerAction,
   observation: ComputerObservation,
