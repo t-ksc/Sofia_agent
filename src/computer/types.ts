@@ -80,6 +80,16 @@ export interface ComputerMetrics {
   speed: ComputerSpeed;
 }
 
+export interface ComputerRecoveryEvent {
+  category: string;
+  actionFingerprint: string;
+  evidenceFingerprint: string;
+  strategy: string;
+  outcome: "replanned" | "stopped";
+  attempt: number;
+  at: string;
+}
+
 export interface LiveComputerSessionInfo {
   id: string;
   channelKey: string;
@@ -90,6 +100,7 @@ export interface LiveComputerSessionInfo {
   status: "running" | "paused" | "takeover" | "waiting_approval" | "completed" | "failed" | "stopped";
   liveViewUrl?: string;
   metrics?: ComputerMetrics;
+  recoveryEvents?: ComputerRecoveryEvent[];
   lastMessage?: string;
 }
 
