@@ -2122,20 +2122,40 @@ export class SofiaBrain {
             this.activeSkillId = undefined;
           }
 
-          const specialist = recoveryRounds === 0 ? await this.delegateSubagent(
-            input.task,
-            {
-              phase: "failure-recovery",
-              understanding,
-              diagnosis,
-              observations: this.observations.slice(-8),
-              previousPlan: currentPlan,
-              projectContext: this.projectContext
-                ? compactProjectContext(this.projectContext)
-                : undefined,
-            },
-            diagnosis.category,
-          ) : undefined;
+          // Save the failure diagnosis before asking a specialist for help. If a
+          // subagent/provider fails, the parent Brain can still resume from this
+          // durable state and continue with its own bounded replanner.
+          await checkpointState(currentPlan);
+
+          let specialist: Awaited<ReturnType<SofiaBrain["delegateSubagent"]>> | undefined;
+          if (recoveryRounds === 0) {
+            try {
+              specialist = await this.delegateSubagent(
+                input.task,
+                {
+                  phase: "failure-recovery",
+                  understanding,
+                  diagnosis,
+                  observations: this.observations.slice(-8),
+                  previousPlan: currentPlan,
+                  projectContext: this.projectContext
+                    ? compactProjectContext(this.projectContext)
+                    : undefined,
+                },
+                diagnosis.category,
+              );
+            } catch (subagentError) {
+              // Specialists are advisory. Their failure must never take down the
+              // parent execution; the primary planner remains the recovery path.
+              logSofia("brain.subagent.recovery_failed", {
+                runId: this.runId,
+                category: diagnosis.category,
+                error: errorMessage(subagentError).slice(0, 500),
+                fallback: "primary_replanner",
+              });
+              specialist = undefined;
+            }
+          }
 
           if (specialist?.proposedAction) {
             if (recoveryRounds + 1 > this.limits.maxReplans + 1) {
