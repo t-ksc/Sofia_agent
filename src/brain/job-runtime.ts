@@ -459,12 +459,15 @@ class FileJobStateStore {
   }
 }
 
+export type JobChangeListener = (record: JobRecord) => void;
+
 export class DurableJobRuntime implements JobRuntime {
   private readonly jobs = new Map<string, JobRecord>();
   private readonly controllers = new Map<string, AbortController>();
   private readonly resuming = new Set<string>();
   private readonly starting = new Set<string>();
   private recoveringInterrupted = false;
+  private readonly listeners = new Set<JobChangeListener>();
   private readonly state: FileJobStateStore;
 
   constructor(
@@ -478,6 +481,47 @@ export class DurableJobRuntime implements JobRuntime {
     namespace = process.cwd(),
   ) {
     this.state = new FileJobStateStore(namespace);
+  }
+
+  onChange(listener: JobChangeListener): () => void {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  }
+
+  async waitUntil(
+    id: string,
+    predicate: (record: JobRecord) => boolean,
+    timeoutMs = 15_000,
+  ): Promise<JobRecord> {
+    const current = await this.get(id);
+    if (current && predicate(current)) return current;
+
+    return await new Promise<JobRecord>((resolve, reject) => {
+      let settled = false;
+      const finish = (complete: () => void): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        unsubscribe();
+        complete();
+      };
+      const timer = setTimeout(() => {
+        finish(() => reject(new Error("Timed out waiting for job " + id)));
+      }, timeoutMs);
+      const unsubscribe = this.onChange((record) => {
+        if (record.id === id && predicate(record)) finish(() => resolve(record));
+      });
+      void this.get(id).then((record) => {
+        if (record && predicate(record)) finish(() => resolve(record));
+      }, (error: unknown) => {
+        finish(() => reject(error instanceof Error ? error : new Error(String(error))));
+      });
+    });
+  }
+
+  private emit(record: JobRecord): void {
+    const snapshot = publicJobRecord(record);
+    for (const listener of this.listeners) listener(snapshot);
   }
 
   async submit(input: Omit<BrainRunInput, "signal" | "resume"> & { ownerKeyId?: string; notificationChannelId?: string; sessionKey?: string; sessionTask?: string }): Promise<JobRecord> {
@@ -494,6 +538,7 @@ export class DurableJobRuntime implements JobRuntime {
     };
     this.jobs.set(id, record);
     await this.state.save(record);
+    this.emit(record);
     logSofia("job.submitted", { jobId: id, task: String(input.task).slice(0, 200) });
     void this.execute(record, input);
     return publicJobRecord(record);
@@ -504,7 +549,10 @@ export class DurableJobRuntime implements JobRuntime {
       const expires = record.leaseExpiresAt ? Date.parse(record.leaseExpiresAt) : 0;
       if (!Number.isFinite(expires) || expires <= Date.now()) {
         const recovered = await this.state.markInterruptedIfExpired(record.id);
-        if (recovered) Object.assign(record, recovered);
+        if (recovered) {
+          Object.assign(record, recovered);
+          this.emit(record);
+        }
       }
     }
     return record;
@@ -537,6 +585,7 @@ export class DurableJobRuntime implements JobRuntime {
     canonical.notificationDelivered = true;
     canonical.updatedAt = new Date().toISOString();
     await this.state.save(canonical);
+    this.emit(canonical);
   }
 
   async markRecoveryNoticeDelivered(id: string): Promise<void> {
@@ -546,6 +595,7 @@ export class DurableJobRuntime implements JobRuntime {
     canonical.recoveryNoticeDelivered = true;
     canonical.updatedAt = new Date().toISOString();
     await this.state.save(canonical);
+    this.emit(canonical);
   }
 
   async recoverInterruptedJobs(): Promise<JobRecord[]> {
@@ -572,12 +622,14 @@ export class DurableJobRuntime implements JobRuntime {
       record.autoResumeAttempts = (record.autoResumeAttempts ?? 0) + 1;
       record.updatedAt = new Date().toISOString();
       await this.state.save(record);
+      this.emit(record);
       logSofia("job.auto_resume", { jobId: record.id, attempt: record.autoResumeAttempts });
       void this.resume(record.id).catch(async (error) => {
         record.status = "failed";
         record.error = error instanceof Error ? error.message : String(error);
         record.updatedAt = new Date().toISOString();
         await this.state.save(record);
+        this.emit(record);
       });
       resumed.push(publicJobRecord(record));
     }
@@ -623,6 +675,7 @@ export class DurableJobRuntime implements JobRuntime {
       record.notificationDelivered = false;
       const saved = await this.state.save(record);
       if (!saved) throw new Error("Job state changed before resume could be scheduled");
+      this.emit(record);
       await this.execute(record, { task: record.task, ...(record.modelRouteId ? { modelRouteId: record.modelRouteId } : {}), acceptanceCriteria: record.snapshot.acceptanceCriteria }, signal, record.snapshot);
       return publicJobRecord(record);
     } finally {
@@ -636,6 +689,7 @@ export class DurableJobRuntime implements JobRuntime {
     if (!persisted || persisted.status !== "cancelled") return false;
     const record = this.jobs.get(id);
     if (record) Object.assign(record, persisted);
+    this.emit(record ?? persisted);
     controller?.abort(new Error("Job cancelled by caller"));
     return true;
   }
@@ -658,10 +712,14 @@ export class DurableJobRuntime implements JobRuntime {
     }
     if (!claimed) {
       const latest = await this.state.get(record.id);
-      if (latest) Object.assign(record, latest);
+      if (latest) {
+        Object.assign(record, latest);
+        this.emit(record);
+      }
       return;
     }
     Object.assign(record, claimed);
+    this.emit(record);
 
     // Register cancellation before the first await so cancel() cannot miss startup.
     const controller = new AbortController();
@@ -696,6 +754,7 @@ export class DurableJobRuntime implements JobRuntime {
       }
       const saved = await this.state.save(record);
       if (!saved) controller.abort(new Error("Job execution lease was lost or cancelled"));
+      else this.emit(record);
     };
 
     try {
@@ -711,6 +770,7 @@ export class DurableJobRuntime implements JobRuntime {
           record.error ??= "Job cancelled by caller.";
           record.updatedAt = new Date().toISOString();
           await this.state.save(record);
+          this.emit(record);
         }
         return;
       }
@@ -765,6 +825,7 @@ export class DurableJobRuntime implements JobRuntime {
       }
       record.updatedAt = new Date().toISOString();
       await this.state.save(record);
+      this.emit(record);
     } catch (error) {
       if (record.status !== "cancelled") {
         const fallback = error instanceof Error ? error.message : String(error);
@@ -779,12 +840,14 @@ export class DurableJobRuntime implements JobRuntime {
         });
       }
       await this.state.save(record);
+      this.emit(record);
     } finally {
       clearInterval(heartbeat);
       if (externalSignal && onExternalAbort) {
         externalSignal.removeEventListener("abort", onExternalAbort);
       }
       if (this.controllers.get(record.id) === controller) this.controllers.delete(record.id);
+      this.emit(record);
     }
   }
 
