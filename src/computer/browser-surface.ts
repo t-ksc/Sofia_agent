@@ -50,18 +50,37 @@ interface CdpLike {
   detach(): Promise<void>;
 }
 
+export function scaleComputerCoordinates(
+  x: number,
+  y: number,
+  frameWidth: number,
+  frameHeight: number,
+  screenWidth: number,
+  screenHeight: number,
+): { x: number; y: number } {
+  return {
+    x: Math.max(0, Math.min(screenWidth - 1, Math.round(x * screenWidth / Math.max(1, frameWidth)))),
+    y: Math.max(0, Math.min(screenHeight - 1, Math.round(y * screenHeight / Math.max(1, frameHeight)))),
+  };
+}
+
 export class BrowserComputerSurface implements ComputerSurface {
   readonly kind = "browser" as const;
   private browser: BrowserLike | undefined;
   private context: ContextLike | undefined;
   private page: PageLike | undefined;
+  private frameWidth: number;
+  private frameHeight: number;
 
   constructor(
     private readonly config: ComputerUseConfig,
     private readonly playwrightLoader: () => Promise<PlaywrightLike> = async () => {
       return await import("playwright") as unknown as PlaywrightLike;
     },
-  ) {}
+  ) {
+    this.frameWidth = config.screen.width;
+    this.frameHeight = config.screen.height;
+  }
 
   async start(): Promise<void> {
     const playwright = await this.playwrightLoader();
@@ -89,6 +108,8 @@ export class BrowserComputerSurface implements ComputerSurface {
     const page = this.requirePage();
     const quality = options?.quality ?? this.config.jpegQuality;
     const bytes = await page.screenshot({ type: "jpeg", quality, fullPage: false });
+    this.frameWidth = this.config.screen.width;
+    this.frameHeight = this.config.screen.height;
     // Playwright returns the viewport screenshot at CSS-pixel dimensions. Do not
     // label it with frameMaxWidth unless the bytes were actually resized: the
     // vision model uses the image dimensions to produce mouse coordinates.
@@ -105,6 +126,8 @@ export class BrowserComputerSurface implements ComputerSurface {
   async capturePng(): Promise<ComputerFrame> {
     const page = this.requirePage();
     const bytes = await page.screenshot({ type: "png", fullPage: false });
+    this.frameWidth = this.config.screen.width;
+    this.frameHeight = this.config.screen.height;
     return {
       mimeType: "image/png",
       bytes,
@@ -196,7 +219,12 @@ export class BrowserComputerSurface implements ComputerSurface {
         await page.getByRole(action.role, action.name ? { name: action.name } : {}).click();
         return;
       }
-      await page.mouse.click(action.x ?? 0, action.y ?? 0, { button: action.button ?? "left" });
+      const point = scaleComputerCoordinates(
+        action.x ?? 0, action.y ?? 0,
+        this.frameWidth, this.frameHeight,
+        this.config.screen.width, this.config.screen.height,
+      );
+      await page.mouse.click(point.x, point.y, { button: action.button ?? "left" });
       return;
     }
     if (action.type === "type") {
@@ -239,11 +267,18 @@ export class BrowserComputerSurface implements ComputerSurface {
     cdp.on("Page.screencastFrame", (payload) => {
       if (!payload.data) return;
       const bytes = Buffer.from(payload.data, "base64");
+      // CDP encodes the screencast at maxWidth/maxHeight. deviceWidth and
+      // deviceHeight describe the original viewport, not the encoded frame.
+      // Keep the actual frame dimensions so click coordinates can be scaled.
+      const width = this.config.frameMaxWidth;
+      const height = Math.round(width * this.config.screen.height / this.config.screen.width);
+      this.frameWidth = width;
+      this.frameHeight = height;
       onFrame({
         mimeType: "image/jpeg",
         bytes,
-        width: payload.metadata?.deviceWidth ?? this.config.screen.width,
-        height: payload.metadata?.deviceHeight ?? this.config.screen.height,
+        width,
+        height,
         hash: hashFrameBytes(bytes),
         capturedAt: Date.now(),
       });
