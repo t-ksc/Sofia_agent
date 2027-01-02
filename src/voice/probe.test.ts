@@ -19,15 +19,15 @@ test("STT and TTS probes report availability from cheap HTTP checks", async () =
     async (input, init) => {
       assert.equal(String(input), "https://speech.example.test/v1/audio/speech");
       assert.equal(JSON.parse(String(init?.body)).input, "");
-      return new Response("not found", { status: 404 });
+      return new Response("Model not supported by provider hf-inference", { status: 400 });
     },
   );
-  assert.deepEqual(tts, { available: false, status: 404 });
+  assert.deepEqual(tts, { available: false, status: 400 });
 
   const logs: string[] = [];
   logSpeechProbe("stt", stt, (message) => logs.push(message));
   logSpeechProbe("tts", tts, (message) => logs.push(message));
-  assert.deepEqual(logs, ["voice.stt.available true 400", "voice.tts.available false 404"]);
+  assert.deepEqual(logs, ["voice.stt.available true 400", "voice.tts.available false 400"]);
   logSpeechProbe("stt", { available: true, status: 401, provider: "huggingface" }, (message) => logs.push(message));
   assert.equal(logs.at(-1), "voice.stt.available true 401 provider=huggingface");
 });
