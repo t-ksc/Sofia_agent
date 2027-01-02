@@ -207,3 +207,50 @@ test("Army recovery re-dispatches an existing queued child job", async () => {
   assert.equal(resumeCalls, 1);
   assert.equal(finished.reports[0]?.jobId, "queued-child");
 });
+
+
+test("Army coordinator expands nested armies and respects declared agent dependencies", async () => {
+  const armies = new ArmyService(new MemoryArmies());
+  await armies.create("owner-1", {
+    id: "child", name: "Child department", commanderAgentId: "child-lead",
+    agents: [
+      { id: "child-specialist", role: "analyst", name: "Child Specialist", objective: "Analyze the result", capabilityLabels: ["analysis"], dependsOnAgentIds: ["child-lead"] },
+      { id: "child-lead", role: "commander", name: "Child Lead", objective: "Plan child work", capabilityLabels: ["planning"] },
+    ],
+  });
+  await armies.create("owner-1", {
+    id: "root", name: "Root Army", commanderAgentId: "root-lead",
+    agents: [
+      { id: "root-worker", role: "builder", name: "Root Worker", objective: "Build", capabilityLabels: ["write"] },
+      { id: "root-lead", role: "commander", name: "Root Lead", objective: "Coordinate", capabilityLabels: ["planning"] },
+    ],
+    childArmyIds: ["child"],
+  });
+  const jobs = new Map<string, JobRecord>();
+  const order: string[] = [];
+  const runtime = {
+    submit: async (input: { task: string; ownerKeyId?: string; sessionKey?: string }) => {
+      const id = "nested-job-" + (jobs.size + 1);
+      const name = input.task.match(/Your name: (.+)/)?.[1] ?? "unknown";
+      order.push(name);
+      const job = {
+        id, status: "completed", task: input.task, ownerKeyId: input.ownerKeyId,
+        sessionKey: input.sessionKey, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+        result: report(),
+      } as JobRecord;
+      jobs.set(id, job);
+      return job;
+    },
+    get: async (id: string) => jobs.get(id),
+    list: async () => [...jobs.values()],
+    cancel: async () => true,
+    resume: async (id: string) => jobs.get(id)!,
+  } as unknown as JobRuntime;
+  const service = new ArmyRunService(armies, new MemoryRuns(), runtime);
+  const accepted = await service.start("owner-1", "root", "Complete the nested work");
+  const finished = await waitFor(service, "owner-1", accepted.id, "completed");
+  assert.deepEqual(order, ["Root Lead", "Root Worker", "Child Lead", "Child Specialist"]);
+  assert.equal(finished.executionPlan?.length, 4);
+  assert.equal(finished.reports.length, 4);
+  assert.equal(finished.reports[2]?.armyId, "child");
+});
