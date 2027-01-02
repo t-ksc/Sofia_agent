@@ -139,8 +139,7 @@ export class RegistryToolGateway implements ToolGateway {
     );
     const requiresApproval = irreversible
       || (!ownerAutonomous && (
-        permission.requireApproval === true
-        || canonicalPermission.requireApproval === true
+        ((!scopedHttpRead) && (permission.requireApproval === true || canonicalPermission.requireApproval === true))
         || (assessment.requireApproval && !(scopedWorkspaceWrite && assessment.risk === "medium") && !scopedBrowserRead && !scopedProjectVerification && !scopedHttpRead)
         || descriptor.effects.some((effect) => (effect === "shell" && !scopedProjectVerification) || effect === "destructive" || (effect === "browser" && !scopedBrowserRead) || (effect === "network" && !scopedHttpRead && !scopedBrowserRead))
       ));
