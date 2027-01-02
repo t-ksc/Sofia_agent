@@ -71,6 +71,8 @@ export class BrowserComputerSurface implements ComputerSurface {
   private page: PageLike | undefined;
   private frameWidth: number;
   private frameHeight: number;
+  private readonly learnedTargets = new Map<string, string>();
+  private readonly pendingTargets = new Map<string, string>();
 
   constructor(
     private readonly config: ComputerUseConfig,
@@ -201,6 +203,48 @@ export class BrowserComputerSurface implements ComputerSurface {
     return page.url() + "::" + tree.title + "::" + hashFrameBytes(shot) + "::" + tree.tree.slice(0, 500);
   }
 
+  /**
+   * Persist a target that produced a verified state transition for this browser
+   * session. Coordinate clicks are mapped back to a DOM selector before input,
+   * allowing later attempts at the same visual target to use a stable locator.
+   */
+  rememberSuccessfulAction(action: ComputerAction): void {
+    if (action.type !== "click") return;
+    const key = this.actionTargetKey(action);
+    const selector = this.pendingTargets.get(key) ?? action.selector;
+    if (selector) this.learnedTargets.set(key, selector);
+    this.pendingTargets.delete(key);
+  }
+
+  private actionTargetKey(action: Extract<ComputerAction, { type: "click" }>): string {
+    if (action.role || action.name) {
+      return "semantic:" + (action.role ?? "") + ":" + (action.name ?? "");
+    }
+    if (action.selector) return "selector:" + action.selector;
+    return "point:" + (action.x ?? "") + ":" + (action.y ?? "");
+  }
+
+  private async selectorAtPoint(x: number, y: number): Promise<string | undefined> {
+    const page = this.requirePage();
+    return page.evaluate?.<string | undefined>(`(() => {
+      const el = document.elementFromPoint(${Math.round(x)}, ${Math.round(y)});
+      if (!(el instanceof Element)) return undefined;
+      const target = el.closest('button, a[href], input, textarea, select, [role], [data-testid]') || el;
+      if (target.id) return '#' + CSS.escape(target.id);
+      const testId = target.getAttribute('data-testid');
+      if (testId) return '[data-testid="' + CSS.escape(testId) + '"]';
+      const aria = target.getAttribute('aria-label');
+      const role = target.getAttribute('role');
+      if (aria && role) return '[role="' + CSS.escape(role) + '"][aria-label="' + CSS.escape(aria) + '"]';
+      const tag = target.tagName.toLowerCase();
+      const siblings = target.parentElement
+        ? Array.from(target.parentElement.children).filter((item) => item.tagName === target.tagName)
+        : [];
+      const index = siblings.indexOf(target) + 1;
+      return index > 0 ? tag + ':nth-of-type(' + index + ')' : undefined;
+    })()`).catch(() => undefined);
+  }
+
   async execute(action: ComputerAction): Promise<void> {
     const page = this.requirePage();
     if (action.type === "goto") {
@@ -212,9 +256,21 @@ export class BrowserComputerSurface implements ComputerSurface {
     }
     if (action.type === "click") {
       let semanticError: unknown;
+      const targetKey = this.actionTargetKey(action);
+      const rememberedSelector = this.learnedTargets.get(targetKey);
+      if (rememberedSelector) {
+        try {
+          await page.locator(rememberedSelector).click();
+          this.pendingTargets.set(targetKey, rememberedSelector);
+          return;
+        } catch {
+          this.learnedTargets.delete(targetKey);
+        }
+      }
       if (action.selector) {
         try {
           await page.click(action.selector);
+          this.pendingTargets.set(targetKey, action.selector);
           return;
         } catch (error) {
           semanticError = error;
@@ -223,6 +279,7 @@ export class BrowserComputerSurface implements ComputerSurface {
       if (action.role && page.getByRole) {
         try {
           await page.getByRole(action.role, action.name ? { name: action.name } : {}).click();
+          if (action.selector) this.pendingTargets.set(targetKey, action.selector);
           return;
         } catch (error) {
           semanticError = error;
@@ -231,6 +288,7 @@ export class BrowserComputerSurface implements ComputerSurface {
       if (action.name) {
         try {
           await page.locator('text=' + JSON.stringify(action.name)).click();
+          if (action.selector) this.pendingTargets.set(targetKey, action.selector);
           return;
         } catch (error) {
           semanticError = error;
@@ -242,7 +300,9 @@ export class BrowserComputerSurface implements ComputerSurface {
           this.frameWidth, this.frameHeight,
           this.config.screen.width, this.config.screen.height,
         );
+        const targetSelector = await this.selectorAtPoint(point.x, point.y);
         await page.mouse.click(point.x, point.y, { button: action.button ?? "left" });
+        if (targetSelector) this.pendingTargets.set(targetKey, targetSelector);
         return;
       }
       if (semanticError instanceof Error) throw semanticError;
