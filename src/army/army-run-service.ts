@@ -232,106 +232,147 @@ export class ArmyRunService {
     }
     if (this.active.has(runId)) return;
     this.active.add(runId);
-    let childToCancel: string | undefined;
+    const childIds = new Set<string>();
     try {
       let run = await this.repository.get(ownerId, runId);
       if (!run || terminal(run.status)) return;
       const plan = run.executionPlan ?? await this.buildExecutionPlan(ownerId, run.armySnapshot);
-      if (run.currentAgentIndex >= plan.length) {
-        await this.save(run, { status: "completed", currentJobId: undefined, executionPlan: plan });
-        return;
-      }
-      if (!run.executionPlan) run = await this.save(run, { executionPlan: plan, status: "running" });
-      else run = await this.save(run, { status: "running" });
+      if (plan.length > MAX_EXECUTION_MEMBERS) throw new Error("Expanded Army exceeds the execution limit.");
+      const completed = new Set<number>(run.completedMemberIndexes ?? []);
+      for (let i = 0; i < Math.min(run.currentAgentIndex, plan.length); i += 1) completed.add(i);
+      const activeJobs = new Map<number, string>(Object.entries(run.activeJobs ?? {}).map(([index, id]) => [Number(index), id]));
+      if (run.currentJobId && !activeJobs.has(run.currentAgentIndex)) activeJobs.set(run.currentAgentIndex, run.currentJobId);
+      run = await this.save(run, {
+        executionPlan: plan,
+        completedMemberIndexes: [...completed].sort((a, b) => a - b),
+        activeJobs: Object.fromEntries(activeJobs),
+        currentJobId: undefined,
+        status: "running",
+      });
 
-      while (run.currentAgentIndex < plan.length) {
+      while (completed.size < plan.length) {
         const latest = await this.repository.get(ownerId, runId);
-        if (!latest || terminal(latest.status)) return;
+        if (!latest || terminal(latest.status)) {
+          for (const id of activeJobs.values()) await this.jobs.cancel(id).catch(() => false);
+          return;
+        }
         run = latest;
-        const agentIndex = run.currentAgentIndex;
-        const member = plan[agentIndex];
-        if (!member) throw new Error("Army execution checkpoint references an unknown member.");
-        let child = run.currentJobId ? await this.jobs.get(run.currentJobId) : undefined;
-        let foundExistingChild = Boolean(child);
-        if (!child) {
-          const located = await this.findOrSubmitChild(ownerId, run, member, agentIndex);
-          child = located.job;
-          foundExistingChild = located.existing;
-          childToCancel = child.id;
-          const beforeAttach = await this.repository.get(ownerId, runId);
-          if (!beforeAttach || terminal(beforeAttach.status)) {
-            await this.jobs.cancel(child.id).catch(() => false);
+        let changed = false;
+
+        for (const [index, jobId] of [...activeJobs.entries()]) {
+          const member = plan[index];
+          if (!member) throw new Error("Army active-job checkpoint references an unknown member.");
+          let child = await this.jobs.get(jobId);
+          if (!child) {
+            const located = await this.findOrSubmitChild(ownerId, run, member, index);
+            child = located.job;
+            activeJobs.set(index, child.id);
+          }
+          childIds.add(child.id);
+          if (recovering && child.status === "queued") {
+            try { child = await this.jobs.resume(child.id); }
+            catch (error) {
+              if (!(error instanceof Error) || !error.message.includes("already running")) throw error;
+              child = await this.jobs.get(child.id) ?? child;
+            }
+          }
+          if (child.status === "completed" && child.result?.completed) {
+            if (!completed.has(index)) {
+              const report: ArmyMemberReport = {
+                armyId: member.armyId,
+                agentId: member.agentId,
+                agentName: member.agentName,
+                jobId: child.id,
+                summary: child.result.summary.slice(0, 8_000),
+                completedAt: new Date().toISOString(),
+              };
+              const current = await this.repository.get(ownerId, runId);
+              if (!current || terminal(current.status)) return;
+              run = await this.save(current, { reports: [...current.reports, report] });
+              completed.add(index);
+            }
+            activeJobs.delete(index);
+            changed = true;
+          } else if (child.status === "failed" || child.status === "cancelled" ||
+                     (child.status === "completed" && !child.result?.completed)) {
+            const current = await this.repository.get(ownerId, runId);
+            if (current && !terminal(current.status)) {
+              await this.save(current, {
+                status: child.status === "cancelled" ? "cancelled" : "failed",
+                activeJobs: Object.fromEntries(activeJobs),
+                currentJobId: child.id,
+                error: child.error ?? child.result?.summary ?? "Army member execution failed.",
+              });
+            }
+            for (const id of activeJobs.values()) if (id !== child.id) await this.jobs.cancel(id).catch(() => false);
             return;
           }
-          run = await this.save(beforeAttach, { currentJobId: child.id, status: "running" });
-        } else {
-          childToCancel = child.id;
-        }
-        if (recovering && foundExistingChild && child.status === "queued") {
-          try { child = await this.jobs.resume(child.id); }
-          catch (error) {
-            if (!(error instanceof Error) || !error.message.includes("already running")) throw error;
-            child = await this.jobs.get(child.id) ?? child;
-          }
         }
 
-        while (child.status === "queued" || child.status === "running") {
+        if (changed) {
           const current = await this.repository.get(ownerId, runId);
-          if (!current || terminal(current.status)) {
-            await this.jobs.cancel(child.id).catch(() => false);
-            return;
-          }
-          await sleep(POLL_INTERVAL_MS);
-          child = await this.jobs.get(child.id) ?? child;
+          if (!current || terminal(current.status)) return;
+          run = await this.save(current, {
+            completedMemberIndexes: [...completed].sort((a, b) => a - b),
+            activeJobs: Object.fromEntries(activeJobs),
+            currentAgentIndex: completed.size,
+            currentJobId: activeJobs.values().next().value,
+          });
+        }
+        if (completed.size >= plan.length) break;
+
+        const nextIndex = plan.findIndex((_member, index) => !completed.has(index));
+        const nextMember = plan[nextIndex];
+        if (!nextMember) throw new Error("Army plan contains an invalid checkpoint.");
+        const armyIndexes = plan.map((member, index) => ({ member, index }))
+          .filter(({ member }) => member.armyId === nextMember.armyId);
+        const commander = armyIndexes.find(({ member }) => member.isCommander);
+        const commanderDone = !commander || completed.has(commander.index);
+        const ready = armyIndexes.filter(({ member, index }) =>
+          !completed.has(index) && !activeJobs.has(index) &&
+          (commanderDone || member.isCommander) &&
+          (member.dependsOnAgentIds ?? []).every(dependency => {
+            const dependencyIndex = armyIndexes.find(({ member: candidate }) => candidate.agentId === dependency)?.index;
+            return dependencyIndex !== undefined && completed.has(dependencyIndex);
+          })
+        );
+        const launchable = commanderDone ? ready.filter(({ member }) => !member.isCommander) : ready.filter(({ member }) => member.isCommander);
+        for (const { member, index } of launchable.slice(0, Math.max(0, 4 - activeJobs.size))) {
+          const current = await this.repository.get(ownerId, runId);
+          if (!current || terminal(current.status)) return;
+          const located = await this.findOrSubmitChild(ownerId, current, member, index);
+          childIds.add(located.job.id);
+          activeJobs.set(index, located.job.id);
+          run = await this.save(current, {
+            activeJobs: Object.fromEntries(activeJobs),
+            currentAgentIndex: completed.size,
+            currentJobId: activeJobs.values().next().value,
+            completedMemberIndexes: [...completed].sort((a, b) => a - b),
+            status: "running",
+          });
         }
 
-        if (child.status === "failed" && child.snapshot) {
-          child = await this.jobs.resume(child.id);
+        if (activeJobs.size === 0 && completed.size < plan.length) {
+          throw new Error("Army scheduler found no runnable member; dependency graph may be invalid.");
         }
-        if (child.status === "cancelled") {
-          const current = await this.repository.get(ownerId, runId);
-          if (current && !terminal(current.status)) await this.save(current, { status: "cancelled", currentJobId: undefined });
-          return;
-        }
-        if (child.status !== "completed" || !child.result?.completed) {
-          const current = await this.repository.get(ownerId, runId);
-          if (current && !terminal(current.status)) {
-            await this.save(current, {
-              status: "failed",
-              currentJobId: child.id,
-              error: child.error ?? child.result?.summary ?? "Army member execution failed.",
-            });
-          }
-          return;
-        }
-
-        const report: ArmyMemberReport = {
-          armyId: member.armyId,
-          agentId: member.agentId,
-          agentName: member.agentName,
-          jobId: child.id,
-          summary: child.result.summary.slice(0, 8_000),
-          completedAt: new Date().toISOString(),
-        };
-        const current = await this.repository.get(ownerId, runId);
-        if (!current || terminal(current.status)) return;
-        run = await this.save(current, {
-          reports: [...current.reports, report],
-          currentAgentIndex: current.currentAgentIndex + 1,
-          currentJobId: undefined,
-          status: "running",
-        });
-        childToCancel = undefined;
+        await sleep(POLL_INTERVAL_MS);
       }
 
       const current = await this.repository.get(ownerId, runId);
-      if (current && !terminal(current.status)) await this.save(current, { status: "completed", currentJobId: undefined });
+      if (current && !terminal(current.status)) {
+        await this.save(current, {
+          status: "completed",
+          completedMemberIndexes: [...completed].sort((a, b) => a - b),
+          activeJobs: {},
+          currentAgentIndex: plan.length,
+          currentJobId: undefined,
+        });
+      }
     } catch (error) {
       const current = await this.repository.get(ownerId, runId).catch(() => undefined);
-      if (current?.status === "cancelled" && childToCancel) {
-        await this.jobs.cancel(childToCancel).catch(() => false);
-      }
-      if (current && !terminal(current.status)) {
+      if (current?.status === "cancelled") {
+        for (const id of childIds) await this.jobs.cancel(id).catch(() => false);
+      } else if (current && !terminal(current.status)) {
         await this.save(current, {
           status: "failed",
           error: error instanceof Error ? error.message.slice(0, 2_000) : "Army execution failed.",
