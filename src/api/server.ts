@@ -20,7 +20,7 @@ import type { ChatImage } from "../models/types.js";
 import { currentRuntimeHealth } from "../watchdog/runtime-watchdog.js";
 import { getAssistantScheduler } from "../scheduler/runtime.js";
 import { handleAssistantChat } from "../scheduler/commands.js";
-import { AgentIdentityChallengeStore, createAgentIdentity, proveAgentIdentity, verifyAgentIdentityProof, type AgentIdentityProof } from "../security/agent-identity.js";
+import { AgentIdentityChallengeStore, createAgentIdentity, proveAgentIdentity, verifyAgentIdentityProof, type AgentIdentityProof, verifyAgentIdentity } from "../security/agent-identity.js";
 
 async function prepareApiMedia(input: AgentRunInput): Promise<{ task: string; context?: string; images?: ChatImage[] }> {
   const media = await ingestApiImages(input.images);
@@ -184,6 +184,9 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
         publicKey: identityPublicKey,
       })
     : undefined;
+  if (agentIdentity && identityPublicKey && !verifyAgentIdentity(agentIdentity, identityPublicKey, agentIdentity.agentId)) {
+    throw new Error("Sofia agent identity key pair failed self-verification.");
+  }
   const identityAudience = process.env.SOFIA_AGENT_IDENTITY_AUDIENCE?.trim() || "sofia-api";
   const identityChallenges = new AgentIdentityChallengeStore();
   const chatApprovals = config.chatApprovals;
