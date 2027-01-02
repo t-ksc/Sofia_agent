@@ -2130,6 +2130,48 @@ test("Brain emits a stopped recovery event and never replans across a permission
 });
 
 
+test("final browser evidence captures screenshots from read-only browser tools", async () => {
+  const tools = makeTools();
+  let screenshotCalls = 0;
+  tools.describe = (name) => {
+    if (name === "browser.goto") return { effects: ["browser", "read"] };
+    if (name === "browser.observe") return { effects: ["browser", "read"] };
+    if (name === "browser.screenshot") return { effects: ["browser", "read"] };
+    return undefined;
+  };
+  tools.execute = async (call) => {
+    if (call.tool === "browser.goto") return { ok: true, data: { url: "https://example.com/" }, evidenceId: "goto" };
+    if (call.tool === "browser.observe") return { ok: true, data: { url: "https://example.com/", title: "Example Domain" }, evidenceId: "observe" };
+    if (call.tool === "browser.screenshot") {
+      screenshotCalls += 1;
+      return { ok: true, data: { imageBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l2sAAAAASUVORK5CYII=" }, evidenceId: "screenshot" };
+    }
+    return { ok: false, data: null, evidenceId: "unknown", error: { category: "tool_error", message: "unknown" } };
+  };
+  const brain = createSofiaBrain({
+    dependencies: { reasoner: makeReasoner(), tools, allowShell: false, allowNetwork: true },
+    limits: { maxSteps: 4, maxToolCalls: 10, maxReplans: 0, maxModelCalls: 4, maxTokens: 1000, maxContextTokens: 500, maxOutputTokens: 100, timeoutMs: 5000 },
+  });
+  const report = await brain.run({
+    task: "Open the example website",
+    plan: {
+      strategy: "initial",
+      reason: "Navigate and verify the current page.",
+      steps: [{ id: "goto-example", objective: "Open example.com", dependencies: [], call: { tool: "browser.goto", input: { url: "https://example.com/" } } }],
+    },
+    acceptanceCriteria: [{
+      id: "page-open",
+      description: "The browser is on example.com",
+      probe: { tool: "browser.observe", input: {} },
+      evaluate(data) {
+        return { passed: !!data && typeof data === "object" && (data as { url?: string }).url === "https://example.com/", detail: "Browser URL matches requested destination." };
+      },
+    }],
+  });
+  assert.equal(report.completed, true, report.summary);
+  assert.equal(screenshotCalls, 1, "final evidence capture should allow read-only browser screenshot effects");
+});
+
 test("final browser evidence never invokes a screenshot tool classified as mutating", async () => {
   const tools = makeTools();
   const target = "https://example.com/";
