@@ -179,11 +179,12 @@ export function createDiscordMessageHandler(options: DiscordMessageHandlerOption
           announce: async (text) => {
             await options.sender.sendMessage(message.channelId, text, undefined, message.id);
           },
-          announceImage: async (caption, bytes) => {
+          announceImage: async (caption, bytes, mimeType = "image/png") => {
             if (options.sender.sendPayload) {
+              const isJpeg = mimeType === "image/jpeg";
               await options.sender.sendPayload(message.channelId, {
                 content: caption,
-                files: [{ filename: "sofia-guide.png", contentType: "image/png", bytes }],
+                files: [{ filename: isJpeg ? "sofia-screen.jpg" : "sofia-screen.png", contentType: mimeType, bytes }],
               });
               return;
             }
