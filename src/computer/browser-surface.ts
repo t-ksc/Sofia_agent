@@ -152,7 +152,7 @@ export class BrowserComputerSurface implements ComputerSurface {
   }
 
   async capture(options?: { maxWidth?: number; quality?: number }): Promise<ComputerFrame> {
-    const page = this.requirePage();
+    const page = await this.activateLatestPage();
     const quality = options?.quality ?? this.config.jpegQuality;
     const bytes = await page.screenshot({ type: "jpeg", quality, fullPage: false });
     this.frameWidth = this.config.screen.width;
@@ -171,7 +171,7 @@ export class BrowserComputerSurface implements ComputerSurface {
   }
 
   async capturePng(): Promise<ComputerFrame> {
-    const page = this.requirePage();
+    const page = await this.activateLatestPage();
     const bytes = await page.screenshot({ type: "png", fullPage: false });
     this.frameWidth = this.config.screen.width;
     this.frameHeight = this.config.screen.height;
@@ -253,8 +253,10 @@ export class BrowserComputerSurface implements ComputerSurface {
   }
 
   async fingerprint(): Promise<string> {
-    const page = this.requirePage();
     const tree = await this.observeTree();
+    // observeTree may activate a newly opened popup; read the screenshot from
+    // the same selected page after that activation to avoid mixed-tab evidence.
+    const page = this.requirePage();
     const shot = await page.screenshot({ type: "jpeg", quality: 30 });
     return page.url() + "::" + tree.title + "::" + hashFrameBytes(shot) + "::" + tree.tree.slice(0, 500);
   }
