@@ -1962,6 +1962,20 @@ export class SofiaBrain {
             await checkpointState(currentPlan);
           }
 
+          // Permission and policy denials are hard boundaries, never planner-recovery hints.
+          if (
+            (error instanceof RecoverableFailure && error.category === "permission_error") ||
+            isPolicyBlockedFailure(error)
+          ) {
+            this.emit({
+              type: "brain.recovery.stopped",
+              category: "permission_error",
+              recoveryStrategy: "respect_permission_boundary",
+              recoveryOutcome: "stopped",
+            });
+            throw new Stop("Recovery stopped at a permission or safety boundary.");
+          }
+
           this.move("diagnosing");
           const diagnosis = this.diagnose(error);
           if (this.dependencies.evolution && this.activeSkillId) {
