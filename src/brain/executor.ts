@@ -1016,12 +1016,33 @@ export class SofiaBrain {
       );
       const data = observed.data && typeof observed.data === "object" ? observed.data as Record<string, unknown> : undefined;
       const url = typeof data?.url === "string" ? data.url : undefined;
-      // A selector disappearing or generic search-like text is not proof that
-      // the requested action succeeded. Only a real URL transition can
-      // reconcile a timed-out low-risk click/search; acceptance criteria still
-      // verify the task's actual postcondition.
       const navigated = Boolean(url && this.lastBrowserUrl && url !== this.lastBrowserUrl);
-      if (observed.ok && observed.evidenceId && navigated) {
+
+      // SPA actions often update the page without changing its URL. Reconcile
+      // those only when a previously observed page had meaningful content and
+      // the fresh read shows a content/title transition. A missing selector by
+      // itself is deliberately not accepted as proof.
+      const previous = [...this.observations].reverse().find(
+        (item) => item.ok && item.tool.startsWith("browser.") && item.preview.trim(),
+      );
+      let pageStateChanged = false;
+      if (previous && data) {
+        try {
+          const before = JSON.parse(previous.preview) as Record<string, unknown>;
+          const beforeContent = typeof before.content === "string" ? before.content.trim() : "";
+          const afterContent = typeof data.content === "string" ? data.content.trim() : "";
+          const beforeTitle = typeof before.title === "string" ? before.title.trim() : "";
+          const afterTitle = typeof data.title === "string" ? data.title.trim() : "";
+          pageStateChanged = Boolean(
+            (beforeContent && afterContent && beforeContent !== afterContent) ||
+            (beforeTitle && afterTitle && beforeTitle !== afterTitle),
+          );
+        } catch {
+          // Unparseable or compacted evidence cannot establish a page transition.
+        }
+      }
+
+      if (observed.ok && observed.evidenceId && (navigated || pageStateChanged)) {
         if (url) this.lastBrowserUrl = url;
         return {
           ok: true,
