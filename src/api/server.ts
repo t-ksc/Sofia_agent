@@ -408,7 +408,28 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
           return json(res, 200, { identity: agentIdentity, audience: identityAudience }, origin, config);
         }
         const challenge = identityChallenges.issue();
-        return json(res, 200, { identity: agentIdentity, audience: identityAudience, challenge }, origin, config);
+        return json(res, 200, { identity: agentIdentity, audience: identityAudience + ":" + auth.keyId, challenge }, origin, config);
+      }
+
+      if (req.method === "POST" && req.url === "/v1/identity/proof") {
+        if (!auth.scopes.includes("agent:read") && !auth.scopes.includes("agent:run")) {
+          return json(res, 403, { error: "forbidden", requiredScope: "agent:read" }, origin, config);
+        }
+        if (!agentIdentity || !identityPrivateKey) return json(res, 503, { error: "agent_identity_not_configured" }, origin, config);
+        const raw = await body(req, maxBytes);
+        const audience = raw && typeof raw === "object" ? (raw as { audience?: unknown }).audience : undefined;
+        const challenge = raw && typeof raw === "object" ? (raw as { challenge?: unknown }).challenge : undefined;
+        if (typeof audience !== "string" || !audience.trim() || audience.length > 256 ||
+            typeof challenge !== "string" || challenge.length < 16 || challenge.length > 512) {
+          return json(res, 400, { error: "valid_audience_and_challenge_required" }, origin, config);
+        }
+        const proof = proveAgentIdentity({
+          identity: agentIdentity,
+          privateKey: identityPrivateKey,
+          audience,
+          challenge,
+        });
+        return json(res, 200, { proof }, origin, config);
       }
 
       if (req.method === "POST" && req.url === "/v1/identity/verify") {
@@ -422,7 +443,7 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
         const verified = verifyAgentIdentityProof({
           proof,
           identity: agentIdentity,
-          audience: identityAudience,
+          audience: identityAudience + ":" + auth.keyId,
           challengeStore: identityChallenges,
         });
         return json(res, verified ? 200 : 401, { verified }, origin, config);
