@@ -26,6 +26,7 @@ import {
   STEP_OUTPUT_REFERENCE_SYNTAX,
 } from "./step-output.js";
 import { isCodingTask, isProjectVerificationTool } from "./task-kind.js";
+import { hasFormSubmissionConfirmation, isFormSubmissionBrowserCall } from "./form-submission-evidence.js";
 import { chooseFinalAnswer, fallbackAnswerFromObservations, prefersThai } from "./action-answer.js";
 import { isBlockedObservationPreview } from "../browser/challenge.js";
 import { fallbackSearchUrls, isSearchTask } from "../browser/search-fallback.js";
@@ -1042,7 +1043,12 @@ export class SofiaBrain {
         }
       }
 
-      if (observed.ok && observed.evidenceId && (navigated || pageStateChanged)) {
+      // A form submit may complete without navigation or a title change. Accept it
+      // only when the fresh page contains an explicit submission receipt; never
+      // infer success from a missing button or a transport timeout alone.
+      const confirmedFormSubmission = isFormSubmissionBrowserCall(step.call.tool, step.call.input) &&
+        hasFormSubmissionConfirmation(data);
+      if (observed.ok && observed.evidenceId && (navigated || pageStateChanged || confirmedFormSubmission)) {
         if (url) this.lastBrowserUrl = url;
         return {
           ok: true,
