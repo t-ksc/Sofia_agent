@@ -129,8 +129,9 @@ export class BrowserComputerSurface implements ComputerSurface {
   }
 
   private async activateLatestPage(): Promise<PageLike> {
-    const candidates = (this.context?.pages?.() ?? this.pages).filter((page) => !page.isClosed?.());
-    for (const page of candidates) this.trackPage(page);
+    const candidates = (this.context?.pages?.() ?? this.pages).filter((candidate) => !candidate.isClosed?.());
+    for (const candidate of candidates) this.trackPage(candidate);
+    if (this.manualPageSelection && this.page && !this.page.isClosed?.()) return this.page;
     const latest = candidates[candidates.length - 1];
     if (latest && latest !== this.page) {
       this.page = latest;
@@ -244,7 +245,7 @@ export class BrowserComputerSurface implements ComputerSurface {
         url: candidate.url(),
         title: await candidate.title().catch(() => ""),
       })));
-      tree += "\\nOPEN TABS (newest page is active):\\n" + tabSummary
+      tree += "\\nOPEN TABS (zero-based indexes; active tab marked true):\\n" + tabSummary
         .map((tab) => JSON.stringify(tab)).join("\\n");
     }
     return { url: page.url(), title, tree: tree.slice(0, 12_000) };
@@ -319,6 +320,32 @@ export class BrowserComputerSurface implements ComputerSurface {
 
   async execute(action: ComputerAction): Promise<void> {
     const page = await this.activateLatestPage();
+    if (action.type === "tab_switch") {
+      const openPages = (this.context?.pages?.() ?? this.pages).filter((candidate) => !candidate.isClosed?.());
+      const target = openPages[action.index];
+      if (!target) throw new Error("Tab index " + action.index + " is not open.");
+      this.trackPage(target);
+      this.page = target;
+      this.manualPageSelection = true;
+      await target.bringToFront?.();
+      return;
+    }
+    if (action.type === "tab_close") {
+      const openPages = (this.context?.pages?.() ?? this.pages).filter((candidate) => !candidate.isClosed?.());
+      const index = action.index ?? openPages.indexOf(page);
+      const target = openPages[index];
+      if (!target) throw new Error("Tab index " + index + " is not open.");
+      if (openPages.length <= 1) throw new Error("Cannot close the last browser tab.");
+      const wasActive = target === this.page;
+      await target.close();
+      const remaining = (this.context?.pages?.() ?? this.pages).filter((candidate) => !candidate.isClosed?.());
+      if (wasActive) {
+        this.page = remaining[Math.min(index, remaining.length - 1)] ?? remaining[remaining.length - 1];
+        this.manualPageSelection = true;
+        await this.page?.bringToFront?.();
+      }
+      return;
+    }
     if (action.type === "goto") {
       await page.goto(action.url, { waitUntil: "domcontentloaded", timeout: 20_000 });
       return;
