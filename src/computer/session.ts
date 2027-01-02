@@ -121,6 +121,14 @@ export class LiveComputerSession {
     return this.info();
   }
 
+  async waitForFirstFrame(timeoutMs = 12_000): Promise<ComputerFrame | undefined> {
+    const deadline = Date.now() + timeoutMs;
+    while (!this.latestFrame && this.status === "running" && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    return this.latestFrame;
+  }
+
   steer(text: string): void {
     const trimmed = text.trim();
     if (!trimmed) return;
