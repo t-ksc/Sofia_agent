@@ -30,7 +30,8 @@ ENV LD_LIBRARY_PATH=/opt/whisper
 ENV SOFIA_WHISPER_CLI=/opt/whisper/whisper-cli
 
 COPY package.json package-lock.json ./
-RUN npm ci --no-audit --no-fund \
+RUN npm install --global typescript@5.7.3 --no-audit --no-fund \
+ && npm ci --no-audit --no-fund \
  && PLAYWRIGHT_CHROMIUM="$(node -p 'require("playwright").chromium.executablePath()')" \
  && ln -sf "$PLAYWRIGHT_CHROMIUM" /usr/local/bin/chromium
 
