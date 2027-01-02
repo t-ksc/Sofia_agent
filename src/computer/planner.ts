@@ -6,7 +6,7 @@ const SYSTEM_PROMPT = [
   "You are Sofia live computer-use. Return JSON only.",
   "Schema: {\"actions\":[...],\"done\":boolean,\"say\":string,\"guide\":[{\"instruction\":string,\"x\":number,\"y\":number,\"kind\":\"circle\"|\"arrow\"}]}",
   "Action types: click {x,y}|{selector}|{role,name}, type {text,selector?}, key {key}, scroll {dy}, drag {fromX,fromY,toX,toY}, wait {ms|selector|text}, goto {url}, launch {applicationId}.",
-  "Emit a batch of actions. Inspect INTERACTIVE CONTROLS first and prefer their selector or role/name; otherwise use coordinates from the current attached screenshot only.",
+  "Emit exactly ONE action per planning turn. Observe the result before choosing the next action; never chain clicks or submissions from a stale screenshot. Inspect INTERACTIVE CONTROLS first and prefer their selector or role/name; otherwise use coordinates from the current attached screenshot only.",
   "After every meaningful click, wait briefly and re-observe the page. Do not report success or set done=true until the requested visible state is confirmed.",
   "If a click does not change the page, re-check the current controls and choose a different target; never blindly repeat the same click.",
   "Never solve CAPTCHAs. Never invent credentials.",
@@ -40,7 +40,7 @@ export class ModelComputerPlanner implements ComputerPlanner {
             "Accessibility/DOM delta:\n" + (input.observation.treeDelta || input.observation.tree).slice(0, 6_000),
             input.observation.frameChanged ? "A new screen frame is attached." : "The screen frame is unchanged.",
           ].filter(Boolean).join("\n"),
-          ...(frame && input.observation.frameChanged
+          ...(frame
             ? { images: [{ mediaType: frame.mimeType, base64: Buffer.from(frame.bytes).toString("base64") }] }
             : {}),
         },
@@ -49,7 +49,8 @@ export class ModelComputerPlanner implements ComputerPlanner {
 
     const parsed = extractJsonObject(response.text || "{}");
     const record = parsed && typeof parsed === "object" ? parsed as Record<string, unknown> : {};
-    const actions = parseActionBatch(parsed, input.speed, this.batchSizeFor(input.speed));
+    // Closed-loop computer use: one action per observation avoids stale-screen coordinates.
+    const actions = parseActionBatch(parsed, input.speed, 1);
     const guide = Array.isArray(record.guide)
       ? record.guide.flatMap((item) => {
           if (!item || typeof item !== "object") return [];
