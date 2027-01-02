@@ -8,7 +8,7 @@ import type { DiscordGatewayTransport } from "../integrations/messaging/discord-
 import { parseDiscordVoiceCommand } from "./commands.js";
 import { loadDiscordVoiceRuntimeConfig, type DiscordVoiceRuntimeConfig } from "./config.js";
 import { loadDiscordVoiceLibraries, type DiscordVoiceLibraries } from "./load.js";
-import { OpenAiCompatibleSpeechToText, OpenAiCompatibleTextToSpeech } from "./openai-speech.js";
+import { createSpeechProviders, resolveDiscordSpeechRuntime } from "./providers.js";
 import { DiscordVoicePipeline, type VoiceTurnAgent } from "./pipeline.js";
 import {
   DiscordVoiceSession,
@@ -64,14 +64,17 @@ export async function createDiscordVoiceRuntime(options: DiscordVoiceRuntimeOpti
 
   let config: DiscordVoiceRuntimeConfig;
   try {
-    config = options.config ?? loadDiscordVoiceRuntimeConfig();
+    config = options.config ?? (await resolveDiscordSpeechRuntime()).config;
   } catch (error) {
     console.error("Discord voice disabled:", error instanceof Error ? error.message : "UnknownError");
     return disabledRuntime();
   }
 
-  const speechToText = options.speechToText ?? new OpenAiCompatibleSpeechToText(config.stt);
-  const textToSpeech = options.textToSpeech ?? new OpenAiCompatibleTextToSpeech(config.tts);
+  const providers = createSpeechProviders(config);
+  const speechToText = options.speechToText ?? providers.speechToText;
+  const textToSpeech = options.textToSpeech ?? providers.textToSpeech;
+  console.log("voice.stt.using " + (options.speechToText ? "custom" : providers.sttProvider));
+  console.log("voice.tts.using " + (options.textToSpeech ? "custom" : providers.ttsProvider));
   const sessions = new Map<string, DiscordVoiceSession>();
   const textChannels = new Map<string, string>();
   const decodeOpus = libraries ? createOpusDecoder(libraries.OpusScript) : undefined;

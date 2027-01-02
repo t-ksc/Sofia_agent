@@ -20,8 +20,8 @@ import { loadOwnerPrincipals, ownerFullAccessEnabled } from "../security/owner-a
 import { createDiscordVoiceRuntime, type DiscordVoiceRuntime } from "../voice/runtime.js";
 import { parseDiscordVoiceCommand } from "../voice/commands.js";
 import { registerDiscordVoiceCommands } from "../voice/register-commands.js";
-import { loadDiscordVoiceRuntimeConfig } from "../voice/config.js";
-import { logSpeechProbe, probeSpeechToText, probeTextToSpeech } from "../voice/probe.js";
+import { logSpeechProbe } from "../voice/probe.js";
+import { probeResolvedSpeech, resolveDiscordSpeechRuntime } from "../voice/providers.js";
 import type { DiscordGatewayTransport } from "../integrations/messaging/discord-gateway-transport.js";
 import { startAssistantScheduler, stopAssistantScheduler } from "../scheduler/runtime.js";
 import type { AssistantDestination } from "../scheduler/store.js";
@@ -258,9 +258,10 @@ if (discordConfigured) {
     }
   }
   try {
-    const speech = loadDiscordVoiceRuntimeConfig();
-    logSpeechProbe("stt", await probeSpeechToText(speech.stt));
-    logSpeechProbe("tts", await probeTextToSpeech(speech.tts));
+    const speech = await resolveDiscordSpeechRuntime();
+    const probes = await probeResolvedSpeech(speech);
+    logSpeechProbe("stt", probes.stt);
+    logSpeechProbe("tts", probes.tts);
   } catch {
     logSpeechProbe("stt", { available: false, status: 0 });
     logSpeechProbe("tts", { available: false, status: 0 });

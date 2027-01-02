@@ -13,6 +13,12 @@ export interface DiscordVoiceRuntimeConfig {
   minUtteranceMs: number;
   maxUtteranceMs: number;
   spokenWaitMs: number;
+  speechProvider?: "openai-compatible" | "huggingface";
+  hfToken?: string;
+  hfSttModel?: string;
+  hfTtsModel?: string;
+  hfSttLanguage?: string;
+  ttsFallback?: "edge" | "none";
   stt: SpeechProviderConfig;
   tts: SpeechProviderConfig & { voice: string };
 }
@@ -96,7 +102,45 @@ function resolveSpeechProvider(
   return { baseUrl: normalizeSpeechBaseUrl(baseUrl), apiKey, model };
 }
 
-export function loadDiscordVoiceRuntimeConfig(): DiscordVoiceRuntimeConfig {
+export function loadDiscordVoiceRuntimeConfig(options: {
+  speechProvider?: "openai-compatible" | "huggingface";
+} = {}): DiscordVoiceRuntimeConfig {
+  const hfToken = firstEnv("HF_TOKEN", "HUGGINGFACE_HUB_TOKEN", "HUGGING_FACE_HUB_TOKEN");
+  const requested = process.env.SOFIA_SPEECH_PROVIDER?.trim().toLowerCase();
+  const speechProvider = options.speechProvider
+    ?? (requested === "huggingface" || requested === "hf" ? "huggingface" : "openai-compatible");
+  const fallbackRaw = process.env.SOFIA_TTS_FALLBACK?.trim().toLowerCase();
+  const ttsFallback = fallbackRaw === "none" || fallbackRaw === "off" || fallbackRaw === "false"
+    ? "none"
+    : fallbackRaw === "edge" || speechProvider === "huggingface"
+      ? "edge"
+      : "none";
+  const hfSttModel = firstEnv("SOFIA_HF_STT_MODEL") || "openai/whisper-large-v3-turbo";
+  const hfTtsModel = firstEnv("SOFIA_HF_TTS_MODEL") || "facebook/mms-tts-tha";
+  const hfSttLanguage = firstEnv("SOFIA_HF_STT_LANGUAGE") || "th";
+  if (speechProvider === "huggingface" && !hfToken) {
+    throw new Error("HF_TOKEN is required when SOFIA_SPEECH_PROVIDER=huggingface.");
+  }
+  const openai = speechProvider === "huggingface"
+    ? {
+        stt: { baseUrl: "https://router.huggingface.co/v1", apiKey: hfToken, model: hfSttModel },
+        tts: {
+          baseUrl: "https://router.huggingface.co/v1",
+          apiKey: hfToken,
+          model: hfTtsModel,
+          voice: firstEnv("SOFIA_TTS_VOICE") || "th-TH-PremwadeeNeural",
+        },
+      }
+    : {
+        stt: resolveSpeechProvider("SOFIA_STT", "whisper-1"),
+        tts: (() => {
+          const tts = resolveSpeechProvider("SOFIA_TTS", "tts-1");
+          return {
+            ...tts,
+            voice: firstEnv("SOFIA_TTS_VOICE") || defaultFemaleTtsVoice(tts.baseUrl, tts.model),
+          };
+        })(),
+      };
   return {
     open: process.env.SOFIA_VOICE_OPEN?.trim().toLowerCase() === "true",
     autoLeave: process.env.SOFIA_VOICE_AUTO_LEAVE?.trim().toLowerCase() !== "false",
@@ -104,14 +148,14 @@ export function loadDiscordVoiceRuntimeConfig(): DiscordVoiceRuntimeConfig {
     minUtteranceMs: integerEnv("SOFIA_VOICE_MIN_UTTERANCE_MS", 400, 100, 5_000),
     maxUtteranceMs: integerEnv("SOFIA_VOICE_MAX_UTTERANCE_MS", 20_000, 1_000, 60_000),
     spokenWaitMs: integerEnv("SOFIA_VOICE_SPOKEN_WAIT_MS", 6_000, 500, 30_000),
-    stt: resolveSpeechProvider("SOFIA_STT", "whisper-1"),
-    tts: (() => {
-      const tts = resolveSpeechProvider("SOFIA_TTS", "tts-1");
-      return {
-        ...tts,
-        voice: firstEnv("SOFIA_TTS_VOICE") || defaultFemaleTtsVoice(tts.baseUrl, tts.model),
-      };
-    })(),
+    speechProvider,
+    hfToken,
+    hfSttModel,
+    hfTtsModel,
+    hfSttLanguage,
+    ttsFallback,
+    stt: openai.stt,
+    tts: openai.tts,
   };
 }
 

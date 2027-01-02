@@ -17,6 +17,10 @@ const names = [
   "OPENROUTER_API_KEY",
   "GEMINI_API_KEY",
   "ANTHROPIC_API_KEY",
+  "SOFIA_SPEECH_PROVIDER",
+  "HF_TOKEN",
+  "SOFIA_HF_STT_MODEL",
+  "SOFIA_TTS_FALLBACK",
 ];
 const original = Object.fromEntries(names.map((name) => [name, process.env[name]]));
 
@@ -39,4 +43,14 @@ test("defaults TTS to a female voice for the configured provider", () => {
   assert.equal(config.tts.voice, "nova");
   process.env.SOFIA_TTS_VOICE = "shimmer";
   assert.equal(loadDiscordVoiceRuntimeConfig().tts.voice, "shimmer");
+});
+
+test("loads Hugging Face speech settings from HF_TOKEN", () => {
+  process.env.SOFIA_SPEECH_PROVIDER = "huggingface";
+  process.env.HF_TOKEN = "hf-test-token";
+  const config = loadDiscordVoiceRuntimeConfig();
+  assert.equal(config.speechProvider, "huggingface");
+  assert.equal(config.hfSttModel, "openai/whisper-large-v3-turbo");
+  assert.equal(config.ttsFallback, "edge");
+  assert.equal(config.tts.voice, "th-TH-PremwadeeNeural");
 });

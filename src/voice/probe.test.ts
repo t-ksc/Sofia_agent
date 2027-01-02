@@ -28,4 +28,6 @@ test("STT and TTS probes report availability from cheap HTTP checks", async () =
   logSpeechProbe("stt", stt, (message) => logs.push(message));
   logSpeechProbe("tts", tts, (message) => logs.push(message));
   assert.deepEqual(logs, ["voice.stt.available true 400", "voice.tts.available false 404"]);
+  logSpeechProbe("stt", { available: true, status: 401, provider: "huggingface" }, (message) => logs.push(message));
+  assert.equal(logs.at(-1), "voice.stt.available true 401 provider=huggingface");
 });
