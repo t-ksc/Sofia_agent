@@ -92,8 +92,8 @@ test("rejects self-nesting and hierarchy cycles", async () => {
     () => service.create("owner", { ...input(), childArmyIds: ["army-1"] }),
     ArmyValidationError,
   );
-  await service.create("owner", { ...input(), id: "parent", childArmyIds: ["child"] });
   await service.create("owner", { ...input(), id: "child", childArmyIds: [] });
+  await service.create("owner", { ...input(), id: "parent", childArmyIds: ["child"] });
   await assert.rejects(
     () => service.update("owner", "child", { expectedVersion: 1, childArmyIds: ["parent"] }),
     ArmyValidationError,
