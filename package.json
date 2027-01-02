@@ -18,12 +18,16 @@
     "discord:register-command": "node scripts/register-discord-command.mjs"
   },
   "engines": {
-    "node": ">=22.5.0"
+    "node": ">=22.12.0"
   },
   "dependencies": {
+    "@discordjs/voice": "^0.19.2",
+    "libsodium-wrappers": "^0.9.0",
+    "opusscript": "^0.0.8",
     "playwright": "^1.55.0"
   },
   "devDependencies": {
+    "@types/libsodium-wrappers": "^0.7.14",
     "@types/node": "^22.0.0",
     "tsx": "^4.19.0",
     "typescript": "^5.7.0"

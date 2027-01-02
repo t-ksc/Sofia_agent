@@ -162,6 +162,7 @@ The Discord interaction adapter supports allowlisted slash commands for durable 
 - Browser screenshots from a Discord job are delivered as PNG attachments on the final channel reply.
 - Recent completed work can provide bounded, session-scoped context for the same user and channel; historical content is treated as untrusted input.
 - Restart recovery auto-resumes an interrupted job from its checkpoint when the in-flight steps are safe to replay, and notifies the configured channel with a short bilingual message. Non-idempotent submits stay blocked until `/resume`.
+- With Gateway enabled, `/join` or `เข้าห้องเสียง` lets Sofia join the caller's voice channel, listen, and speak. `/leave` or `ออกจากห้องเสียง` disconnects. Speech uses OpenAI-compatible STT/TTS endpoints.
 
 Discord is disabled unless its server-side configuration is supplied. Configure explicit user and channel ID allowlists, use HTTPS, keep the bot token/API key in a secret store, and use persistent storage for restart recovery. **CI does not replace a live Discord test.**
 

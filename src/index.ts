@@ -69,6 +69,9 @@ export type { SecurityAction, SecurityDecision, RiskLevel } from "./security/gua
 export type { SecurityAuditEvent, SecurityAuditSink } from "./security/audit.js";
 export { VoiceWorkflow } from "./voice/workflow.js";
 export type { VoiceAudioInput, VoiceAudioOutput, SpeechToTextProvider, TextToSpeechProvider, VoiceAgentReply, VoiceTurnResult, VoiceWorkflowOptions } from "./voice/workflow.js";
+export { parseDiscordVoiceCommand } from "./voice/commands.js";
+export { createDiscordVoiceRuntime } from "./voice/runtime.js";
+export { DiscordVoicePipeline } from "./voice/pipeline.js";
 
 export { createChatCommandHandler } from "./integrations/chat-adapter.js";
 export { FileChatMessageDeduplicator } from "./integrations/file-chat-deduplicator.js";
@@ -86,7 +89,7 @@ export { createDiscordAdapter } from "./integrations/messaging/discord.js";
 export type { DiscordTransport, VerifiedDiscordMessage } from "./integrations/messaging/discord.js";
 export { createDiscordInteractionTransport } from "./integrations/messaging/discord-interaction-transport.js";
 export { createDiscordGatewayTransport } from "./integrations/messaging/discord-gateway-transport.js";
-export type { DiscordGatewayTransportOptions } from "./integrations/messaging/discord-gateway-transport.js";
+export type { DiscordGatewayTransport, DiscordGatewayTransportOptions } from "./integrations/messaging/discord-gateway-transport.js";
 export type { DiscordInteractionTransport, DiscordInteractionTransportOptions, DiscordInteractionRequest, DiscordInteractionResult } from "./integrations/messaging/discord-interaction-transport.js";
 export { handleDiscordInteractionHttpRequest } from "./integrations/messaging/discord-http-route.js";
 export { createMessagingAccessCheck, createSofiaMessagingHandler } from "./integrations/messaging/sofia-handler.js";

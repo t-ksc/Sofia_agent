@@ -11,6 +11,7 @@ export interface VerifiedDiscordMessage {
   author: { id: string; username?: string; bot?: boolean };
   content: string;
   createdAt: number;
+  guildId?: string;
   attachments?: Array<{ id: string; filename?: string; contentType?: string; sizeBytes?: number; url?: string }>;
   referencedAttachments?: Array<{ id: string; filename?: string; contentType?: string; sizeBytes?: number; url?: string }>;
   /** Present only for verified Discord message-component interactions such as approval buttons. */

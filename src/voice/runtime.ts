@@ -1,0 +1,323 @@
+import type { JobRuntime } from "../brain/job-runtime.js";
+import type { ConversationMemoryService } from "../memory/service.js";
+import { conversationMemoryKey } from "../memory/conversation-key.js";
+import { messagingSessionKey } from "../integrations/messaging/session-key.js";
+import { waitForDiscordTask } from "../integrations/messaging/discord-durable-job.js";
+import type { VerifiedDiscordMessage } from "../integrations/messaging/discord.js";
+import type { DiscordGatewayTransport } from "../integrations/messaging/discord-gateway-transport.js";
+import { parseDiscordVoiceCommand } from "./commands.js";
+import { loadDiscordVoiceRuntimeConfig, type DiscordVoiceRuntimeConfig } from "./config.js";
+import { loadDiscordVoiceLibraries, type DiscordVoiceLibraries } from "./load.js";
+import { OpenAiCompatibleSpeechToText, OpenAiCompatibleTextToSpeech } from "./openai-speech.js";
+import { DiscordVoicePipeline, type VoiceTurnAgent } from "./pipeline.js";
+import {
+  DiscordVoiceSession,
+  createDiscordVoiceConnectionIo,
+  createOpusDecoder,
+  type DiscordVoiceSessionIo,
+} from "./session.js";
+import { VOICE_SPOKEN_STYLE_CONTEXT, looksLikeThai, normalizeSofiaSpokenThai, toSpokenReply, voiceJoinNotice, voiceLeaveNotice } from "./spoken.js";
+import type { SpeechToTextProvider, TextToSpeechProvider } from "./workflow.js";
+
+export interface DiscordVoiceSender {
+  sendMessage(channelId: string, text: string, replyToMessageId?: string, interactionId?: string): Promise<{ messageId: string }>;
+}
+
+export interface DiscordVoiceRuntimeOptions {
+  gateway: DiscordGatewayTransport;
+  jobRuntime: JobRuntime;
+  sender: DiscordVoiceSender;
+  allowedUserIds: ReadonlySet<string>;
+  allowedChannelIds: ReadonlySet<string>;
+  signal: AbortSignal;
+  conversationMemory?: ConversationMemoryService;
+  approvalBroker?: { bindJob(input: { jobId: string; userId: string; channelId: string; principalId: string }): void; unbindJob(jobId: string): void };
+  config?: DiscordVoiceRuntimeConfig;
+  speechToText?: SpeechToTextProvider;
+  textToSpeech?: TextToSpeechProvider;
+  libraries?: DiscordVoiceLibraries;
+  connectVoice?: (input: {
+    guildId: string;
+    channelId: string;
+    adapterCreator: ReturnType<DiscordGatewayTransport["createVoiceAdapterCreator"]>;
+  }) => Promise<DiscordVoiceSessionIo & { subscribe?(userId: string, onOpus: (packet: Uint8Array) => void): void }>;
+  onError?: (error: unknown) => void;
+}
+
+export interface DiscordVoiceRuntime {
+  enabled: boolean;
+  handleMessage(message: VerifiedDiscordMessage): Promise<boolean>;
+  isSessionActive(guildId: string): boolean;
+  stop(): Promise<void>;
+}
+
+export async function createDiscordVoiceRuntime(options: DiscordVoiceRuntimeOptions): Promise<DiscordVoiceRuntime> {
+  let libraries: DiscordVoiceLibraries | undefined = options.libraries;
+  if (!libraries && !options.connectVoice) {
+    try {
+      libraries = await loadDiscordVoiceLibraries();
+    } catch (error) {
+      console.error("Discord voice disabled:", error instanceof Error ? error.name : "UnknownError");
+      return disabledRuntime();
+    }
+  }
+
+  let config: DiscordVoiceRuntimeConfig;
+  try {
+    config = options.config ?? loadDiscordVoiceRuntimeConfig();
+  } catch (error) {
+    console.error("Discord voice disabled:", error instanceof Error ? error.message : "UnknownError");
+    return disabledRuntime();
+  }
+
+  const speechToText = options.speechToText ?? new OpenAiCompatibleSpeechToText(config.stt);
+  const textToSpeech = options.textToSpeech ?? new OpenAiCompatibleTextToSpeech(config.tts);
+  const sessions = new Map<string, DiscordVoiceSession>();
+  const textChannels = new Map<string, string>();
+  const decodeOpus = libraries ? createOpusDecoder(libraries.OpusScript) : undefined;
+
+  const stopListening = options.gateway.onVoiceDispatch((event, data) => {
+    if (event !== "VOICE_STATE_UPDATE") return;
+    const guildId = typeof data?.guild_id === "string" ? data.guild_id : "";
+    const session = sessions.get(guildId);
+    if (!session || !config.autoLeave) return;
+    const members = options.gateway.listVoiceMembers(guildId, session.voiceChannelId)
+      .filter((userId) => userId !== options.gateway.getBotUserId());
+    if (members.length === 0) {
+      session.close();
+      sessions.delete(guildId);
+    }
+  });
+
+  function canListen(userId: string): boolean {
+    return config.open || options.allowedUserIds.has(userId);
+  }
+
+  function resolveGuildId(message: VerifiedDiscordMessage): string | undefined {
+    if (message.guildId) return message.guildId;
+    return options.gateway.findGuildIdForUser(message.author.id);
+  }
+
+  function createAgent(message: { userId: string; channelId: string; guildId?: string }): VoiceTurnAgent {
+    return {
+      async reply(transcript, signal) {
+        const principalId = "discord:" + message.userId;
+        const memoryKey = conversationMemoryKey({
+          platform: "discord",
+          tenantId: principalId,
+          userId: message.userId,
+          channelId: message.channelId,
+          conversationId: message.channelId,
+          ...(message.guildId ? { guildId: message.guildId } : {}),
+        });
+        const sessionKey = messagingSessionKey({
+          platform: "discord",
+          userId: message.userId,
+          channelId: message.channelId,
+          conversationId: message.channelId,
+        });
+        const durableMemory = options.conversationMemory?.enabled
+          ? await options.conversationMemory.buildContext({
+              conversationKey: memoryKey,
+              principalId,
+              platform: "discord",
+              task: transcript,
+            })
+          : "";
+        if (options.conversationMemory?.enabled) {
+          await options.conversationMemory.recordUserTurn({
+            conversationKey: memoryKey,
+            platform: "discord",
+            principalId,
+            text: transcript,
+          });
+        }
+        const job = await options.jobRuntime.submit({
+          task: transcript,
+          principalId,
+          ownerKeyId: principalId,
+          notificationChannelId: message.channelId,
+          sessionKey,
+          sessionTask: transcript,
+          context: [VOICE_SPOKEN_STYLE_CONTEXT, durableMemory].filter(Boolean).join("\n\n"),
+        });
+        options.approvalBroker?.bindJob({
+          jobId: job.id,
+          userId: message.userId,
+          channelId: message.channelId,
+          principalId,
+        });
+        const result = await waitForDiscordTask({ id: job.id, runtime: options.jobRuntime }, { signal, pollIntervalMs: 400 });
+        options.approvalBroker?.unbindJob(job.id);
+        if (options.conversationMemory?.enabled) {
+          await options.conversationMemory.recordAssistantTurn({
+            conversationKey: memoryKey,
+            platform: "discord",
+            principalId,
+            summary: result.summary,
+            jobId: job.id,
+          }).catch(() => undefined);
+        }
+        await options.jobRuntime.markNotificationDelivered?.(job.id);
+        const detailText = normalizeSofiaSpokenThai(result.summary.trim() || "Sofia completed the task.");
+        return {
+          spokenText: toSpokenReply(detailText) || detailText,
+          detailText,
+          longRunning: false,
+        };
+      },
+    };
+  }
+
+  async function connectSession(guildId: string, voiceChannelId: string, textChannelId: string, userId: string): Promise<DiscordVoiceSession> {
+    const existing = sessions.get(guildId);
+    if (existing) {
+      existing.close();
+      sessions.delete(guildId);
+    }
+    const pipeline = new DiscordVoicePipeline({
+      speechToText,
+      textToSpeech,
+      agent: createAgent({ userId, channelId: textChannelId, guildId }),
+    });
+    const io = options.connectVoice
+      ? await options.connectVoice({
+          guildId,
+          channelId: voiceChannelId,
+          adapterCreator: options.gateway.createVoiceAdapterCreator(guildId),
+        })
+      : await connectLive(guildId, voiceChannelId);
+    const session = new DiscordVoiceSession({
+      guildId,
+      voiceChannelId,
+      textChannelId,
+      pipeline,
+      io,
+      silenceMs: config.silenceMs,
+      minUtteranceMs: config.minUtteranceMs,
+      maxUtteranceMs: config.maxUtteranceMs,
+      spokenWaitMs: config.spokenWaitMs,
+      canListenTo: canListen,
+      decodeOpus,
+      onDetail: async (text) => {
+        await options.sender.sendMessage(textChannelId, text.slice(0, 1_800));
+      },
+      onError: (error) => options.onError?.(error),
+    });
+    sessions.set(guildId, session);
+    textChannels.set(guildId, textChannelId);
+    attachReceiver(session, io);
+    return session;
+  }
+
+  async function connectLive(guildId: string, channelId: string) {
+    if (!libraries) throw new Error("Discord voice libraries are unavailable.");
+    const connection = libraries.voice.joinVoiceChannel({
+      channelId,
+      guildId,
+      adapterCreator: options.gateway.createVoiceAdapterCreator(guildId),
+      selfDeaf: false,
+      selfMute: false,
+    });
+    await libraries.voice.entersState(connection, libraries.voice.VoiceConnectionStatus.Ready, 15_000);
+    connection.receiver.speaking.on("start", (userId) => {
+      const session = sessions.get(guildId);
+      if (!session || !canListen(userId)) return;
+      session.bargeIn();
+    });
+    return createDiscordVoiceConnectionIo(libraries, connection);
+  }
+
+  function attachReceiver(
+    session: DiscordVoiceSession,
+    io: DiscordVoiceSessionIo & { subscribe?(userId: string, onOpus: (packet: Uint8Array) => void): void },
+  ): void {
+    const seen = new Set<string>();
+    const ensure = (userId: string) => {
+      if (seen.has(userId) || !io.subscribe) return;
+      seen.add(userId);
+      io.subscribe(userId, (packet) => session.handleOpus(userId, packet));
+    };
+    for (const userId of options.gateway.listVoiceMembers(session.guildId, session.voiceChannelId)) {
+      if (userId !== options.gateway.getBotUserId()) ensure(userId);
+    }
+    options.gateway.onVoiceDispatch((event, data) => {
+      if (event !== "VOICE_STATE_UPDATE" || data?.guild_id !== session.guildId) return;
+      if (typeof data.user_id === "string" && data.channel_id === session.voiceChannelId) ensure(data.user_id);
+    });
+  }
+
+  async function handleJoin(message: VerifiedDiscordMessage): Promise<void> {
+    const thai = looksLikeThai(message.content) || !/[A-Za-z]/.test(message.content);
+    const guildId = resolveGuildId(message);
+    if (!guildId) {
+      await options.sender.sendMessage(message.channelId, "Join a server voice channel first, then ask Sofia to join. / เข้าห้องเสียงในเซิร์ฟเวอร์ก่อน แล้วค่อยเรียก Sofia", undefined, message.id);
+      return;
+    }
+    const voiceChannelId = options.gateway.getUserVoiceChannelId(guildId, message.author.id);
+    if (!voiceChannelId) {
+      await options.sender.sendMessage(message.channelId, "Join a voice channel first, then use /join. / เข้าห้องเสียงก่อน แล้วใช้ /join หรือพิมพ์ เข้าห้องเสียง", undefined, message.id);
+      return;
+    }
+    try {
+      const session = await connectSession(guildId, voiceChannelId, message.channelId, message.author.id);
+      await options.sender.sendMessage(message.channelId, voiceJoinNotice(thai), undefined, message.id);
+      await session.playNotice(voiceJoinNotice(thai)).catch(() => undefined);
+    } catch (error) {
+      options.onError?.(error);
+      await options.sender.sendMessage(message.channelId, "Sofia could not join that voice channel. Check Connect/Speak permissions and that Discord Gateway is enabled.", undefined, message.id);
+    }
+  }
+
+  async function handleLeave(message: VerifiedDiscordMessage): Promise<void> {
+    const guildId = resolveGuildId(message);
+    const session = guildId ? sessions.get(guildId) : [...sessions.values()][0];
+    if (!session) {
+      await options.sender.sendMessage(message.channelId, "Sofia is not in a voice channel. / Sofia ยังไม่ได้อยู่ในห้องเสียง", undefined, message.id);
+      return;
+    }
+    session.close();
+    sessions.delete(session.guildId);
+    await options.sender.sendMessage(message.channelId, voiceLeaveNotice(looksLikeThai(message.content) || !/[A-Za-z]/.test(message.content)), undefined, message.id);
+  }
+
+  return {
+    enabled: true,
+    isSessionActive(guildId) {
+      return sessions.has(guildId);
+    },
+    async handleMessage(message) {
+      const command = parseDiscordVoiceCommand(message.content);
+      if (command === "join") {
+        await handleJoin(message);
+        return true;
+      }
+      if (command === "leave") {
+        await handleLeave(message);
+        return true;
+      }
+      const guildId = resolveGuildId(message);
+      const session = guildId ? sessions.get(guildId) : undefined;
+      if (!session || !canListen(message.author.id)) return false;
+      if (!message.content.trim() || message.content.trim().startsWith("/")) return false;
+      const reply = await session.handleTextTurn(message.author.id, message.content.trim());
+      if (reply) await options.sender.sendMessage(message.channelId, reply.slice(0, 1_800), undefined, message.id);
+      return true;
+    },
+    async stop() {
+      stopListening();
+      for (const session of sessions.values()) session.close();
+      sessions.clear();
+    },
+  };
+}
+
+function disabledRuntime(): DiscordVoiceRuntime {
+  return {
+    enabled: false,
+    async handleMessage() { return false; },
+    isSessionActive() { return false; },
+    async stop() {},
+  };
+}
+
