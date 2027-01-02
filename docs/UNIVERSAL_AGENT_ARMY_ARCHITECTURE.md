@@ -79,7 +79,7 @@ Rattle is currently a research preview. The upstream project says it is not secu
 - [ ] Shared transactional persistence and worker fencing before multiple Railway replicas.
 - [ ] Full load, failure-injection, tenant-isolation, and production acceptance tests.
 
-The current TypeScript coordinator executes member jobs sequentially and is bounded to 1,000 expanded members per run and four parent runs per process. This is a safe integration milestone, not a claim of parallel or horizontally scalable execution.
+The TypeScript coordinator runs up to four independent members concurrently within the earliest unfinished Army, while enforcing commander-first execution, same-Army dependency barriers, and nested-Army phase barriers. It is bounded to 1,000 expanded members per run and four parent runs per process. This remains single-process filesystem coordination; it is not horizontally scalable and is not yet the authoritative Rust runtime.
 
 ## Delivery phases
 
