@@ -144,6 +144,8 @@ export class LiveComputerSession {
       }
 
       let consecutiveEmptyPlans = 0;
+      let consecutivePlannerFailures = 0;
+      const repeatedActionFailures = new Map<string, number>();
       while (!this.abort.signal.aborted && this.metrics.steps < this.options.config.maxSteps) {
         await this.waitIfPaused();
         if (this.abort.signal.aborted) break;
@@ -164,15 +166,40 @@ export class LiveComputerSession {
           continue;
         }
         const steering = this.steering.splice(0, this.steering.length);
-        const plan = await this.options.planner.plan({
-          task: this.options.task,
-          steering,
-          observation,
-          speed: this.options.config.speed,
-          mode: this.options.mode,
-          signal: this.abort.signal,
-        });
-        this.metrics.modelCalls += 1;
+        let plan: Awaited<ReturnType<ComputerPlanner["plan"]>>;
+        try {
+          plan = await this.options.planner.plan({
+            task: this.options.task,
+            steering,
+            observation,
+            speed: this.options.config.speed,
+            mode: this.options.mode,
+            signal: this.abort.signal,
+          });
+          this.metrics.modelCalls += 1;
+          consecutivePlannerFailures = 0;
+        } catch (error) {
+          this.metrics.modelCalls += 1;
+          consecutivePlannerFailures += 1;
+          const message = error instanceof Error ? error.message : String(error);
+          const category = /json|parse|schema|format|response/i.test(message)
+            ? "invalid_model_output"
+            : /timeout|network|fetch|provider|rate.?limit/i.test(message)
+              ? "transient_model_failure"
+              : "planner_failure";
+          this.lastMessage = "Sofia กำลังวิเคราะห์ข้อผิดพลาดของโมเดลและขอแผนใหม่ค่ะ";
+          if (consecutivePlannerFailures >= 2) {
+            this.status = "failed";
+            this.lastMessage = "Sofia ขอแผนใหม่แล้วแต่โมเดลยังล้มเหลวซ้ำ จึงหยุดอย่างปลอดภัยค่ะ: " + message.slice(0, 500);
+            break;
+          }
+          this.steering.push(
+            "RECOVERY: Previous planner call failed (" + category + "): " + message.slice(0, 800) +
+            ". Re-read the latest screenshot and DOM observation. Return exactly one valid JSON action plan using the required schema. Do not repeat any action unless fresh evidence confirms it is still appropriate."
+          );
+          await this.options.onStatus?.(this);
+          continue;
+        }
         if (plan.say) this.lastMessage = plan.say;
 
         if (this.options.mode === "guide") {
@@ -205,6 +232,29 @@ export class LiveComputerSession {
           signal: this.abort.signal,
         });
         this.metrics.steps += executed.results.length;
+        const failedAction = executed.results.find((item) => !item.ok || !item.verified);
+        if (failedAction) {
+          const actionKey = JSON.stringify(failedAction.action);
+          const attempts = (repeatedActionFailures.get(actionKey) ?? 0) + 1;
+          repeatedActionFailures.set(actionKey, attempts);
+          const detail = failedAction.detail.slice(0, 800);
+          const kind = /not found|no element|strict mode|detached|not attached|selector/i.test(detail)
+            ? "stale_or_missing_element"
+            : /timeout|navigation|target closed|disconnected/i.test(detail)
+              ? "page_transition_or_timeout"
+              : /permission|denied|approval|captcha|bot/i.test(detail)
+                ? "permission_or_safety_boundary"
+                : "action_or_verification_failure";
+          this.steering.push(
+            "RECOVERY: The previous action failed (" + kind + ", attempt " + attempts + "): " + detail +
+            ". Do not repeat the same action blindly. Take a fresh screenshot and DOM observation, identify the intended control again, prefer a unique visible role/name or stable selector, and choose a different recovery action. If the state may already have changed, verify it before acting. If the failure is permission/safety related, stop rather than bypassing it."
+          );
+          if (attempts >= 3) {
+            this.status = "failed";
+            this.lastMessage = "Sofia พบความล้มเหลวซ้ำกับการกระทำเดิม 3 ครั้ง จึงหยุดเพื่อป้องกันการคลิกผิดหรือทำซ้ำค่ะ";
+            break;
+          }
+        }
         this.metrics.verifications += executed.results.filter((item) => item.verified).length;
         if (executed.captchaBlocked) {
           this.status = "paused";
