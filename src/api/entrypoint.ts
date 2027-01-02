@@ -52,7 +52,7 @@ const chatApprovals = new ChatApprovalBroker({
     : {}),
   autoApproveMode: ownerFullAccessEnabled() ? "owner" : process.env.SOFIA_BROWSER_AUTO_APPROVE,
   allowSensitiveAutoApprove: process.env.SOFIA_BROWSER_AUTO_APPROVE_SECRETS === "true",
-  ownerPrincipals: (process.env.SOFIA_BROWSER_OWNER_PRINCIPALS ?? "").split(",").map((value) => value.trim()).filter(Boolean),
+  ownerPrincipals: [...ownerPrincipalsFromEnv(), ...loadOwnerPrincipals()],
   onDeliveryError: (platform) => console.error("Chat approval prompt delivery failed:", platform),
 });
 const deps = await createSofiaAgentDependenciesWithSessions(workspace, chatApprovals.handler);
@@ -174,10 +174,7 @@ if (discordConfigured) {
   if (!deps.jobRuntime) throw new Error("Durable job runtime is unavailable.");
   const discordAllowedUserIds = new Set(discordUserIds);
   const discordAllowedChannelIds = new Set(discordChannelIds);
-  for (const userId of discordAllowedUserIds) {
-    chatApprovals.addOwnerPrincipal("discord:" + userId);
-    liveComputerOwners.add("discord:" + userId);
-  }
+  // Discord access allowlists authorize ordinary use only; owner grants come from explicit owner configuration.
   let discordSender = createDiscordReplySender(discordTransport);
   chatApprovals.registerAdapter(createDiscordApprovalAdapter(discordTransport));
   chatApprovals.setJobRuntime(deps.jobRuntime);
