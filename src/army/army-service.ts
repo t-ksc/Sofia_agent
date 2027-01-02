@@ -19,8 +19,8 @@ export interface ArmyLimits {
 }
 
 const DEFAULT_LIMITS: ArmyLimits = {
-  maxAgentsPerArmy: 100,
-  maxChildrenPerArmy: 25,
+  maxAgentsPerArmy: 10_000,
+  maxChildrenPerArmy: 10_000,
   maxNameLength: 120,
   maxDescriptionLength: 4_000,
   maxRoleLength: 80,
@@ -104,6 +104,49 @@ export class ArmyService {
     this.limits = { ...DEFAULT_LIMITS, ...limits };
   }
 
+  private async validateHierarchy(ownerId: string, candidate: ArmyDefinition): Promise<void> {
+    const definitions = await this.repository.list(ownerId);
+    const byId = new Map(definitions.map((army) => [army.id, army]));
+    byId.set(candidate.id, candidate);
+
+    for (const army of byId.values()) {
+      for (const childId of army.childArmyIds) {
+        if (childId === army.id) throw new ArmyValidationError("An army cannot contain itself.");
+        if (!byId.has(childId)) {
+          throw new ArmyValidationError("Child army " + childId + " does not exist for this owner.");
+        }
+      }
+    }
+
+    // Iterative three-colour DFS prevents recursive stack exhaustion on deeply
+    // nested user-defined hierarchies and rejects cycles before persistence.
+    const state = new Map<string, 0 | 1 | 2>();
+    for (const rootId of byId.keys()) {
+      if (state.get(rootId) === 2) continue;
+      const stack: Array<{ id: string; exiting: boolean }> = [{ id: rootId, exiting: false }];
+      while (stack.length) {
+        const frame = stack.pop()!;
+        if (frame.exiting) {
+          state.set(frame.id, 2);
+          continue;
+        }
+        const current = state.get(frame.id) ?? 0;
+        if (current === 1) throw new ArmyValidationError("Army hierarchy contains a cycle.");
+        if (current === 2) continue;
+        state.set(frame.id, 1);
+        stack.push({ id: frame.id, exiting: true });
+        const army = byId.get(frame.id);
+        if (!army) continue;
+        for (let index = army.childArmyIds.length - 1; index >= 0; index -= 1) {
+          const childId = army.childArmyIds[index]!;
+          const childState = state.get(childId) ?? 0;
+          if (childState === 1) throw new ArmyValidationError("Army hierarchy contains a cycle.");
+          if (childState === 0) stack.push({ id: childId, exiting: false });
+        }
+      }
+    }
+  }
+
   async create(ownerId: string, input: ArmyCreateInput): Promise<ArmyDefinition> {
     requiredText(ownerId, "Authenticated owner ID", 256);
     const now = new Date().toISOString();
@@ -121,6 +164,7 @@ export class ArmyService {
     };
     validateDefinition(army, this.limits);
     if (await this.repository.get(ownerId, army.id)) throw new ArmyConflictError("Army ID already exists for this owner.");
+    await this.validateHierarchy(ownerId, army);
     await this.repository.create(ownerId, army);
     return army;
   }
@@ -154,6 +198,7 @@ export class ArmyService {
       updatedAt: new Date().toISOString(),
     };
     validateDefinition(next, this.limits);
+    await this.validateHierarchy(ownerId, next);
     if (!(await this.repository.replace(ownerId, next, current.version))) {
       throw new ArmyConflictError("Army changed concurrently; reload before updating.");
     }
@@ -162,6 +207,8 @@ export class ArmyService {
 
   async archive(ownerId: string, armyId: ArmyId, expectedVersion: number): Promise<void> {
     requiredText(ownerId, "Authenticated owner ID", 256);
+    const parents = (await this.repository.list(ownerId)).filter((army) => army.id !== armyId && army.childArmyIds.includes(armyId));
+    if (parents.length) throw new ArmyValidationError("Army is referenced by an active parent and cannot be archived yet.");
     if (!(await this.repository.archive(ownerId, armyId, expectedVersion))) {
       throw new ArmyConflictError("Army not found or changed concurrently.");
     }
