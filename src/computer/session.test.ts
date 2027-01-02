@@ -5,7 +5,8 @@ import { MemoryComputerSurface } from "./memory-surface.js";
 import { ComputerOwnerGate } from "./owner.js";
 import { ScriptedComputerPlanner } from "./planner.js";
 import { LiveComputerRuntime } from "./runtime.js";
-import { LiveComputerSession } from "./session.js";
+import { diagnoseComputerFailure, LiveComputerSession } from "./session.js";
+import type { ComputerObservation } from "./types.js";
 
 function testConfig() {
   return {
@@ -107,12 +108,12 @@ test("failed browser action causes fresh evidence-driven planning instead of bli
   const info = await session.waitUntilSettled();
   assert.equal(info.status, "completed");
   assert.equal(steering.length, 2);
-  assert.match(steering[1]?.join(" ") ?? "", /stale_or_missing_element/);
-  assert.match(steering[1]?.join(" ") ?? "", /Do not repeat the same action blindly/);
+  assert.match(steering[1]?.join(" ") ?? "", /selector_mismatch/);
+  assert.match(steering[1]?.join(" ") ?? "", /Never replay the failed action without new evidence/);
   assert.equal(calls, 1);
   assert.equal(info.recoveryEvents?.length, 1);
-  assert.equal(info.recoveryEvents?.[0]?.category, "stale_or_missing_element");
-  assert.equal(info.recoveryEvents?.[0]?.strategy, "refresh_dom_and_relocate_target");
+  assert.equal(info.recoveryEvents?.[0]?.category, "selector_mismatch");
+  assert.equal(info.recoveryEvents?.[0]?.strategy, "refresh_dom_and_resolve_semantic_target");
 });
 
 test("a new owner task on an active channel steers instead of creating a second session", async () => {
@@ -198,4 +199,22 @@ test("CAPTCHA pauses automation but permits owner takeover and resume after manu
   const info = await session.waitUntilSettled();
   assert.equal(info.status, "completed");
   assert.equal(surface.state.clicks.length, 1);
+});
+
+
+test("computer failure diagnosis selects distinct recovery strategies", () => {
+  const observation: ComputerObservation = { title: "Example", tree: "button Continue", treeDelta: "", frameChanged: false };
+  const cases = [
+    ["No element found for selector #submit", { type: "click", selector: "#submit" } as const, "selector_mismatch", "refresh_dom_and_resolve_semantic_target"],
+    ["Navigation interrupted: document replaced", { type: "click", x: 10, y: 20 } as const, "page_changed", "wait_for_stable_page_and_reobserve"],
+    ["Provider returned 503 service unavailable", { type: "wait" } as const, "provider_outage", "backoff_and_switch_provider_or_model"],
+    ["Unknown tool transport protocol", { type: "click", x: 10, y: 20 } as const, "tool_failure", "switch_tool_or_reinitialize_surface"],
+    ["Verification failed: wrong result", { type: "click", x: 10, y: 20 } as const, "goal_mismatch", "compare_observed_state_with_acceptance_goal"],
+  ] as const;
+  for (const [detail, action, category, strategy] of cases) {
+    const diagnosis = diagnoseComputerFailure(detail, action, observation, "complete the requested task");
+    assert.equal(diagnosis.category, category);
+    assert.equal(diagnosis.strategy, strategy);
+    assert.ok(diagnosis.instruction.length > 20);
+  }
 });
