@@ -96,7 +96,7 @@ function headers(origin: string | undefined, config: SofiaApiConfig) {
     "cache-control": "no-store",
     ...(allowOrigin ? { "access-control-allow-origin": allowOrigin } : {}),
     "access-control-allow-headers": "authorization, content-type, idempotency-key",
-    "access-control-allow-methods": "GET, POST, DELETE, OPTIONS",
+    "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
     "access-control-expose-headers": "retry-after",
     vary: "Origin",
   };
