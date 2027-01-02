@@ -236,8 +236,12 @@ export class BrowserComputerSurface implements ComputerSurface {
         let selector = el.id ? '#' + CSS.escape(el.id) : '';
         if (!selector && el.getAttribute('data-testid')) selector = '[data-testid="' + el.getAttribute('data-testid') + '"]';
         if (!selector) {
-          const siblings = el.parentElement ? Array.from(el.parentElement.children).filter((item) => item.tagName === el.tagName) : [];
-          selector = el.tagName.toLowerCase() + ':nth-of-type(' + (siblings.indexOf(el) + 1) + ')';
+          const aria = el.getAttribute('aria-label');
+          const role = el.getAttribute('role') ||
+            (el.tagName === 'BUTTON' ? 'button' : el.tagName === 'A' ? 'link' : '');
+          if (aria && role) {
+            selector = '[role="' + CSS.escape(role) + '"][aria-label="' + CSS.escape(aria) + '"]';
+          }
         }
         return [{ tag: el.tagName.toLowerCase(), role, name, selector,
           x: Math.round(rect.x), y: Math.round(rect.y),
