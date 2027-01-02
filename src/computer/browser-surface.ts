@@ -80,7 +80,7 @@ export class BrowserComputerSurface implements ComputerSurface {
   private frameHeight: number;
   private readonly learnedTargets = new Map<string, string>();
   private readonly pendingTargets = new Map<string, string>();
-  private hydratedOrigin = "";
+  private hydratedOrigin = "";\n  private manualPageSelection = false;
 
   constructor(
     private readonly config: ComputerUseConfig,
@@ -125,7 +125,7 @@ export class BrowserComputerSurface implements ComputerSurface {
         if (popup) this.trackPage(popup, true);
       });
     }
-    if (activate || !this.page || this.page.isClosed?.()) this.page = page;
+    if (activate || !this.page || this.page.isClosed?.()) { this.page = page; this.manualPageSelection = false; }
   }
 
   private async activateLatestPage(): Promise<PageLike> {
