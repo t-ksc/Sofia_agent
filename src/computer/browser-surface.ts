@@ -1,5 +1,6 @@
 import { hashFrameBytes } from "./frame-diff.js";
 import type { ComputerUseConfig } from "./config.js";
+import type { ClickMemoryStore } from "./click-memory.js";
 import type { ComputerAction, ComputerFrame, ComputerSurface } from "./types.js";
 
 interface PlaywrightLike {
@@ -73,12 +74,14 @@ export class BrowserComputerSurface implements ComputerSurface {
   private frameHeight: number;
   private readonly learnedTargets = new Map<string, string>();
   private readonly pendingTargets = new Map<string, string>();
+  private hydratedOrigin = "";
 
   constructor(
     private readonly config: ComputerUseConfig,
     private readonly playwrightLoader: () => Promise<PlaywrightLike> = async () => {
       return await import("playwright") as unknown as PlaywrightLike;
     },
+    private readonly clickMemory?: ClickMemoryStore,
   ) {
     this.frameWidth = config.screen.width;
     this.frameHeight = config.screen.height;
@@ -208,12 +211,30 @@ export class BrowserComputerSurface implements ComputerSurface {
    * session. Coordinate clicks are mapped back to a DOM selector before input,
    * allowing later attempts at the same visual target to use a stable locator.
    */
-  rememberSuccessfulAction(action: ComputerAction): void {
+  async rememberSuccessfulAction(action: ComputerAction): Promise<void> {
     if (action.type !== "click") return;
     const key = this.actionTargetKey(action);
     const selector = this.pendingTargets.get(key) ?? action.selector;
-    if (selector) this.learnedTargets.set(key, selector);
+    if (selector) {
+      this.learnedTargets.set(key, selector);
+      const origin = this.currentOrigin();
+      if (origin) await this.clickMemory?.remember({ key, origin, selector });
+    }
     this.pendingTargets.delete(key);
+  }
+
+  private currentOrigin(): string {
+    try { return new URL(this.requirePage().url()).origin; } catch { return ""; }
+  }
+
+  private async hydrateClickMemory(): Promise<void> {
+    const origin = this.currentOrigin();
+    if (!origin || origin === this.hydratedOrigin) return;
+    this.hydratedOrigin = origin;
+    if (!this.clickMemory) return;
+    for (const target of await this.clickMemory.list(origin)) {
+      this.learnedTargets.set(target.key, target.selector);
+    }
   }
 
   private actionTargetKey(action: Extract<ComputerAction, { type: "click" }>): string {
@@ -255,6 +276,7 @@ export class BrowserComputerSurface implements ComputerSurface {
       return;
     }
     if (action.type === "click") {
+      await this.hydrateClickMemory();
       let semanticError: unknown;
       const targetKey = this.actionTargetKey(action);
       const rememberedSelector = this.learnedTargets.get(targetKey);
