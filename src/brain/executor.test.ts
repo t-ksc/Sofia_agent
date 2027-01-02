@@ -2044,3 +2044,42 @@ test("final browser evidence never invokes a screenshot tool classified as mutat
   assert.equal(report.completed, true, report.summary);
   assert.equal(screenshotCalls, 0, "a mutating screenshot adapter must not run during final evidence capture");
 });
+
+
+test("Brain does not evaluate data returned by a failed verification probe", async () => {
+  const tools = makeTools();
+  const execute = tools.execute.bind(tools);
+  tools.execute = async (call, context) => {
+    if (call.tool === "workspace.list_files") {
+      return {
+        ok: false,
+        outcome: "not_started",
+        data: ["hello.txt"],
+        evidenceId: "failed-probe-with-stale-data",
+        error: { category: "tool_error", message: "fresh observation failed" },
+      };
+    }
+    return execute(call, context);
+  };
+  let evaluatorCalls = 0;
+  const brain = createSofiaBrain({
+    dependencies: { reasoner: makeReasoner(), tools, allowShell: false, allowNetwork: false },
+    limits: { maxSteps: 4, maxToolCalls: 10, maxReplans: 0, maxModelCalls: 4, maxTokens: 1000, maxContextTokens: 500, maxOutputTokens: 100, timeoutMs: 5000 },
+  });
+  const report = await brain.run({
+    task: "Create hello.txt",
+    acceptanceCriteria: [{
+      id: "file-exists",
+      description: "hello.txt exists",
+      probe: { tool: "workspace.list_files", input: { path: "." } },
+      evaluate() {
+        evaluatorCalls += 1;
+        return { passed: true, detail: "stale data says file exists" };
+      },
+    }],
+  });
+  assert.equal(evaluatorCalls, 0, "failed probe data must not reach the evaluator");
+  assert.equal(report.completed, false);
+  assert.equal(report.verification[0]?.passed, false);
+  assert.match(report.verification[0]?.detail ?? "", /fresh observation failed/);
+});

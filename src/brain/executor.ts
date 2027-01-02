@@ -1170,16 +1170,47 @@ export class SofiaBrain {
         && isProjectVerificationTool(probe.tool)
         && /disabled by policy/i.test(result.error?.message ?? "")
         && !isCodingTask(this.activeTask, this.activeUnderstanding);
+
+      // A failed read must never be fed to a success evaluator: adapters may
+      // return partial/stale data on failure, and evaluators are not required
+      // to treat that data as trustworthy.
+      if (!result.ok && !disabledUnrequired) {
+        results.push({
+          criterionId: criterion.id,
+          passed: false,
+          detail: result.error?.message ?? "Verification probe failed",
+          evidenceIds: [result.evidenceId],
+          workspaceRevision: snapshot.revision,
+        });
+        this.emit({ type: "brain.verification.completed", passed: false });
+        return results;
+      }
+
+      if (disabledUnrequired) {
+        results.push({
+          criterionId: criterion.id,
+          passed: true,
+          detail: "Project verification is disabled by policy and is not required for this task.",
+          evidenceIds: [result.evidenceId],
+          workspaceRevision: snapshot.revision,
+        });
+        continue;
+      }
+
       const evaluated = criterion.evaluate(result.data);
+      if (
+        !evaluated ||
+        typeof evaluated.passed !== "boolean" ||
+        typeof evaluated.detail !== "string" ||
+        !evaluated.detail.trim()
+      ) {
+        throw new Stop(`Verification evaluator returned an invalid result: ${criterion.id}`);
+      }
 
       results.push({
         criterionId: criterion.id,
-        passed: disabledUnrequired || (evaluated.passed && result.ok),
-        detail: disabledUnrequired
-          ? "Project verification is disabled by policy and is not required for this task."
-          : result.ok
-            ? evaluated.detail
-            : result.error?.message ?? "Verification probe failed",
+        passed: evaluated.passed,
+        detail: evaluated.detail.slice(0, 2_000),
         evidenceIds: [result.evidenceId],
         workspaceRevision: snapshot.revision,
       });
