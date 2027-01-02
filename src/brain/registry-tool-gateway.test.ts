@@ -709,6 +709,59 @@ test("browser navigation stays allowed when unrestricted network tools are disab
   assert.equal(navigated, true);
 });
 
+test("browser.goto to a public host is allowed with a narrow generic network allowlist", async () => {
+  let navigated = "";
+  const registry = new MapToolRegistry([{
+    name: "browser.goto",
+    description: "Navigate",
+    inputSchema: { type: "object", properties: { pageId: { type: "string" }, page_id: { type: "string" }, url: { type: "string" }, href: { type: "string" } }, required: ["url"] },
+    async execute(input) { navigated = String(input.url); return { url: navigated }; },
+  }]);
+  const gateway = new RegistryToolGateway(
+    { runtime: runtime(), tools: registry },
+    { ...defaultPolicy, allowNetwork: false, allowBrowser: true, allowedHosts: ["sofiaagent-production.up.railway.app"] },
+  );
+  const result = await gateway.execute(
+    { tool: "browser.goto", input: { pageId: "page-1", href: "https://google.com/" } },
+    { runId: "browser-google-public", signal: new AbortController().signal, requireApproval: false, notifyApproval() {} },
+  );
+  assert.equal(result.ok, true, result.error?.message);
+  assert.equal(navigated, "https://google.com/");
+});
+
+test("browser.goto is blocked by SOFIA_BROWSER_ALLOWED_HOSTS and by SSRF targets", async () => {
+  const registry = new MapToolRegistry([{
+    name: "browser.goto",
+    description: "Navigate",
+    inputSchema: { type: "object", properties: { pageId: { type: "string" }, url: { type: "string" } }, required: ["url"] },
+    async execute() { throw new Error("blocked navigation must not execute"); },
+  }]);
+  const restricted = new RegistryToolGateway(
+    { runtime: runtime(), tools: registry },
+    { ...defaultPolicy, allowBrowser: true, allowedHosts: [], browserAllowedHosts: ["example.com"] },
+  );
+  const blockedHost = await restricted.execute(
+    { tool: "browser.goto", input: { pageId: "page-1", url: "https://google.com/" } },
+    { runId: "browser-restricted", signal: new AbortController().signal, requireApproval: false, notifyApproval() {} },
+  );
+  assert.equal(blockedHost.ok, false);
+  assert.equal(blockedHost.outcome, "not_started");
+  assert.match(blockedHost.error?.message ?? "", /SOFIA_BROWSER_ALLOWED_HOSTS/);
+
+  const open = new RegistryToolGateway(
+    { runtime: runtime(), tools: registry },
+    { ...defaultPolicy, allowBrowser: true },
+  );
+  for (const url of ["http://127.0.0.1/", "http://localhost/", "http://169.254.169.254/"]) {
+    const blocked = await open.execute(
+      { tool: "browser.goto", input: { pageId: "page-1", url } },
+      { runId: "browser-ssrf", signal: new AbortController().signal, requireApproval: false, notifyApproval() {} },
+    );
+    assert.equal(blocked.ok, false, url);
+    assert.equal(blocked.outcome, "not_started");
+  }
+});
+
 test("idempotent browser navigation failures are safe to retry", async () => {
   const registry = new MapToolRegistry([{
     name: "browser.goto",

@@ -6,6 +6,7 @@ import type { ChatMessage, ToolDefinition } from "../models/types.js";
 import { assertSafeStep, assertToolAllowed, effectiveToolEffects, loadExecutionPolicyFromEnv, riskRank, toolPermission } from "../security/policy.js";
 import { actionHash, riskFor } from "../security/guard.js";
 import { validateToolInput } from "../tools/types.js";
+import { normalizeBrowserToolInput } from "../browser/tool-input.js";
 
 export class SofiaAgent {
   constructor(private readonly deps: AgentDependencies) {}
@@ -297,7 +298,8 @@ export class SofiaAgent {
             if (requiresApproval && !this.deps.approval) {
               throw new Error(`Approval handler required for ${risk}-risk tool: ${call.name}`);
             }
-            validateToolInput(tool.inputSchema, actionInput);
+            const normalizedInput = normalizeBrowserToolInput(call.name, actionInput);
+            validateToolInput(tool.inputSchema, normalizedInput);
 
             emit({
               type: "tool.started",
@@ -338,7 +340,7 @@ export class SofiaAgent {
             request.signal?.throwIfAborted();
 
             try {
-              const result = await tool.execute(actionInput, {
+              const result = await tool.execute(normalizedInput, {
                 runtime: this.deps.runtime,
                 ...(request.signal ? { signal: request.signal } : {}),
               });

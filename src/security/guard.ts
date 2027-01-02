@@ -1,6 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import type { ToolEffect } from "./policy.js";
+import { assertSafeBrowserUrl } from "../browser/runtime.js";
+import {
+  browserHostIsAllowed,
+  isBrowserToolName,
+  networkHostIsAllowed,
+  readUrlAlias,
+} from "./host-policy.js";
 
 export type RiskLevel = "low" | "medium" | "high" | "critical";
 
@@ -120,44 +127,57 @@ function isGitNetworkCommand(input: Record<string, unknown>): boolean {
   return words.some((word) => ["clone", "fetch", "pull", "push", "ls-remote", "submodule"].includes(word));
 }
 
-export function assessAction(action: Omit<SecurityAction, "actionHash" | "risk">, blockedPaths: readonly string[] = [], allowedHosts: readonly string[] = []): SecurityDecision {
+export function assessAction(
+  action: Omit<SecurityAction, "actionHash" | "risk">,
+  blockedPaths: readonly string[] = [],
+  allowedHosts: readonly string[] = [],
+  browserAllowedHosts: readonly string[] = [],
+): SecurityDecision {
   const hash = actionHash(action.runId, action.toolName, action.input, action.principalId);
   const pathValue = typeof action.input.path === "string" ? action.input.path : undefined;
-  const browserNavigation = action.toolName === "browser.goto" ||
-    action.toolName === "browser.navigate" ||
-    action.toolName === "browser.open" ||
-    action.toolName === "browser.login";
-  if (action.effects.includes("network") || (browserNavigation && typeof action.input.url === "string")) {
-    const explicitUrl = typeof action.input.url === "string" ? action.input.url : undefined;
+  const browserAction = isBrowserToolName(action.toolName);
+  const browserUrl = browserAction ? readUrlAlias(action.input) : undefined;
+  if (action.effects.includes("network") || Boolean(browserUrl)) {
+    const explicitUrl = browserUrl ?? (typeof action.input.url === "string" ? action.input.url : undefined);
     const discoveredUrls = collectHttpUrls(action.input).filter((url) => url !== explicitUrl);
     const urls = [...(explicitUrl ? [explicitUrl] : []), ...discoveredUrls];
     const opaqueGitNetworkOperation = action.toolName === "git.run" && isGitNetworkCommand(action.input);
-    if (urls.length === 0 && action.toolName !== "terminal.run" && !(action.toolName === "git.run" && !opaqueGitNetworkOperation)) {
+    if (urls.length === 0 && action.toolName !== "terminal.run" && !(action.toolName === "git.run" && !opaqueGitNetworkOperation) && !browserAction) {
+      return { allowed: false, risk: "critical", requireApproval: true, reason: "Network actions must expose an explicit HTTP(S) URL for allowlist enforcement.", actionHash: hash };
+    }
+    if (urls.length === 0 && browserAction && (action.toolName === "browser.goto" || action.toolName === "browser.navigate" || action.toolName === "browser.login")) {
       return { allowed: false, risk: "critical", requireApproval: true, reason: "Network actions must expose an explicit HTTP(S) URL for allowlist enforcement.", actionHash: hash };
     }
     for (const url of urls) {
       let host = "";
       try {
-        const parsed = new URL(url);
-        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new Error("unsupported protocol");
-        host = parsed.hostname.toLowerCase();
-      } catch {
-        return { allowed: false, risk: "critical", requireApproval: true, reason: "Invalid network URL.", actionHash: hash };
+        if (browserAction) {
+          const parsed = assertSafeBrowserUrl(url);
+          host = parsed.hostname.toLowerCase();
+        } else {
+          const parsed = new URL(url);
+          if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new Error("unsupported protocol");
+          host = parsed.hostname.toLowerCase();
+        }
+      } catch (error) {
+        const reason = browserAction && error instanceof Error && error.message
+          ? error.message
+          : "Invalid network URL.";
+        return { allowed: false, risk: "critical", requireApproval: true, reason, actionHash: hash };
       }
-      const hostAllowed = browserNavigation
-        ? (allowedHosts.length === 0 || allowedHosts.some((allowed) => {
-            const normalizedAllowed = allowed.toLowerCase().replace(/\.$/, "");
-            return host === normalizedAllowed || host.endsWith("." + normalizedAllowed);
-          }))
-        : (allowedHosts.length > 0 && allowedHosts.some((allowed) => {
-            const normalizedAllowed = allowed.toLowerCase().replace(/\.$/, "");
-            return host === normalizedAllowed || host.endsWith("." + normalizedAllowed);
-          }));
+      const hostAllowed = browserAction
+        ? browserHostIsAllowed(host, browserAllowedHosts)
+        : networkHostIsAllowed(host, allowedHosts);
       if (!hostAllowed) {
-        return { allowed: false, risk: "critical", requireApproval: true, reason: "Network host is not allowlisted.", actionHash: hash };
-      }
-      if (browserNavigation && (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal"))) {
-        return { allowed: false, risk: "critical", requireApproval: true, reason: "Browser navigation to local or internal hosts is blocked.", actionHash: hash };
+        return {
+          allowed: false,
+          risk: "critical",
+          requireApproval: true,
+          reason: browserAction
+            ? "Browser host is not allowlisted by SOFIA_BROWSER_ALLOWED_HOSTS."
+            : "Network host is not allowlisted.",
+          actionHash: hash,
+        };
       }
     }
   }

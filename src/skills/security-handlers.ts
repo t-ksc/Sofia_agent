@@ -48,7 +48,8 @@ export const permissionPolicyEvaluator = (input: unknown) => {
   };
   const blockedPaths = value.blockedPaths === undefined ? [] : textList(value.blockedPaths, "blockedPaths");
   const allowedHosts = value.allowedHosts === undefined ? [] : textList(value.allowedHosts, "allowedHosts");
-  return assessAction(action, blockedPaths, allowedHosts) as SecurityDecision;
+  const browserAllowedHosts = value.browserAllowedHosts === undefined ? [] : textList(value.browserAllowedHosts, "browserAllowedHosts");
+  return assessAction(action, blockedPaths, allowedHosts, browserAllowedHosts) as SecurityDecision;
 };
 
 /** Computes the minimum capability set and lists every requested capability that is unavailable. */

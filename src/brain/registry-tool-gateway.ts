@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { ExecutionPolicy } from "../security/policy.js";
 import type { WorkspaceRuntime } from "../platform/runtime.js";
 import { canonicalToolName, validateToolInput, type ToolRegistry } from "../tools/types.js";
+import { normalizeBrowserToolInput } from "../browser/tool-input.js";
 import { effectiveToolEffects, toolPermission, riskRank } from "../security/policy.js";
 import { assessAction, redactSecrets, type RiskLevel } from "../security/guard.js";
 import { issueCapability, verifyCapability } from "../security/capability.js";
@@ -46,7 +47,7 @@ export class RegistryToolGateway implements ToolGateway {
   async execute(call:ToolCall,context:ToolExecutionContext):Promise<ToolResult>{
     // Bind the approval hash and actual execution to one immutable input snapshot.
     // The caller and approval UI must not be able to swap the action while approval is pending.
-    const input = deepFreeze(structuredClone(call.input));
+    const input = deepFreeze(normalizeBrowserToolInput(call.tool, structuredClone(call.input)));
     context.signal.throwIfAborted();
     this.security.assertRunning();
     const descriptor=this.describe(call.tool);
@@ -67,14 +68,29 @@ export class RegistryToolGateway implements ToolGateway {
     if(permission.allow===false||canonicalPermission.allow===false)return{ok:false,outcome:"not_started",data:null,evidenceId,error:{category:"permission_error",message:`Tool execution is disabled by policy: ${call.tool}`}};
     let assessment: ReturnType<typeof assessAction>;
     try {
-      assessment=assessAction({runId:context.runId,principalId:context.principalId,toolName:call.tool,input:input,effects:descriptor.effects},this.policy.blockedPaths,this.policy.allowedHosts);
+      assessment=assessAction({runId:context.runId,principalId:context.principalId,toolName:call.tool,input:input,effects:descriptor.effects},this.policy.blockedPaths,this.policy.allowedHosts,this.policy.browserAllowedHosts??[]);
     } catch (error) {
       const message=String(redactSecrets(error instanceof Error?error.message:String(error)));
       return{ok:false,outcome:"not_started",data:null,evidenceId,error:{category:"permission_error",message}};
     }
     if(!assessment.allowed){
+      const reason = assessment.reason ?? "Security policy denied the action.";
+      if (/allowlisted|local or internal|private or non-public|HTTP and HTTPS|valid public HTTP/i.test(reason)) {
+        const rawUrl = typeof input.url === "string" ? input.url : undefined;
+        let host: string | undefined;
+        try { host = rawUrl ? new URL(rawUrl).hostname : undefined; } catch { host = undefined; }
+        logSofia("security.host_blocked", {
+          runId: context.runId,
+          tool: call.tool,
+          policy: call.tool.startsWith("browser.") || call.tool === "browser.navigate"
+            ? "SOFIA_BROWSER_ALLOWED_HOSTS"
+            : "SOFIA_ALLOWED_HOSTS",
+          host,
+          reason,
+        });
+      }
       await this.audit?.record({id:randomUUID(),at:new Date().toISOString(),runId:context.runId,principalId:context.principalId,toolName:call.tool,actionHash:assessment.actionHash,risk:assessment.risk,decision:"deny",reason:assessment.reason,input:redactSecrets(input)});
-      return{ok:false,outcome:"not_started",data:null,evidenceId,error:{category:"permission_error",message:assessment.reason??"Security policy denied the action."}};
+      return{ok:false,outcome:"not_started",data:null,evidenceId,error:{category:"permission_error",message:reason}};
     }
     if(riskRank[assessment.risk]>riskRank[this.policy.maxRisk]){
       await this.audit?.record({id:randomUUID(),at:new Date().toISOString(),runId:context.runId,principalId:context.principalId,toolName:call.tool,actionHash:assessment.actionHash,risk:assessment.risk,decision:"deny",reason:"Risk exceeds policy maximum.",input:redactSecrets(input)});

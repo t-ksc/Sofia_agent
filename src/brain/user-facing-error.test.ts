@@ -18,3 +18,11 @@ test("unrelated failures keep their original diagnostic text", () => {
     "model_call_failed: provider_http_401_authentication_failed",
   );
 });
+
+test("policy host blocks become a bilingual user-facing message", async () => {
+  const { POLICY_BLOCKED_MESSAGE } = await import("./user-facing-error.js");
+  const friendly = userFacingBrainFailure("Network host is not allowlisted.");
+  assert.match(friendly, /security policy blocked/);
+  assert.match(friendly, /นโยบายความปลอดภัย/);
+  assert.equal(friendly.startsWith(POLICY_BLOCKED_MESSAGE), true);
+});

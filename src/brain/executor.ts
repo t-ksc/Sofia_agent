@@ -6,7 +6,7 @@ import {
   DEFAULT_CONTEXT_TOKENS,
   UNLIMITED_TOKENS,
 } from "./inference-limits.js";
-import { userFacingBrainFailure } from "./user-facing-error.js";
+import { isPolicyBlockedFailure, userFacingBrainFailure } from "./user-facing-error.js";
 import {
   isBrowserNavigationCall,
   isBrowserSessionSetupCall,
@@ -60,8 +60,8 @@ import type {
 
 const DEFAULT_LIMITS: BrainLimits = {
   maxSteps: 40,
-  maxToolCalls: 100,
-  maxReplans: 4,
+  maxToolCalls: 200,
+  maxReplans: 16,
   maxModelCalls: DEFAULT_BRAIN_MODEL_CALLS,
   maxTokens: UNLIMITED_TOKENS,
   maxContextTokens: DEFAULT_CONTEXT_TOKENS,
@@ -765,6 +765,8 @@ export class SofiaBrain {
       }
 
       if (result?.ok) break;
+      // Policy and schema denials never started, so retrying the same call cannot help.
+      if (result?.outcome === "not_started") break;
       if (!retrySafeCall || attempt === maxAttempts) break;
     }
 
@@ -807,6 +809,9 @@ export class SofiaBrain {
         result.outcome === "safe_to_retry" ||
         result.outcome === "failed" ||
         retrySafeCall;
+      if (result.outcome === "not_started" && isPolicyBlockedFailure(message)) {
+        throw new Stop(userFacingBrainFailure(message));
+      }
       throw new RecoverableFailure(
         result.error?.category ?? "tool_error",
         message,

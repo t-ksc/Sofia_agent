@@ -95,6 +95,23 @@ test("browser.navigate remains resolvable when only browser.goto is registered",
   assert.ok(gateway.describe("browser.navigate"));
 });
 
+test("browser.open accepts a url through the real Tool Gateway", async () => {
+  const registry = createToolRegistry([
+    ...createBuiltinTools(),
+    ...createBrowserTools(browserRuntime()),
+  ]);
+  const gateway = new RegistryToolGateway(
+    { runtime: workspaceRuntime(), tools: registry },
+    { ...defaultPolicy, allowBrowser: true, allowedHosts: ["sofiaagent-production.up.railway.app"] },
+  );
+  const opened = await gateway.execute(
+    { tool: "browser.open", input: { url: "https://google.com/" } },
+    { runId: "open-with-url", signal: new AbortController().signal, requireApproval: false, notifyApproval() {} },
+  );
+  assert.equal(opened.ok, true, opened.error?.message);
+  assert.equal((opened.data as { url?: string }).url, "https://google.com/");
+});
+
 test("Brain can execute a plan that names browser.navigate through the real Tool Gateway", async () => {
   const registry = createToolRegistry([
     ...createBuiltinTools(),
