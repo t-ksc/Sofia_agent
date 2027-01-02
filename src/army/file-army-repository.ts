@@ -28,6 +28,8 @@ function validDefinition(value: unknown, expectedId?: string): value is ArmyDefi
     typeof agent.name === "string" && typeof agent.role === "string" &&
     typeof agent.objective === "string" && Array.isArray(agent.capabilityLabels) &&
     agent.capabilityLabels.every((label) => typeof label === "string") &&
+    (agent.dependsOnAgentIds === undefined || (Array.isArray(agent.dependsOnAgentIds) &&
+      agent.dependsOnAgentIds.every((id) => validId(id)))) &&
     (agent.modelRouteId === undefined || typeof agent.modelRouteId === "string")) &&
     army.childArmyIds.every((id) => validId(id));
 }
