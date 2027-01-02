@@ -517,12 +517,33 @@ export class SofiaBrain {
       // Brain keeps only telemetry here to avoid double-reserving tokens.
       this.usage.modelCalls += 1;
 
-      const result = await this.wait(() =>
-        prepared.invoke({
-          signal: this.signal,
-          maxOutputTokens: options.maxOutputTokens ?? this.limits.maxOutputTokens,
-        }),
-      );
+      const inferenceStartedAt = Date.now();
+      let result: Awaited<ReturnType<typeof prepared.invoke>>;
+      try {
+        result = await this.wait(() =>
+          prepared.invoke({
+            signal: this.signal,
+            maxOutputTokens: options.maxOutputTokens ?? this.limits.maxOutputTokens,
+          }),
+        );
+        logSofia("brain.inference.completed", {
+          runId: this.runId,
+          phase,
+          durationMs: Math.max(0, Date.now() - inferenceStartedAt),
+          modelCall: this.usage.modelCalls,
+          outcome: "success",
+        });
+      } catch (error: unknown) {
+        logSofia("brain.inference.completed", {
+          runId: this.runId,
+          phase,
+          durationMs: Math.max(0, Date.now() - inferenceStartedAt),
+          modelCall: this.usage.modelCalls,
+          outcome: "failure",
+          failureKind: error instanceof Stop ? "brain_stop" : error instanceof Error ? error.name.slice(0, 64) : "unknown",
+        });
+        throw error;
+      }
 
       const actual = result.usage.inputTokens + result.usage.outputTokens;
 
