@@ -5,6 +5,8 @@ import { FileRunRecordStore } from "./run-record-store.js";
 import { createSofiaAgentDependenciesWithSessions } from "../models/factory.js";
 import { createDiscordInteractionTransport } from "../integrations/messaging/discord-interaction-transport.js";
 import { createDiscordGatewayTransport } from "../integrations/messaging/discord-gateway-transport.js";
+import { createDiscordReplySender } from "../integrations/messaging/discord-reply-sender.js";
+import { DISCORD_ADDITIONAL_COMMAND_NAMES } from "../integrations/messaging/discord-slash-command.js";
 import { FileChatMessageDeduplicator } from "../integrations/file-chat-deduplicator.js";
 import { parseDiscordIdAllowlist } from "../integrations/messaging/discord-allowlist.js";
 import type { VerifiedDiscordMessage } from "../integrations/messaging/discord.js";
@@ -158,7 +160,7 @@ if (discordConfigured) {
     publicKeyHex: discordPublicKey,
     botToken: discordBotToken,
     commandName: process.env.DISCORD_COMMAND_NAME?.trim() || "run",
-    additionalCommandNames: ["status", "cancel", "resume", "approve", "deny", "join", "leave", "schedules", "unschedule", "pause", "unpause", "monitors", "stop", "takeover", "live", "guide"],
+    additionalCommandNames: [...DISCORD_ADDITIONAL_COMMAND_NAMES],
     allowedUserIds: discordUserIds,
     allowedChannelIds: discordChannelIds,
     onError: (event, status) => console.error("Discord transport error:", event, status ?? ""),
@@ -173,11 +175,17 @@ if (discordConfigured) {
     chatApprovals.addOwnerPrincipal("discord:" + userId);
     liveComputerOwners.add("discord:" + userId);
   }
+  let discordSender = createDiscordReplySender(discordTransport);
   chatApprovals.registerAdapter(createDiscordApprovalAdapter(discordTransport));
   chatApprovals.setJobRuntime(deps.jobRuntime);
   const dispatchDiscordMessage = createDiscordMessageHandler({
     jobRuntime: deps.jobRuntime,
-    sender: discordTransport,
+    sender: {
+      sendMessage: (channelId, text, replyToMessageId, interactionId) =>
+        discordSender.sendMessage(channelId, text, replyToMessageId, interactionId),
+      sendPayload: (channelId, payload, replyToMessageId, interactionId) =>
+        discordSender.sendPayload!(channelId, payload, replyToMessageId, interactionId),
+    },
     deduplicator: discordDeduplicator,
     allowedUserIds: discordAllowedUserIds,
     allowedChannelIds: discordAllowedChannelIds,
@@ -196,15 +204,23 @@ if (discordConfigured) {
     // Gateway intake does not apply the Interactions allowlist, so reject
     // unauthorized users/channels before /status, /cancel, /resume, or chat.
     if (!isDiscordPrincipalAllowed(message, discordAllowedUserIds, discordAllowedChannelIds)) {
+      if (message.fromInteraction) {
+        await discordSender.sendMessage(
+          message.channelId,
+          "บัญชีนี้ยังใช้โซเฟียในห้องนี้ไม่ได้ค่ะ",
+          undefined,
+          message.id,
+        );
+      }
       return;
     }
     if (discordVoiceRuntime && await discordVoiceRuntime.handleMessage(message)) {
       return;
     }
     if (parseDiscordVoiceCommand(message.content)) {
-      await discordTransport?.sendMessage(
+      await discordSender.sendMessage(
         message.channelId,
-        "Discord voice needs DISCORD_GATEWAY_ENABLED=true, Guild Voice States, and a working speech provider. / ต้องเปิด Gateway และตั้งค่าเสียงก่อน",
+        "ต้องเปิด Gateway และตั้งค่าเสียงก่อน โซเฟียถึงจะเข้าห้องเสียงได้ค่ะ",
         undefined,
         message.id,
       );
@@ -228,14 +244,17 @@ if (discordConfigured) {
     try {
       discordGatewayTransport = createDiscordGatewayTransport({
         botToken: discordBotToken,
+        commandName: process.env.DISCORD_COMMAND_NAME?.trim() || "run",
+        additionalCommandNames: [...DISCORD_ADDITIONAL_COMMAND_NAMES],
         onError: (event, status) => console.error("Discord Gateway event:", event, status ?? ""),
       });
+      discordSender = createDiscordReplySender(discordTransport, discordGatewayTransport);
       await discordGatewayTransport.start(discordAbort.signal, handleDiscordMessage);
       try {
         discordVoiceRuntime = await createDiscordVoiceRuntime({
           gateway: discordGatewayTransport,
           jobRuntime: deps.jobRuntime,
-          sender: discordTransport,
+          sender: discordSender,
           allowedUserIds: discordAllowedUserIds,
           allowedChannelIds: discordAllowedChannelIds,
           signal: discordAbort.signal,

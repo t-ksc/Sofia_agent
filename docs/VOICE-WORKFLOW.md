@@ -17,6 +17,8 @@ When `DISCORD_GATEWAY_ENABLED=true`, Sofia can join a Discord voice channel, lis
 
 - `/join`, `เข้าห้องเสียง`, or `มาคุยในห้องเสียง` joins the caller's current voice channel.
 - `/leave` or `ออกจากห้องเสียง` leaves.
+- Slash commands are acknowledged immediately on both the HTTP Interactions endpoint (`type: 5`) and Gateway `INTERACTION_CREATE`. Sofia then joins voice and edits `/webhooks/{app_id}/{token}/messages/@original` with a Thai female reply.
+- If the caller is not in a voice channel, Sofia looks up `GET /guilds/{guild}/voice-states/{user}` after the gateway cache miss and replies in Thai.
 - Speech-to-text uses an OpenAI-compatible `/audio/transcriptions` endpoint. Set `SOFIA_STT_BASE_URL`, `SOFIA_STT_API_KEY`, and `SOFIA_STT_MODEL`, or leave them unset to reuse `SOFIA_BASE_URL` / `SOFIA_PROVIDER_API_KEY`.
 - If the main model endpoint has no audio routes, set `HF_TOKEN` and either `SOFIA_SPEECH_PROVIDER=huggingface` or leave the provider on auto. Hugging Face STT uses `POST https://router.huggingface.co/v1/audio/transcriptions` with `openai/whisper-large-v3-turbo` by default (`SOFIA_HF_STT_MODEL`) and `language=th`. Audio is converted to 16 kHz mono WAV with ffmpeg first.
 - Text-to-speech uses `/audio/speech`. Set `SOFIA_TTS_BASE_URL`, `SOFIA_TTS_API_KEY`, `SOFIA_TTS_MODEL`, and `SOFIA_TTS_VOICE`. If `SOFIA_TTS_VOICE` is unset, Sofia defaults to a female voice for the chosen provider (`nova` on OpenAI-compatible endpoints).
