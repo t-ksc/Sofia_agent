@@ -163,7 +163,7 @@ test("cancelling a parent while a child is being submitted cancels the orphan ch
   assert.equal(await service.cancel("owner-1", accepted.id), true);
   resolveSubmit?.({
     id: "child-orphan", status: "running", task: "work",
-    ownerKeyId: "owner-1", sessionKey: "army:" + accepted.id + ":lead",
+    ownerKeyId: "owner-1", sessionKey: "army:" + accepted.id + ":race:lead",
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
   });
   for (let attempt = 0; attempt < 100 && !cancelledChild; attempt += 1) {
@@ -190,7 +190,7 @@ test("Army recovery re-dispatches an existing queued child job", async () => {
   await repository.create(parent);
   const queued: JobRecord = {
     id: "queued-child", status: "queued", task: "persisted task", ownerKeyId: "owner-1",
-    sessionKey: "army:parent-queued:lead", createdAt: now, updatedAt: now,
+    sessionKey: "army:parent-queued:army-1:lead", createdAt: now, updatedAt: now,
   };
   let resumeCalls = 0;
   const completed: JobRecord = { ...queued, status: "completed", result: report() };
