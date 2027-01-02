@@ -16,6 +16,46 @@ import type {
   LiveComputerSessionInfo,
 } from "./types.js";
 
+
+interface ComputerFailureDiagnosis {
+  category: string;
+  strategy: string;
+  confidence: "high" | "medium";
+  reason: string;
+  instruction: string;
+}
+
+function diagnoseComputerFailure(
+  detail: string,
+  action: ComputerAction,
+  observation: ComputerObservation,
+  task: string,
+): ComputerFailureDiagnosis {
+  const value = detail.toLowerCase();
+  const page = (observation.title ?? "") + "\\n" + observation.tree;
+  const actionHasSelector = "selector" in action && Boolean(action.selector);
+  if (/permission|forbidden|access denied|approval required|captcha|bot.?check|security challenge/.test(value)) {
+    return { category: "permission_or_safety_boundary", strategy: "stop_at_safety_boundary", confidence: "high", reason: "The action encountered an authorization or security boundary.", instruction: "Stop automated interaction and request authorized owner takeover; do not bypass the boundary." };
+  }
+  if (/provider|model|429|rate.?limit|503|502|504|upstream|connection reset|econn|service unavailable/.test(value)) {
+    return { category: "provider_outage", strategy: "backoff_and_switch_provider_or_model", confidence: "high", reason: "The failure indicates an unavailable or overloaded provider.", instruction: "Do not change the page target. Back off with a bounded delay, preserve task state, then use an already configured alternate provider/model if available; otherwise report temporary unavailability." };
+  }
+  if (/selector|strict mode|no element|not found|detached|not attached|element is not visible/.test(value) || actionHasSelector && /target|element/.test(value)) {
+    return { category: "selector_mismatch", strategy: "refresh_dom_and_resolve_semantic_target", confidence: "high", reason: "The requested selector or element no longer resolves reliably.", instruction: "Refresh the DOM, locate the intended control by visible role and accessible name, check uniqueness and visibility, then use a newly grounded selector or coordinates from the current screenshot." };
+  }
+  if (/navigation|page changed|url changed|target closed|disconnected|execution context|frame was detached|document replaced/.test(value)) {
+    return { category: "page_changed", strategy: "wait_for_stable_page_and_reobserve", confidence: "high", reason: "The document, frame, or browser target changed during the action.", instruction: "Wait for navigation or rendering to settle, capture a fresh URL/title/DOM/screenshot, then remap the next action to the new page state." };
+  }
+  if (/tool unavailable|unknown tool|tool.*not found|unsupported action|not implemented|transport|protocol/.test(value)) {
+    return { category: "tool_failure", strategy: "switch_tool_or_reinitialize_surface", confidence: "medium", reason: "The requested computer tool or transport appears unavailable.", instruction: "Check tool capability and surface health, reinitialize the surface once if needed, then choose a supported equivalent tool; do not repeat an unsupported call." };
+  }
+  if (/verified|verification|unexpected|did not|not achieved|wrong page|wrong result|goal/.test(value)) {
+    return { category: "goal_mismatch", strategy: "compare_observed_state_with_acceptance_goal", confidence: "medium", reason: "The action may have executed, but available evidence does not establish the requested outcome.", instruction: "Compare the current page state against the user's task outcome, identify the missing acceptance condition, and plan a minimal corrective action rather than repeating the previous click." };
+  }
+  const taskHint = task.slice(0, 160);
+  return { category: "action_or_verification_failure", strategy: "reobserve_and_select_best_alternative", confidence: "medium", reason: "The error does not uniquely identify a subsystem; use fresh evidence and task intent to disambiguate.", instruction: "Inspect the current page and tool health, determine whether the control moved, the page transitioned, the tool failed, or the target outcome is absent; then choose the matching recovery path for task: " + taskHint };
+}
+
 export interface SessionApproval {
   (hit: SafetyHit, action: ComputerAction, session: LiveComputerSession): Promise<boolean>;
 }
@@ -245,22 +285,20 @@ export class LiveComputerSession {
           const attempts = (repeatedActionFailures.get(actionKey) ?? 0) + 1;
           repeatedActionFailures.set(actionKey, attempts);
           const detail = failedAction.detail.slice(0, 800);
-          const kind = /not found|no element|strict mode|detached|not attached|selector/i.test(detail)
-            ? "stale_or_missing_element"
-            : /timeout|navigation|target closed|disconnected/i.test(detail)
-              ? "page_transition_or_timeout"
-              : /permission|denied|approval|captcha|bot/i.test(detail)
-                ? "permission_or_safety_boundary"
-                : "action_or_verification_failure";
+          const diagnosis = diagnoseComputerFailure(detail, failedAction.action, observation, this.options.task);
+          const kind = diagnosis.category;
           const stopped = kind === "permission_or_safety_boundary" || attempts >= 3 || recoveryAttempts > 8;
-          this.recordRecovery({ category: kind, actionFingerprint: actionKey.slice(0, 16), evidenceFingerprint: this.evidenceFingerprint(observation), strategy: kind === "stale_or_missing_element" ? "refresh_dom_and_relocate_target" : kind === "page_transition_or_timeout" ? "wait_then_reobserve" : kind === "permission_or_safety_boundary" ? "stop_at_safety_boundary" : "reobserve_and_choose_alternative", outcome: stopped ? "stopped" : "replanned" });
+          this.recordRecovery({ category: kind, actionFingerprint: actionKey.slice(0, 16), evidenceFingerprint: this.evidenceFingerprint(observation), strategy: diagnosis.strategy, outcome: stopped ? "stopped" : "replanned" });
           this.steering.push(
-            "RECOVERY: The previous action failed (" + kind + ", attempt " + attempts + "): " + detail +
-            ". Do not repeat the same action blindly. Take a fresh screenshot and DOM observation, identify the intended control again, prefer a unique visible role/name or stable selector, and choose a different recovery action. If the state may already have changed, verify it before acting. If the failure is permission/safety related, stop rather than bypassing it."
+            "RECOVERY DIAGNOSIS: " + JSON.stringify({ category: kind, confidence: diagnosis.confidence, reason: diagnosis.reason, attempt: attempts, action: failedAction.action.type }) +
+            ". RECOVERY PLAN: " + diagnosis.instruction +
+            " Re-observe the current screenshot and DOM before acting. Never replay the failed action without new evidence. Verify the user's actual goal, not merely that an action was issued. Stop at permission or security boundaries."
           );
           if (stopped) {
             this.status = "failed";
-            this.lastMessage = "Sofia พบความล้มเหลวซ้ำกับการกระทำเดิม 3 ครั้ง จึงหยุดเพื่อป้องกันการคลิกผิดหรือทำซ้ำค่ะ";
+            this.lastMessage = kind === "permission_or_safety_boundary"
+              ? "Sofia หยุดที่ขอบเขตสิทธิ์หรือความปลอดภัยค่ะ"
+              : "Sofia จำกัดการกู้คืนเมื่อพบความล้มเหลวซ้ำ เพื่อป้องกันการกระทำผิดเป้าหมายค่ะ";
             break;
           }
         }
