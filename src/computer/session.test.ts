@@ -70,6 +70,9 @@ test("planner failure triggers one bounded replan with explicit format recovery"
   assert.equal(calls, 2);
   assert.match(steering[1]?.join(" ") ?? "", /invalid_model_output/);
   assert.match(steering[1]?.join(" ") ?? "", /valid JSON action plan/);
+  assert.equal(info.recoveryEvents?.length, 1);
+  assert.equal(info.recoveryEvents?.[0]?.category, "invalid_model_output");
+  assert.equal(info.recoveryEvents?.[0]?.outcome, "replanned");
 });
 
 test("failed browser action causes fresh evidence-driven planning instead of blind replay", async () => {
@@ -107,6 +110,9 @@ test("failed browser action causes fresh evidence-driven planning instead of bli
   assert.match(steering[1]?.join(" ") ?? "", /stale_or_missing_element/);
   assert.match(steering[1]?.join(" ") ?? "", /Do not repeat the same action blindly/);
   assert.equal(calls, 1);
+  assert.equal(info.recoveryEvents?.length, 1);
+  assert.equal(info.recoveryEvents?.[0]?.category, "stale_or_missing_element");
+  assert.equal(info.recoveryEvents?.[0]?.strategy, "refresh_dom_and_relocate_target");
 });
 
 test("a new owner task on an active channel steers instead of creating a second session", async () => {
