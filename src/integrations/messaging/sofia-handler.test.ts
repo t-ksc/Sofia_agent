@@ -40,7 +40,7 @@ function harness(allowed = true) {
 test("ordinary natural-language messages start Sofia without /run by default", async () => {
   const h = harness();
   const handle = createSofiaMessagingHandler({ ...h });
-  assert.equal(await handle(inbound("hello Sofia, help me build the project")), "รับคำขอแล้วครับ กำลังเริ่มทำงาน (รหัสงาน: run-123)");
+  assert.equal(await handle(inbound("hello Sofia, help me build the project")), "รับคำขอแล้วค่ะ กำลังเริ่มทำงาน (รหัสงาน: run-123)");
   assert.deepEqual(h.starts.map((entry) => entry.task), ["hello Sofia, help me build the project"]);
   assert.ok(h.starts[0]?.options?.idempotencyKey?.startsWith("chat_"));
 });
@@ -49,7 +49,7 @@ test("command-only mode can be enabled for deployments that require it", async (
   const h = harness();
   const handle = createSofiaMessagingHandler({ ...h, naturalLanguageEnabled: false });
   assert.equal(await handle(inbound("hello Sofia")), undefined);
-  assert.equal(await handle(inbound("/run build the project")), "รับคำขอแล้วครับ กำลังเริ่มทำงาน (รหัสงาน: run-123)");
+  assert.equal(await handle(inbound("/run build the project")), "รับคำขอแล้วค่ะ กำลังเริ่มทำงาน (รหัสงาน: run-123)");
   assert.deepEqual(h.starts.map((entry) => entry.task), ["build the project"]);
 });
 
@@ -64,7 +64,7 @@ test("provider slash commands never start tasks", async () => {
 test("attachment-only messages start a vision task", async () => {
   const h = harness();
   const handle = createSofiaMessagingHandler({ ...h });
-  assert.equal(await handle(inbound("", { attachments: [{ id: "attachment-1", contentType: "image/png" }] })), "รับคำขอแล้วครับ กำลังเริ่มทำงาน (รหัสงาน: run-123)");
+  assert.equal(await handle(inbound("", { attachments: [{ id: "attachment-1", contentType: "image/png" }] })), "รับคำขอแล้วค่ะ กำลังเริ่มทำงาน (รหัสงาน: run-123)");
   assert.equal(h.starts.length, 1);
   assert.match(h.starts[0]?.task ?? "", /attached image/i);
 });
@@ -72,7 +72,7 @@ test("attachment-only messages start a vision task", async () => {
 test("command prefix can be configured for a bot mention", async () => {
   const h = harness();
   const handle = createSofiaMessagingHandler({ ...h, commandPrefix: "/run@SofiaBot" });
-  assert.equal(await handle(inbound("/run@SofiaBot inspect logs")), "รับคำขอแล้วครับ กำลังเริ่มทำงาน (รหัสงาน: run-123)");
+  assert.equal(await handle(inbound("/run@SofiaBot inspect logs")), "รับคำขอแล้วค่ะ กำลังเริ่มทำงาน (รหัสงาน: run-123)");
   assert.equal(await handle(inbound("/run inspect logs")), undefined);
 });
 
@@ -97,7 +97,7 @@ test("empty and overlong tasks are rejected by existing dispatcher", async () =>
 test("duplicate provider message is not started twice", async () => {
   const h = harness();
   const handle = createSofiaMessagingHandler({ ...h });
-  assert.equal(await handle(inbound("do work")), "รับคำขอแล้วครับ กำลังเริ่มทำงาน (รหัสงาน: run-123)");
+  assert.equal(await handle(inbound("do work")), "รับคำขอแล้วค่ะ กำลังเริ่มทำงาน (รหัสงาน: run-123)");
   assert.equal(await handle(inbound("do work")), undefined);
   assert.equal(h.starts.length, 1);
 });

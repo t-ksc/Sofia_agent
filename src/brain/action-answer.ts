@@ -1,6 +1,13 @@
 import type { Observation } from "./types.js";
 import { isBlockedObservationPreview } from "../browser/challenge.js";
 import { allBlockedAnswer } from "../browser/search-fallback.js";
+import {
+  fallbackChangedFilesThai,
+  fallbackFactsIntroThai,
+  fallbackNoClearAnswerThai,
+  fallbackNoContentThai,
+} from "../persona/i18n.js";
+import { presentSofiaReply } from "../persona/sofia-persona.js";
 
 const GENERIC_SUMMARY = /^task completed(?: and all acceptance criteria passed)?\.?$/i;
 
@@ -64,7 +71,7 @@ export function fallbackAnswerFromObservations(input: {
     const body = facts.filter((item) => item !== url).slice(0, 5).join("\n");
     if (thai) {
       return [
-        "จากหน้าที่เปิดและข้อมูลที่อ่านได้:",
+        fallbackFactsIntroThai(),
         body,
         url ? "แหล่งที่มา: " + url : "",
       ].filter(Boolean).join("\n");
@@ -77,23 +84,23 @@ export function fallbackAnswerFromObservations(input: {
   }
   if (input.changedFiles?.length) {
     return thai
-      ? "ทำงานเสร็จแล้ว และแก้ไฟล์: " + input.changedFiles.slice(0, 8).join(", ")
+      ? fallbackChangedFilesThai(input.changedFiles.slice(0, 8).join(", "))
       : "Finished the requested work and changed: " + input.changedFiles.slice(0, 8).join(", ");
   }
   if (tools.length) {
     return thai
-      ? "ทำงานตามที่ขอแล้ว แต่ยังไม่พบข้อมูลที่ตอบคำถามได้ชัดเจน สิ่งที่ทำ: " + tools.join(", ")
+      ? fallbackNoClearAnswerThai(tools.join(", "))
       : "I finished the requested steps, but did not find a clear answer. Actions: " + tools.join(", ");
   }
   return thai
-    ? "ทำงานตามที่ขอแล้ว แต่ไม่พบเนื้อหาเพิ่มเติมให้สรุป"
+    ? fallbackNoContentThai()
     : "I finished the requested steps, but there was no additional content to summarize.";
 }
 
 export function chooseFinalAnswer(synthesized: string | undefined, fallback: string): string {
   const text = synthesized?.trim() ?? "";
   if (text && !isGenericCompletionSummary(text) && !isBlockedObservationPreview(text) && !/google\.com\/sorry|unusual traffic|just a moment/i.test(text)) {
-    return text.slice(0, 12_000);
+    return presentSofiaReply(text).slice(0, 12_000);
   }
   return fallback;
 }

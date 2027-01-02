@@ -21,6 +21,16 @@ async function promptFor(phase: string): Promise<string> {
   return captured.core.instructions;
 }
 
+test("every Brain phase prompt includes Sofia's feminine persona", async () => {
+  for (const phase of ["understand", "plan", "replan", "implement", "diagnose", "review", "respond", "finalize", "subagent"]) {
+    const prompt = await promptFor(phase);
+    assert.match(prompt, /young woman/);
+    assert.match(prompt, /Always present as a woman/);
+    assert.match(prompt, /ค่ะ/);
+    assert.match(prompt, /โซเฟีย/);
+  }
+});
+
 test("understanding prompt contains the exact parsed fields and risk enum", async () => {
   const prompt = await promptFor("understand");
   for (const field of ["objective", "constraints", "assumptions", "requiredCapabilities", "requiredTools", "risk", "successCriteria", "ambiguities"]) {

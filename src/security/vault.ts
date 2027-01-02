@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync }
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { sofiaStateDirectory } from "../platform/state-directory.js";
+import { vaultEmptyNotice, vaultRemovedNotice } from "../persona/i18n.js";
 
 export interface VaultEntryPublic {
   origin: string;
@@ -161,12 +162,12 @@ export async function handleVaultCommand(ownerId: string, text: string, vault = 
   if (command.type === "help") return vaultCommandHelp();
   if (command.type === "list") {
     const entries = await vault.list();
-    if (entries.length === 0) return "No saved site logins. / ยังไม่มีรหัสที่บันทึกไว้";
+    if (entries.length === 0) return vaultEmptyNotice();
     return ["Saved site logins (secrets hidden):", ...entries.map((entry) => entry.origin + " — " + entry.username)].join("\n");
   }
   if (command.type === "delete") {
     const removed = await vault.delete(command.origin);
-    return removed ? "Saved login removed. / ลบรหัสแล้ว" : "No saved login for that site.";
+    return removed ? vaultRemovedNotice() : "No saved login for that site.";
   }
   const saved = await vault.save(command.origin, command.username, command.password);
   return "Saved login for " + saved.origin + " as " + saved.username + ". The password was stored privately and will not be repeated.";

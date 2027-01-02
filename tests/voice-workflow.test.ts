@@ -33,6 +33,18 @@ test("voice workflow rejects empty and oversized transcripts", async () => {
   await assert.rejects(large.processAudio(audio, new AbortController().signal), /character limit/);
 });
 
+test("voice workflow rewrites stray male Thai particles in spoken replies", async () => {
+  const spoken: string[] = [];
+  const workflow = new VoiceWorkflow(
+    { async transcribe() { return "สวัสดี"; } },
+    async () => ({ text: "สวัสดีครับ ผมช่วยได้" }),
+    { async synthesize(text) { spoken.push(text); return { bytes: new Uint8Array([4, 5]), mimeType: "audio/mpeg" }; } },
+  );
+  const result = await workflow.processAudio(audio, new AbortController().signal);
+  assert.equal(result.replyText, "สวัสดีค่ะ โซเฟียช่วยได้");
+  assert.deepEqual(spoken, ["สวัสดีค่ะ โซเฟียช่วยได้"]);
+});
+
 test("voice workflow supports text-only replies and respects cancellation", async () => {
   const workflow = new VoiceWorkflow({ async transcribe(_input, signal) { signal.throwIfAborted(); return "hi"; } }, async () => ({ text: "hello" }));
   const result = await workflow.processAudio(audio, new AbortController().signal);

@@ -1,3 +1,5 @@
+import { searchBlockedThai } from "../persona/i18n.js";
+
 export function isSearchTask(task: string): boolean {
   return /\b(search|google|bing|duckduckgo|yahoo|brave|weather|forecast)\b/i.test(task) ||
     /(ค้นหา|อากาศ|พยากรณ์|เสิร์ช)/u.test(task);
@@ -47,6 +49,6 @@ export function allBlockedAnswer(task: string, tried: readonly string[]): string
   const thai = /[\u0E00-\u0E7F]/u.test(task);
   const sources = tried.slice(0, 8).join(", ");
   return thai
-    ? "ไม่สามารถอ่านผลได้ เพราะเว็บแสดงหน้าตรวจสอบบอทหรือแคปต์ชา และไม่ได้พยายามแก้หรือข้ามแคปต์ชา ลองแล้ว: " + sources
+    ? searchBlockedThai(sources)
     : "I could not read the results because the sites showed a bot-check or CAPTCHA page. I did not try to solve or bypass the CAPTCHA. Tried: " + sources;
 }

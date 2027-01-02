@@ -5,6 +5,7 @@ import type { AgentDependencies, AgentEvent, AgentRequest, AgentResult } from ".
 import type { ChatMessage, ToolDefinition } from "../models/types.js";
 import { assertSafeStep, assertToolAllowed, effectiveToolEffects, loadExecutionPolicyFromEnv, riskRank, toolPermission } from "../security/policy.js";
 import { actionHash, riskFor } from "../security/guard.js";
+import { presentSofiaReply, sofiaPersonaInstructions } from "../persona/sofia-persona.js";
 import { validateToolInput } from "../tools/types.js";
 import { normalizeBrowserToolInput } from "../browser/tool-input.js";
 
@@ -282,7 +283,7 @@ export class SofiaAgent {
       {
         role: "system" as const,
         content:
-          "You are Sofia. Complete the user's task by reasoning and using tools. Work inside the provided workspace. Do not claim a change was made unless a tool confirms it.",
+          sofiaPersonaInstructions() + " You are Sofia. Complete the user's task by reasoning and using tools. Work inside the provided workspace. Do not claim a change was made unless a tool confirms it.",
       },
       { role: "user" as const, content: request.task },
       ...(request.context
@@ -470,7 +471,7 @@ export class SofiaAgent {
           emit({ type: "run.completed", message: "Sofia run completed." });
           return {
             runId,
-            output: response.text,
+            output: presentSofiaReply(response.text),
             kind,
             steps: step,
             events,

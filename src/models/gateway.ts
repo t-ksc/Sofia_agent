@@ -6,7 +6,7 @@ import {
   isLengthFinishReason,
   reasoningEffort,
 } from "../brain/inference-limits.js";
-import { SOFIA_PERSONA_INSTRUCTIONS } from "../persona/sofia-persona.js";
+import { presentSofiaReply, sofiaPersonaInstructions } from "../persona/sofia-persona.js";
 import type {
   ChatMessage,
   ModelProvider,
@@ -331,7 +331,7 @@ export class SofiaModelGateway implements ModelProvider {
           {
             role: "system" as const,
             content:
-              "You are Sofia, a general-purpose software agent. Use available tools when they help accomplish the task. Never reveal internal model routing.",
+              sofiaPersonaInstructions() + " You are Sofia, a general-purpose software agent. Use available tools when they help accomplish the task. Never reveal internal model routing.",
           },
           { role: "user" as const, content: request.task },
           ...(request.context
@@ -388,8 +388,10 @@ export class SofiaModelGateway implements ModelProvider {
     const recoveryInstruction = options.recoverTruncated
       ? DIRECT_ANSWER_RECOVERY_INSTRUCTION
       : undefined;
+    const personaMessage = { role: "system" as const, content: sofiaPersonaInstructions() };
     const outboundMessages: ChatMessage[] = brainStructuredOutput
       ? [
+          personaMessage,
           {
             role: "system",
             content: "For this structured Brain request, respond with exactly one valid JSON object. JSON only: no Markdown fences, comments, or surrounding prose.",
@@ -398,7 +400,7 @@ export class SofiaModelGateway implements ModelProvider {
           ...messages,
         ]
       : [
-          { role: "system", content: SOFIA_PERSONA_INSTRUCTIONS },
+          personaMessage,
           ...(recoveryInstruction ? [{ role: "system" as const, content: recoveryInstruction }] : []),
           ...messages,
         ];
@@ -408,7 +410,7 @@ export class SofiaModelGateway implements ModelProvider {
     if (protocol === "anthropic-messages") {
       const converted = anthropicMessages(
         brainStructuredOutput
-          ? [...(recoveryInstruction ? [{ role: "system" as const, content: recoveryInstruction }] : []), ...messages]
+          ? [personaMessage, ...(recoveryInstruction ? [{ role: "system" as const, content: recoveryInstruction }] : []), ...messages]
           : outboundMessages,
         brainStructuredOutput,
       );
@@ -689,15 +691,17 @@ export class SofiaModelGateway implements ModelProvider {
         ? { inputTokens: inputTokenCount, outputTokens: outputTokenCount }
         : undefined;
 
+    const presentedText = brainStructuredOutput ? text : presentSofiaReply(text);
+
     return {
-      text,
+      text: presentedText,
       ...(typeof data.choices?.[0]?.finish_reason === "string"
         ? { finishReason: data.choices[0].finish_reason }
         : {}),
       toolCalls: calls.length ? calls : undefined,
       assistantMessage: {
         role: "assistant" as const,
-        content: text,
+        content: presentedText,
         toolCalls: calls.map((call) => ({
           id: call.id,
           name: call.name,

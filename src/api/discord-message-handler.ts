@@ -15,6 +15,15 @@ import { isOwnerPrincipal, loadOwnerPrincipals } from "../security/owner-access.
 import { handleAssistantChat } from "../scheduler/commands.js";
 import { getAssistantScheduler } from "../scheduler/runtime.js";
 import type { AssistantScheduler } from "../scheduler/assistant-scheduler.js";
+import {
+  approvalApprovedNotice,
+  approvalDeniedNotice,
+  approvalRejectedNotice,
+  approvalReplayNotice,
+  ownerReplyReceivedNotice,
+  resumeNeedsCheckNotice,
+} from "../persona/i18n.js";
+import { presentSofiaReply } from "../persona/sofia-persona.js";
 
 export interface DiscordMessageHandlerOptions {
   jobRuntime: JobRuntime;
@@ -73,11 +82,11 @@ export function createDiscordMessageHandler(options: DiscordMessageHandlerOption
         });
         const reply = result.accepted
           ? (approvalDecision.decision === "approve"
-            ? "อนุมัติแล้ว / Approved. Sofia will continue the exact browser action."
-            : "ปฏิเสธแล้ว / Denied. Sofia will not perform that browser action.")
+            ? approvalApprovedNotice()
+            : approvalDeniedNotice())
           : result.reason === "replay"
-            ? "This approval was already used. / คำขอนี้อนุมัติไปแล้ว"
-            : "This approval cannot be accepted. / ไม่สามารถใช้คำขอนุมัตินี้ได้";
+            ? approvalReplayNotice()
+            : approvalRejectedNotice();
         await options.sender.sendMessage(message.channelId, reply, undefined, message.componentCustomId ? undefined : message.id);
         return;
       }
@@ -90,7 +99,7 @@ export function createDiscordMessageHandler(options: DiscordMessageHandlerOption
           text: message.content,
         });
         if (consumed) {
-          await options.sender.sendMessage(message.channelId, "ได้รับคำตอบแล้ว / Reply received. Sofia will continue.", undefined, message.id);
+          await options.sender.sendMessage(message.channelId, ownerReplyReceivedNotice(), undefined, message.id);
           return;
         }
       }
@@ -183,8 +192,8 @@ export function createDiscordMessageHandler(options: DiscordMessageHandlerOption
               ? ""
               : (resumed.result?.summary?.trim() || resumed.error?.trim() || "Sofia finished processing the resumed job.");
             const content = resumed.status === "reconciling"
-              ? "งานนี้ยังยืนยันผลไม่ได้ / This job still needs a page check.\nJob ID: " + resumed.id + "\nส่ง /resume " + resumed.id + " อีกครั้งหลังตรวจหน้า หรือ /cancel " + resumed.id + "\nSend /resume " + resumed.id + " after checking the page, or /cancel " + resumed.id + " to stop."
-              : "Sofia resumed job " + resumed.status + ".\nJob ID: " + resumed.id + "\n" + summary;
+              ? resumeNeedsCheckNotice(resumed.id)
+              : presentSofiaReply("Sofia resumed job " + resumed.status + ".\nJob ID: " + resumed.id + "\n" + summary);
             await options.sender.sendMessage(message.channelId, content.slice(0, 1700));
             await options.jobRuntime.markNotificationDelivered?.(resumed.id);
           }).catch(async () => {

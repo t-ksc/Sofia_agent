@@ -954,7 +954,9 @@ test("Brain answers explicit conversational turns without entering the coding or
   const report = await brain.run({ task: "สวัสดี" });
   assert.equal(report.completed, true);
   assert.equal(report.state, "completed");
-  assert.match(report.summary, /สวัสดีครับ/);
+  assert.match(report.summary, /สวัสดีค่ะ/);
+  assert.match(report.summary, /มีอะไรให้ช่วยได้บ้างคะ\?/);
+  assert.doesNotMatch(report.summary, /ครับ/);
   assert.deepEqual(phases, ["understand"], "conversation should complete in one provider call");
   assert.equal(report.usage.modelCalls, 1);
   assert.equal(snapshots, 0);
