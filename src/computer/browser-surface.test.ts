@@ -13,3 +13,83 @@ test("keeps full-size screenshot coordinates unchanged", () => {
 test("clamps screenshot coordinates inside the browser viewport", () => {
   assert.deepEqual(scaleComputerCoordinates(9999, 9999, 960, 540, 1366, 768), { x: 1365, y: 767 });
 });
+
+import { BrowserComputerSurface } from "./browser-surface.js";
+import type { ComputerUseConfig } from "./config.js";
+
+function testConfig(): ComputerUseConfig {
+  return {
+    enabled: true, desktopEnabled: false, heavyApps: false, speed: "fastest",
+    fps: 12, frameMaxWidth: 640, jpegQuality: 50, batchSize: 1,
+    verifyEachAction: true, maxSteps: 5, liveViewTtlMs: 60_000,
+    publicBaseUrl: "http://localhost:3000", display: "",
+    screen: { width: 800, height: 600 },
+  };
+}
+
+function mockPage(name: string) {
+  const listeners = new Map<string, (page?: ReturnType<typeof mockPage>) => void>();
+  let closed = false;
+  return {
+    name,
+    url: () => "https://" + name + ".example/",
+    title: async () => name,
+    content: async () => name,
+    goto: async () => undefined,
+    click: async () => undefined,
+    mouse: { click: async () => undefined, wheel: async () => undefined },
+    locator: () => ({ innerText: async () => name }),
+    screenshot: async () => Buffer.from(name),
+    waitForTimeout: async () => undefined,
+    close: async () => { closed = true; listeners.get("close")?.(); },
+    isClosed: () => closed,
+    bringToFront: async () => undefined,
+    on: (event: string, listener: (page?: ReturnType<typeof mockPage>) => void) => { listeners.set(event, listener); },
+  };
+}
+
+test("tab switch changes the page used by Live View capture and observation", async () => {
+  const first = mockPage("first");
+  const second = mockPage("second");
+  const context = {
+    newPage: async () => first,
+    pages: () => [first, second],
+    on: () => undefined,
+    close: async () => undefined,
+  };
+  const browser = { newContext: async () => context, close: async () => undefined };
+  const surface = new BrowserComputerSurface(testConfig(), async () => ({
+    chromium: { launch: async () => browser },
+  }) as never);
+  await surface.start();
+  await surface.execute({ type: "tab_switch", index: 1 });
+  const frame = await surface.capture();
+  assert.equal(Buffer.from(frame.bytes).toString(), "second");
+  const observed = await surface.observeTree();
+  assert.equal(observed.url, "https://second.example/");
+  assert.match(observed.tree, /OPEN TABS/);
+  assert.match(observed.tree, /"active":true/);
+  await surface.stop();
+});
+
+test("tab close refuses to close the last tab and switches capture to remaining tab", async () => {
+  const first = mockPage("first");
+  const second = mockPage("second");
+  let open = [first, second];
+  const context = {
+    newPage: async () => first,
+    pages: () => open.filter((page) => !page.isClosed()),
+    on: () => undefined,
+    close: async () => undefined,
+  };
+  const browser = { newContext: async () => context, close: async () => undefined };
+  const surface = new BrowserComputerSurface(testConfig(), async () => ({
+    chromium: { launch: async () => browser },
+  }) as never);
+  await surface.start();
+  await surface.execute({ type: "tab_switch", index: 1 });
+  await surface.execute({ type: "tab_close" });
+  assert.equal(Buffer.from((await surface.capture()).bytes).toString(), "first");
+  await assert.rejects(surface.execute({ type: "tab_close" }), /last browser tab/);
+  await surface.stop();
+});
