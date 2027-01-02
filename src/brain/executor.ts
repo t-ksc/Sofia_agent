@@ -3,7 +3,7 @@ import { EVIDENCE_MAX_CHARS, compactEvidenceText } from "./evidence-compact.js";
 import { browserScreenshotStore } from "../browser/screenshot-store.js";
 import { isBlankPng } from "../browser/png-blank.js";
 import { isSparsePageText, isVisualTask } from "../browser/challenge.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   DEFAULT_BRAIN_MODEL_CALLS,
   DEFAULT_BRAIN_TIMEOUT_MS,
@@ -680,31 +680,26 @@ export class SofiaBrain {
     };
 
     let result: SubagentResult;
+    this.emit({ type: "brain.recovery.started", recoveryStrategy: "run_specialist", recoveryOutcome: "started" });
     try {
       result = await runRole(firstRole, task);
+      this.emit({ type: "brain.recovery.completed", recoveryStrategy: "run_specialist", recoveryOutcome: "completed" });
     } catch (firstError) {
-      // A specialist failure gets one bounded fallback to a different role.
-      // Do not retry the same failed subagent prompt or silently grant tools.
+      // One bounded fallback to a different specialist role; never replay the same prompt.
       const fallbackRole = firstRole === "debugger" ? "explorer" : "debugger";
       const failure = errorMessage(firstError).slice(0, 1_000);
+      const failureFingerprint = createHash("sha256").update(firstRole + ":" + failure).digest("hex").slice(0, 16);
+      this.emit({ type: "brain.recovery.replanned", category: "tool_error", recoveryStrategy: "switch_subagent_role", recoveryOutcome: "replanned", recoveryFingerprint: failureFingerprint });
       try {
-        result = await runRole(
-          fallbackRole,
-          task + "\\n\\nRECOVERY CONTEXT: The " + firstRole +
-            " subagent failed: " + failure +
-            ". Reassess the supplied evidence independently. Do not assume the previous attempt succeeded.",
-        );
+        result = await runRole(fallbackRole, task + "\n\nRECOVERY CONTEXT: The " + firstRole +
+          " subagent failed: " + failure + ". Reassess the supplied evidence independently. Do not assume the previous attempt succeeded.");
+        this.emit({ type: "brain.recovery.completed", category: "tool_error", recoveryStrategy: "switch_subagent_role", recoveryOutcome: "completed", recoveryFingerprint: failureFingerprint });
       } catch (fallbackError) {
-        throw new RecoverableFailure(
-          "tool_error",
-          "Subagent " + firstRole + " failed and fallback " + fallbackRole +
-            " also failed: " + errorMessage(fallbackError).slice(0, 1_000),
-          false,
-          "failed",
-        );
+        this.emit({ type: "brain.recovery.stopped", category: "tool_error", recoveryStrategy: "switch_subagent_role", recoveryOutcome: "stopped", recoveryFingerprint: failureFingerprint });
+        throw new RecoverableFailure("tool_error", "Subagent " + firstRole + " failed and fallback " + fallbackRole +
+          " also failed: " + errorMessage(fallbackError).slice(0, 1_000), false, "failed");
       }
     }
-
     this.emit({ type: "brain.subagent.completed" });
     return result;
   }
