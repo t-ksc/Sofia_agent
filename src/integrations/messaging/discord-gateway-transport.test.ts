@@ -27,7 +27,7 @@ class FakeSocket extends EventTarget {
 const WebSocketFake = FakeSocket as unknown as typeof WebSocket;
 const token = "a".repeat(60);
 
-test("Discord Gateway identifies with minimum guild/message-content intents and routes ordinary guild messages", async () => {
+test("Discord Gateway identifies with guild, voice-state, and message-content intents and routes ordinary guild messages", async () => {
   const controller = new AbortController();
   const received: Array<{ id: string; content: string }> = [];
   const transport = createDiscordGatewayTransport({ botToken: token, WebSocketImpl: WebSocketFake });
@@ -36,7 +36,7 @@ test("Discord Gateway identifies with minimum guild/message-content intents and 
   await new Promise((resolve) => setImmediate(resolve));
   socket.server({ op: 10, d: { heartbeat_interval: 60_000 } });
   const identify = socket.sent.map((item) => JSON.parse(item)).find((item) => item.op === 2);
-  assert.equal(identify.d.intents, (1 << 9) | (1 << 15));
+  assert.equal(identify.d.intents, (1 << 0) | (1 << 7) | (1 << 9) | (1 << 15));
   socket.server({ op: 0, t: "READY", s: 1, d: { session_id: "session", resume_gateway_url: "wss://gateway.discord.gg/" , user: { id: "bot-id" } } });
   socket.server({ op: 0, t: "MESSAGE_CREATE", s: 2, d: {
     id: "123456789", channel_id: "222222222", guild_id: "333333333",
@@ -72,6 +72,29 @@ test("Discord Gateway ignores DMs, bot messages, and webhook messages", async ()
   socket.server({ op: 0, t: "MESSAGE_CREATE", s: 4, d: { ...base, guild_id: "4", webhook_id: "5" } });
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(received, 0);
+  controller.abort();
+  await transport.stop();
+});
+
+test("Discord Gateway tracks voice states for join/leave", async () => {
+  const controller = new AbortController();
+  const transport = createDiscordGatewayTransport({ botToken: token, WebSocketImpl: WebSocketFake });
+  await transport.start(controller.signal, async () => {});
+  const socket = FakeSocket.latest!;
+  await new Promise((resolve) => setImmediate(resolve));
+  socket.server({ op: 10, d: { heartbeat_interval: 60_000 } });
+  socket.server({ op: 0, t: "READY", s: 1, d: { session_id: "session", resume_gateway_url: "wss://gateway.discord.gg/", user: { id: "555555555555555555" } } });
+  socket.server({ op: 0, t: "GUILD_CREATE", s: 2, d: {
+    id: "333333333333333333",
+    voice_states: [{ user_id: "444444444444444444", channel_id: "777777777777777777" }],
+  } });
+  assert.equal(transport.getUserVoiceChannelId("333333333333333333", "444444444444444444"), "777777777777777777");
+  socket.server({ op: 0, t: "VOICE_STATE_UPDATE", s: 3, d: {
+    guild_id: "333333333333333333",
+    user_id: "444444444444444444",
+    channel_id: null,
+  } });
+  assert.equal(transport.getUserVoiceChannelId("333333333333333333", "444444444444444444"), undefined);
   controller.abort();
   await transport.stop();
 });

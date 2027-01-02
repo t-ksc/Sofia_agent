@@ -15,12 +15,29 @@ export interface DiscordGatewayTransportOptions {
   heartbeatAckTimeoutMs?: number;
   onError?: (event: "gateway_ready" | "gateway_connect_failed" | "gateway_disconnected" | "gateway_auth_failed" | "gateway_invalid_session" | "message_handler_failed" | "delivery_failed", status?: number) => void;
 }
+export interface DiscordVoiceAdapterLibraryMethods {
+  onVoiceServerUpdate(data: unknown): void;
+  onVoiceStateUpdate(data: unknown): void;
+  destroy(): void;
+}
+export interface DiscordGatewayTransport extends DiscordTransport {
+  getBotUserId(): string | undefined;
+  getUserVoiceChannelId(guildId: string, userId: string): string | undefined;
+  findGuildIdForUser(userId: string): string | undefined;
+  listVoiceMembers(guildId: string, channelId: string): string[];
+  sendGatewayPayload(payload: unknown): boolean;
+  createVoiceAdapterCreator(guildId: string): (methods: DiscordVoiceAdapterLibraryMethods) => {
+    sendPayload(payload: unknown): boolean;
+    destroy(): void;
+  };
+  onVoiceDispatch(handler: (event: string, data: any) => void): () => void;
+}
 type CloseReason = "reconnect" | "invalid_session" | "stopped";
 const DISCORD_GATEWAY_URL = "wss://gateway.discord.gg/?v=10&encoding=json";
-const REQUIRED_INTENTS = (1 << 9) | (1 << 15); // GUILD_MESSAGES + MESSAGE_CONTENT
+const REQUIRED_INTENTS = (1 << 0) | (1 << 7) | (1 << 9) | (1 << 15); // GUILDS + GUILD_VOICE_STATES + GUILD_MESSAGES + MESSAGE_CONTENT
 
 /** Discord Gateway transport for ordinary guild messages. Requires MESSAGE_CONTENT to be enabled in the Developer Portal. */
-export function createDiscordGatewayTransport(options: DiscordGatewayTransportOptions): DiscordTransport {
+export function createDiscordGatewayTransport(options: DiscordGatewayTransportOptions): DiscordGatewayTransport {
   if (!/^[A-Za-z0-9._-]{20,256}$/.test(options.botToken)) throw new Error("Discord bot token has an invalid format.");
   const WebSocketImpl = options.WebSocketImpl ?? globalThis.WebSocket;
   if (!WebSocketImpl) throw new Error("Discord Gateway requires a runtime with WebSocket support.");
@@ -37,6 +54,33 @@ export function createDiscordGatewayTransport(options: DiscordGatewayTransportOp
   let callback: ((message: VerifiedDiscordMessage) => Promise<void>) | undefined;
   let sequence: number | null = null;
   let botUserId: string | undefined;
+  const voiceStates = new Map<string, Map<string, string>>();
+  const voiceAdapters = new Map<string, DiscordVoiceAdapterLibraryMethods>();
+  const voiceDispatchHandlers = new Set<(event: string, data: any) => void>();
+
+  function rememberVoiceState(guildId: string, userId: string, channelId: string | null | undefined): void {
+    if (!/^\d{1,24}$/.test(guildId) || !/^\d{1,24}$/.test(userId)) return;
+    let guild = voiceStates.get(guildId);
+    if (!guild) {
+      guild = new Map();
+      voiceStates.set(guildId, guild);
+    }
+    if (!channelId) guild.delete(userId);
+    else if (/^\d{1,24}$/.test(channelId)) guild.set(userId, channelId);
+  }
+
+  function emitVoice(event: string, data: any): void {
+    for (const handler of voiceDispatchHandlers) {
+      try { handler(event, data); } catch { /* voice listeners must not break the gateway */ }
+    }
+  }
+
+  function destroyVoiceAdapters(): void {
+    for (const adapter of voiceAdapters.values()) {
+      try { adapter.destroy(); } catch { /* best effort */ }
+    }
+    voiceAdapters.clear();
+  }
 
   function notify(event: Parameters<NonNullable<DiscordGatewayTransportOptions["onError"]>>[0], status?: number): void {
     try { options.onError?.(event, status); } catch { /* diagnostics must not affect transport lifecycle */ }
@@ -97,6 +141,7 @@ export function createDiscordGatewayTransport(options: DiscordGatewayTransportOp
           sequence = null;
         }
         notify("gateway_disconnected", code);
+        destroyVoiceAdapters();
         finish("reconnect");
       });
       current.addEventListener("message", (event) => {
@@ -150,6 +195,35 @@ export function createDiscordGatewayTransport(options: DiscordGatewayTransportOp
           notify("gateway_ready");
           return;
         }
+        if (payload.t === "GUILD_CREATE") {
+          const guildId = typeof payload.d?.id === "string" ? payload.d.id : "";
+          const states = Array.isArray(payload.d?.voice_states) ? payload.d.voice_states : [];
+          for (const state of states) {
+            rememberVoiceState(guildId, String(state?.user_id ?? ""), typeof state?.channel_id === "string" ? state.channel_id : null);
+          }
+          emitVoice("GUILD_CREATE", payload.d);
+          return;
+        }
+        if (payload.t === "VOICE_STATE_UPDATE") {
+          const data = payload.d;
+          const guildId = typeof data?.guild_id === "string" ? data.guild_id : "";
+          const userId = typeof data?.user_id === "string" ? data.user_id : "";
+          rememberVoiceState(guildId, userId, typeof data?.channel_id === "string" ? data.channel_id : null);
+          if (userId && userId === botUserId) {
+            const adapter = voiceAdapters.get(guildId);
+            if (!data?.channel_id) adapter?.destroy();
+            else adapter?.onVoiceStateUpdate(data);
+          }
+          emitVoice("VOICE_STATE_UPDATE", data);
+          return;
+        }
+        if (payload.t === "VOICE_SERVER_UPDATE") {
+          const data = payload.d;
+          const guildId = typeof data?.guild_id === "string" ? data.guild_id : "";
+          voiceAdapters.get(guildId)?.onVoiceServerUpdate(data);
+          emitVoice("VOICE_SERVER_UPDATE", data);
+          return;
+        }
         if (payload.t === "INTERACTION_CREATE") {
           const data = payload.d;
           const author = data?.member?.user ?? data?.user;
@@ -178,6 +252,7 @@ export function createDiscordGatewayTransport(options: DiscordGatewayTransportOp
             createdAt: Date.now(),
             attachments: [],
             componentCustomId: customId,
+            ...(typeof data.guild_id === "string" && /^\d{1,24}$/.test(data.guild_id) ? { guildId: data.guild_id } : {}),
           };
           void callback?.(message).catch(() => notify("message_handler_failed"));
           return;
@@ -203,6 +278,7 @@ export function createDiscordGatewayTransport(options: DiscordGatewayTransportOp
           content: content.slice(0, 20_000),
           createdAt: typeof data.timestamp === "string" ? Date.parse(data.timestamp) || Date.now() : Date.now(),
           attachments,
+          guildId: String(data.guild_id),
         };
         if (!/^\d{1,24}$/.test(message.id) || !/^\d{1,24}$/.test(message.channelId) || !/^\d{1,24}$/.test(message.author.id)) return;
         void callback?.(message).catch(() => notify("message_handler_failed"));
@@ -280,11 +356,58 @@ export function createDiscordGatewayTransport(options: DiscordGatewayTransportOp
       controller?.abort();
       try { socket?.close(); } catch { /* best effort */ }
       socket = undefined;
+      destroyVoiceAdapters();
       await loop;
       controller = undefined;
       loop = undefined;
       sequence = null;
       botUserId = undefined;
+      voiceStates.clear();
+    },
+    getBotUserId() { return botUserId; },
+    getUserVoiceChannelId(guildId, userId) {
+      return voiceStates.get(guildId)?.get(userId);
+    },
+    findGuildIdForUser(userId) {
+      for (const [guildId, members] of voiceStates) {
+        if (members.has(userId)) return guildId;
+      }
+      return undefined;
+    },
+    listVoiceMembers(guildId, channelId) {
+      const members = voiceStates.get(guildId);
+      if (!members) return [];
+      return [...members.entries()].filter(([, current]) => current === channelId).map(([userId]) => userId);
+    },
+    sendGatewayPayload(payload) {
+      try {
+        send(payload as Record<string, unknown>);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    createVoiceAdapterCreator(guildId) {
+      return (methods) => {
+        voiceAdapters.set(guildId, methods);
+        return {
+          sendPayload(payload) {
+            try {
+              send(payload as Record<string, unknown>);
+              return true;
+            } catch {
+              return false;
+            }
+          },
+          destroy() {
+            if (voiceAdapters.get(guildId) === methods) voiceAdapters.delete(guildId);
+          },
+        };
+      };
+    },
+    onVoiceDispatch(handler) {
+      voiceDispatchHandlers.add(handler);
+      return () => { voiceDispatchHandlers.delete(handler); };
     },
   };
 }

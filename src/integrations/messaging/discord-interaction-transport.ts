@@ -6,6 +6,7 @@ interface DiscordInteraction {
   type?: number;
   id?: string;
   channel_id?: string;
+  guild_id?: string;
   application_id?: string;
   token?: string;
   data?: {
@@ -200,14 +201,23 @@ export function createDiscordInteractionTransport(options: DiscordInteractionTra
           createdAt: now,
           attachments: [],
           componentCustomId: customId,
+          ...(typeof interaction.guild_id === "string" && /^\d{1,24}$/.test(interaction.guild_id) ? { guildId: interaction.guild_id } : {}),
         };
       } else {
         const incomingCommand = interaction.data?.name;
         if (!incomingCommand || !commandNames.includes(incomingCommand)) {
           return { status: 200, body: { type: 4, data: { content: "Unsupported command.", flags: 64 } } };
         }
-        const optionName = incomingCommand === commandName ? taskOptionName : incomingCommand === "approve" || incomingCommand === "deny" ? "approval_id" : "job_id";
-        const optionValue = interaction.data?.options?.find((option) => option.name === optionName)?.value;
+        const optionName = incomingCommand === commandName
+          ? taskOptionName
+          : incomingCommand === "approve" || incomingCommand === "deny"
+            ? "approval_id"
+            : incomingCommand === "join" || incomingCommand === "leave"
+              ? ""
+              : "job_id";
+        const optionValue = optionName
+          ? interaction.data?.options?.find((option) => option.name === optionName)?.value
+          : undefined;
         const argument = typeof optionValue === "string" ? optionValue : "";
         event = {
           signatureVerified: true,
@@ -219,6 +229,7 @@ export function createDiscordInteractionTransport(options: DiscordInteractionTra
             : (argument ? `/${incomingCommand} ${argument}` : `/${incomingCommand}`),
           createdAt: now,
           attachments: [],
+          ...(typeof interaction.guild_id === "string" && /^\d{1,24}$/.test(interaction.guild_id) ? { guildId: interaction.guild_id } : {}),
         };
       }
       pendingInteractions.set(event.id, {

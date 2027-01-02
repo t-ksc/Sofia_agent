@@ -17,6 +17,12 @@ import { installProcessErrorHandlers } from "../platform/socket-guard.js";
 import { restartRecoveryNotice } from "../brain/job-recovery-notice.js";
 import { setOwnerReplyWaiter } from "../integrations/messaging/owner-reply.js";
 import { ownerFullAccessEnabled } from "../security/owner-access.js";
+import { createDiscordVoiceRuntime, type DiscordVoiceRuntime } from "../voice/runtime.js";
+import { parseDiscordVoiceCommand } from "../voice/commands.js";
+import { registerDiscordVoiceCommands } from "../voice/register-commands.js";
+import { loadDiscordVoiceRuntimeConfig } from "../voice/config.js";
+import { logSpeechProbe, probeSpeechToText, probeTextToSpeech } from "../voice/probe.js";
+import type { DiscordGatewayTransport } from "../integrations/messaging/discord-gateway-transport.js";
 
 installProcessErrorHandlers();
 
@@ -73,7 +79,8 @@ if (discordRequested && !discordConfigured) {
   console.error("Discord integration disabled: required configuration is incomplete; API will continue without Discord.");
 }
 let discordTransport: ReturnType<typeof createDiscordInteractionTransport> | undefined;
-let discordGatewayTransport: ReturnType<typeof createDiscordGatewayTransport> | undefined;
+let discordGatewayTransport: DiscordGatewayTransport | undefined;
+let discordVoiceRuntime: DiscordVoiceRuntime | undefined;
 const discordAbort = new AbortController();
 let discordRecoveryTimer: ReturnType<typeof setInterval> | undefined;
 
@@ -89,7 +96,7 @@ if (discordConfigured) {
     publicKeyHex: discordPublicKey,
     botToken: discordBotToken,
     commandName: process.env.DISCORD_COMMAND_NAME?.trim() || "run",
-    additionalCommandNames: ["status", "cancel", "resume", "approve", "deny"],
+    additionalCommandNames: ["status", "cancel", "resume", "approve", "deny", "join", "leave"],
     allowedUserIds: discordUserIds,
     allowedChannelIds: discordChannelIds,
     onError: (event, status) => console.error("Discord transport error:", event, status ?? ""),
@@ -125,9 +132,30 @@ if (discordConfigured) {
     if (!isDiscordPrincipalAllowed(message, discordAllowedUserIds, discordAllowedChannelIds)) {
       return;
     }
+    if (discordVoiceRuntime && await discordVoiceRuntime.handleMessage(message)) {
+      return;
+    }
+    if (parseDiscordVoiceCommand(message.content)) {
+      await discordTransport?.sendMessage(
+        message.channelId,
+        "Discord voice needs DISCORD_GATEWAY_ENABLED=true, Guild Voice States, and a working speech provider. / ต้องเปิด Gateway และตั้งค่าเสียงก่อน",
+        undefined,
+        message.id,
+      );
+      return;
+    }
     await dispatchDiscordMessage(message);
   };
   await discordTransport.start(discordAbort.signal, handleDiscordMessage);
+  try {
+    await registerDiscordVoiceCommands({
+      botToken: discordBotToken,
+      applicationId: process.env.DISCORD_APPLICATION_ID,
+      guildId: process.env.DISCORD_GUILD_ID,
+    });
+  } catch (error) {
+    console.error("Discord voice command registration failed:", error instanceof Error ? error.message : "UnknownError");
+  }
   // Gateway intake is opt-in and reuses the exact same allowlisted shared handler.
   // MESSAGE_CONTENT must also be enabled for the application in Discord Developer Portal.
   if (process.env.DISCORD_GATEWAY_ENABLED?.trim().toLowerCase() === "true") {
@@ -137,11 +165,39 @@ if (discordConfigured) {
         onError: (event, status) => console.error("Discord Gateway event:", event, status ?? ""),
       });
       await discordGatewayTransport.start(discordAbort.signal, handleDiscordMessage);
+      try {
+        discordVoiceRuntime = await createDiscordVoiceRuntime({
+          gateway: discordGatewayTransport,
+          jobRuntime: deps.jobRuntime,
+          sender: discordTransport,
+          allowedUserIds: discordAllowedUserIds,
+          allowedChannelIds: discordAllowedChannelIds,
+          signal: discordAbort.signal,
+          ...(deps.conversationMemory ? { conversationMemory: deps.conversationMemory } : {}),
+          approvalBroker: chatApprovals,
+          onError: (error) => console.error("Discord voice event:", error instanceof Error ? error.name : "UnknownError"),
+        });
+        if (!discordVoiceRuntime.enabled) {
+          console.error("Discord voice disabled: optional voice libraries or speech providers are unavailable.");
+        }
+      } catch (error) {
+        discordVoiceRuntime = undefined;
+        console.error("Discord voice disabled:", error instanceof Error ? error.name : "UnknownError");
+      }
     } catch (error) {
       // An optional Gateway failure must not take down the existing API or slash-command transport.
       discordGatewayTransport = undefined;
+      discordVoiceRuntime = undefined;
       console.error("Discord Gateway disabled:", error instanceof Error ? error.name : "UnknownError");
     }
+  }
+  try {
+    const speech = loadDiscordVoiceRuntimeConfig();
+    logSpeechProbe("stt", await probeSpeechToText(speech.stt));
+    logSpeechProbe("tts", await probeTextToSpeech(speech.tts));
+  } catch {
+    logSpeechProbe("stt", { available: false, status: 0 });
+    logSpeechProbe("tts", { available: false, status: 0 });
   }
 
   // Retry recovery notifications while the process is alive. A crashed worker may
@@ -215,6 +271,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     chatApprovals.shutdown();
     if (typeof discordRecoveryTimer !== "undefined") clearInterval(discordRecoveryTimer);
     if (typeof jobRecoveryTimer !== "undefined") clearInterval(jobRecoveryTimer);
+    void discordVoiceRuntime?.stop();
     void discordTransport?.stop();
     void discordGatewayTransport?.stop();
     void telegramRuntime?.stop().catch(() => console.error("Telegram integration shutdown failed."));
