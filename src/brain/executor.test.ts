@@ -231,6 +231,55 @@ test("Brain retries one malformed understanding with bounded schema feedback", a
   assert.equal(report.usage.modelCalls, 3);
 });
 
+test("Brain retries idempotent read-only tools with bounded backoff", async () => {
+  let attempts = 0;
+  const tools = makeTools();
+  const execute = tools.execute.bind(tools);
+  tools.execute = async (call, context) => {
+    if (call.tool === "workspace.list_files") {
+      attempts += 1;
+      if (attempts < 3) {
+        return {
+          ok: false,
+          outcome: "safe_to_retry",
+          data: null,
+          evidenceId: "transient-" + attempts,
+          error: { category: "network_error", message: "temporary read failure" },
+        };
+      }
+    }
+    return execute(call, context);
+  };
+  const reasoner: BrainReasoner = {
+    async prepare(request) {
+      const parsed = JSON.parse(request) as { phase: string };
+      const value = parsed.phase === "understand"
+        ? {
+            objective: "Inspect workspace files", constraints: [], assumptions: [],
+            requiredCapabilities: ["file-read"], requiredTools: ["workspace.list_files"],
+            risk: "low", successCriteria: ["file list returned"], ambiguities: [],
+          }
+        : {
+            strategy: "initial", reason: "Read workspace inventory",
+            steps: [{ id: "list", objective: "List workspace files", dependencies: [],
+              call: { tool: "workspace.list_files", input: { path: "." } } }],
+          };
+      return {
+        inputTokens: 10,
+        async invoke() { return { value, usage: { inputTokens: 10, outputTokens: 20 } }; },
+      };
+    },
+  };
+  const brain = createSofiaBrain({
+    dependencies: { reasoner, tools, allowShell: false, allowNetwork: false },
+    limits: { maxSteps: 4, maxToolCalls: 10, maxReplans: 1, maxModelCalls: 4,
+      maxTokens: 1000, maxContextTokens: 500, maxOutputTokens: 100, timeoutMs: 5000 },
+  });
+  const report = await brain.run({ task: "List the workspace files" });
+  assert.equal(attempts, 3);
+  assert.equal(report.completed, true, report.summary);
+});
+
 test("Brain completes a coding loop only after trusted verification", async () => {
   const brain = createSofiaBrain({
     dependencies: {
