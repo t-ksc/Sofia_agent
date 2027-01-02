@@ -141,32 +141,50 @@ test("gateway meters actual provider usage exactly once", async () => {
   assert.equal(budget.snapshot().reservedTokens, 0);
 });
 
-test("gateway rejects incomplete provider output without retrying", async () => {
+test("gateway retries incomplete provider output on the same route without a smaller cap", async () => {
   const budget = makeBudget();
   let calls = 0;
+  const seenCaps: number[] = [];
 
   const gateway = new TokenAwareGateway(
     budget,
     [
-      route(async () => {
-        calls += 1;
-        return {
-          value: { partial: true },
-          usage: { inputTokens: 10, outputTokens: 5 },
-          finishReason: "length",
-        };
-      }),
+      {
+        ...route(async () => {
+          calls += 1;
+          return {
+            value: { partial: true },
+            usage: { inputTokens: 10, outputTokens: 5 },
+            finishReason: "length",
+          };
+        }),
+        prepare() {
+          return {
+            inputTokensUpperBound: 13,
+            invoke: async ({ maxOutputTokens }) => {
+              calls += 1;
+              seenCaps.push(maxOutputTokens);
+              return {
+                value: { partial: true },
+                usage: { inputTokens: 10, outputTokens: 5 },
+                finishReason: "length" as const,
+              };
+            },
+          };
+        },
+      },
     ],
   );
 
   await assert.rejects(
     gateway.generate(request()),
     (error: unknown) =>
-      error instanceof GatewayError && error.code === "incomplete_output",
+      error instanceof GatewayError && error.code === "model_call_failed",
   );
 
-  assert.equal(calls, 1);
-  assert.equal(budget.snapshot().chargedTokens, 15);
+  assert.equal(calls, 3);
+  assert.deepEqual(seenCaps, [50, 0, 0]);
+  assert.equal(budget.snapshot().chargedTokens, 45);
 });
 
 test("gateway stops when provider usage exceeds the reserved cap", async () => {
@@ -307,7 +325,7 @@ test("gateway preserves bounded allowlisted provider type/code diagnostics only"
 
 for (const [message, expected] of [
   ["Model gateway returned no usable content (finish_reason=end_turn).", "provider_empty_content_finish_end_turn"],
-  ["Model gateway returned no usable content (finish_reason=STOP).", "provider_empty_content"],
+  ["Model gateway returned no usable content (finish_reason=STOP).", "provider_empty_content_finish_stop"],
   ["Model gateway returned a refusal response.", "provider_refusal"],
   ["Provider did not return token usage", "provider_missing_usage"],
   ["Model provider fast temporarily unavailable.", "provider_circuit_open"],
@@ -401,6 +419,69 @@ test("gateway falls back once to another eligible route after malformed structur
   assert.equal(fallbackCalls, 1);
   assert.equal(budget.snapshot().calls, 2);
   assert.equal(budget.snapshot().reservedTokens, 0);
+});
+
+test("gateway recovers empty length output by retrying the same route", async () => {
+  const budget = makeBudget(10_000);
+  let calls = 0;
+  const gateway = new TokenAwareGateway(budget, [{
+    ...route(async () => {
+      throw new Error("unused");
+    }),
+    maxOutputTokens: 0,
+    contextWindow: 8_000,
+    prepare() {
+      return {
+        inputTokensUpperBound: 13,
+        invoke: async () => {
+          calls += 1;
+          if (calls === 1) {
+            throw new MeteredProviderError(
+              { inputTokens: 13, outputTokens: 8 },
+              "provider_empty_content_finish_length",
+            );
+          }
+          return {
+            value: { recovered: true },
+            usage: { inputTokens: 13, outputTokens: 40 },
+            finishReason: "complete" as const,
+          };
+        },
+      };
+    },
+  }]);
+
+  assert.deepEqual(await gateway.generate(request()), { recovered: true });
+  assert.equal(calls, 2);
+});
+
+test("gateway keeps a normal complete response on the first call", async () => {
+  const budget = makeBudget();
+  let calls = 0;
+  const gateway = new TokenAwareGateway(budget, [
+    route(async () => {
+      calls += 1;
+      return { value: { ok: true }, usage: { inputTokens: 4, outputTokens: 2 }, finishReason: "complete" };
+    }),
+  ]);
+  assert.deepEqual(await gateway.generate(request()), { ok: true });
+  assert.equal(calls, 1);
+});
+
+test("uncapped output does not fail when actual usage exceeds a reserved output of zero", async () => {
+  const budget = makeBudget(10_000);
+  const gateway = new TokenAwareGateway(budget, [{
+    ...route(async () => ({
+      value: { ok: true },
+      usage: { inputTokens: 10, outputTokens: 400 },
+      finishReason: "complete",
+    })),
+    maxOutputTokens: 0,
+    contextWindow: 8_000,
+  }]);
+  assert.deepEqual(await gateway.generate(request()), { ok: true });
+  assert.equal(budget.snapshot().stopped, false);
+  assert.equal(budget.snapshot().chargedTokens, 410);
 });
 
 test("gateway does not fail over on provider authentication or billing errors", async () => {

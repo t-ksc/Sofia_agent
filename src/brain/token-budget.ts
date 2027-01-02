@@ -145,11 +145,16 @@ export class TokenBudget {
     this.stopped = true;
   }
 
-  reserve(key: string, maximum: TokenUsage): Reservation {
+  reserve(
+    key: string,
+    maximum: TokenUsage,
+    options: { enforceOutputCap?: boolean } = {},
+  ): Reservation {
     if (this.stopped) throw new BudgetError("run_stopped");
     if (!isTokenUsage(maximum)) throw new Error("Invalid token reservation");
 
     const reserved = { ...maximum };
+    const enforceOutputCap = options.enforceOutputCap !== false;
     const model = this.model(key);
     const accounts = [this.total, model.account];
     const tokens = reserved.inputTokens + reserved.outputTokens;
@@ -187,7 +192,7 @@ export class TokenBudget {
         const capExceeded =
           usageKnown &&
           (charged.inputTokens > reserved.inputTokens ||
-            charged.outputTokens > reserved.outputTokens);
+            (enforceOutputCap && charged.outputTokens > reserved.outputTokens));
 
         for (const account of accounts) {
           account.heldTokens -= tokens;

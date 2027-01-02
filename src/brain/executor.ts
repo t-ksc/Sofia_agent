@@ -1,5 +1,12 @@
 import { fenceUntrustedOutput } from "../security/untrusted.js";
 import { randomUUID } from "node:crypto";
+import {
+  DEFAULT_BRAIN_MODEL_CALLS,
+  DEFAULT_BRAIN_TIMEOUT_MS,
+  DEFAULT_CONTEXT_TOKENS,
+  UNLIMITED_TOKENS,
+} from "./inference-limits.js";
+import { userFacingBrainFailure } from "./user-facing-error.js";
 
 import {
   digest,
@@ -58,11 +65,11 @@ const DEFAULT_LIMITS: BrainLimits = {
   maxSteps: 40,
   maxToolCalls: 100,
   maxReplans: 4,
-  maxModelCalls: 12,
-  maxTokens: 60_000,
-  maxContextTokens: 16_000,
-  maxOutputTokens: 2_048,
-  timeoutMs: 120_000,
+  maxModelCalls: DEFAULT_BRAIN_MODEL_CALLS,
+  maxTokens: UNLIMITED_TOKENS,
+  maxContextTokens: DEFAULT_CONTEXT_TOKENS,
+  maxOutputTokens: 0,
+  timeoutMs: DEFAULT_BRAIN_TIMEOUT_MS,
 };
 
 const TRANSITIONS: Record<BrainState, readonly BrainState[]> = {
@@ -296,13 +303,13 @@ export class SofiaBrain {
     this.limits = { ...DEFAULT_LIMITS, ...limits };
 
     for (const [key, value] of Object.entries(this.limits)) {
-      const minimum = key === "maxReplans" ? 0 : 1;
+      const minimum = key === "maxReplans" || key === "maxOutputTokens" ? 0 : 1;
       if (!Number.isSafeInteger(value) || value < minimum) {
         throw new Error(`Invalid limit: ${key}`);
       }
     }
 
-    if (this.limits.maxOutputTokens >= this.limits.maxContextTokens) {
+    if (this.limits.maxOutputTokens > 0 && this.limits.maxOutputTokens >= this.limits.maxContextTokens) {
       throw new Error("Output budget must be below context capacity");
     }
   }
@@ -456,7 +463,7 @@ export class SofiaBrain {
         throw new Stop("Invalid inference token estimate");
       }
 
-      const estimatedContext = prepared.inputTokens + this.limits.maxOutputTokens;
+      const estimatedContext = prepared.inputTokens + (this.limits.maxOutputTokens > 0 ? this.limits.maxOutputTokens : 0);
 
       if (estimatedContext > this.limits.maxContextTokens) {
         if (recent.length === 0) {
@@ -1618,7 +1625,11 @@ export class SofiaBrain {
         state: "failed",
       });
 
-      const remainingRisks = [message];
+      const visibleMessage = userFacingBrainFailure(message);
+      if (visibleMessage !== message) {
+        console.error("[Sofia Brain failure]", { reason: message.slice(0, 300) });
+      }
+      const remainingRisks = visibleMessage === message ? [message] : [];
       if (this.dependencies.evolution && understanding) {
         this.dependencies.evolution.recordRun(understanding.requiredCapabilities[0] ?? "general", false);
       }
@@ -1634,7 +1645,7 @@ export class SofiaBrain {
 
       return this.report(
         false,
-        `Brain execution failed: ${message}`,
+        visibleMessage === message ? `Brain execution failed: ${message}` : visibleMessage,
         verification,
         [],
         false,

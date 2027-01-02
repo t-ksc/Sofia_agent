@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 
 import {
+  emptyOutputRetryLimit,
+  packingOutputHeadroom,
+  phaseOutputCap,
+} from "./inference-limits.js";
+import {
   BudgetError,
   TokenBudget,
   type Reservation,
@@ -50,6 +55,7 @@ export interface PreparedCall {
     maxOutputTokens: number;
     requestId: string;
     maxAttempts: 1;
+    recoverTruncated?: boolean;
   }): Promise<ProviderReply>;
 }
 
@@ -101,7 +107,7 @@ export class GatewayError extends Error {
 
 function safeProviderFailureReason(error: unknown): string {
   const message = error instanceof Error ? error.message : "";
-  const finishReason = message.match(/finish_reason=([a-z_]{1,32})/)?.[1];
+  const finishReason = message.match(/finish_reason=([A-Za-z_]{1,32})/)?.[1]?.toLowerCase();
   if (/provider_thinking_only_output|thinking[-_ ]only|only thinking blocks/i.test(message)) return "provider_thinking_only_output";
   if (/Model gateway returned a refusal response/i.test(message)) return "provider_refusal";
   if (/Provider did not return token usage/i.test(message)) return "provider_missing_usage";
@@ -135,27 +141,20 @@ function safeProviderFailureReason(error: unknown): string {
 
 class ContextTooLarge extends Error {}
 
-interface PhaseCap {
-  input: number;
-  output: number;
+function configuredPhaseOutputCap(phase: BrainPhase, routeMaxOutputTokens: number): number {
+  const caps = [phaseOutputCap(phase), routeMaxOutputTokens > 0 ? routeMaxOutputTokens : undefined]
+    .filter((value): value is number => value !== undefined && value > 0);
+  return caps.length ? Math.min(...caps) : 0;
 }
 
-const PHASE_CAPS: Record<BrainPhase, PhaseCap> = {
-  // Brain prompts include the registered tool catalog and task context. The
-  // previous 5k/8k byte ceilings rejected ordinary Thai chat requests before
-  // any provider call because UTF-8 byte estimates are intentionally conservative.
-  // Keep these bounded below the default 16k Brain context budget while leaving
-  // room for Thai text and the compact tool catalog.
-  understand: { input: 12_000, output: 700 },
-  respond: { input: 12_000, output: 1_400 },
-  plan: { input: 14_000, output: 1_400 },
-  replan: { input: 14_000, output: 1_800 },
-  implement: { input: 14_000, output: 4_000 },
-  diagnose: { input: 7_000, output: 900 },
-  review: { input: 10_000, output: 1_100 },
-  finalize: { input: 4_000, output: 600 },
-  subagent: { input: 12_000, output: 1_200 },
-};
+function isRecoverableOutputFailure(reason: string | undefined): boolean {
+  if (!reason) return false;
+  if (reason === "provider_invalid_response" || reason === "provider_empty_content" ||
+      reason === "provider_thinking_only_output" || reason === "provider_output_truncated") {
+    return true;
+  }
+  return reason.startsWith("provider_empty_content_finish_");
+}
 
 function validateCount(prepared: PreparedCall): PreparedCall {
   if (
@@ -172,10 +171,11 @@ function packContext(
   request: InferenceRequest,
   maxOutputTokens: number,
 ): PreparedCall {
-  const inputLimit = Math.min(
-    PHASE_CAPS[request.phase].input,
-    route.contextWindow - maxOutputTokens,
+  const outputHeadroom = packingOutputHeadroom(
+    maxOutputTokens > 0 ? maxOutputTokens : undefined,
+    route.contextWindow,
   );
+  const inputLimit = Math.max(0, route.contextWindow - outputHeadroom);
 
   if (inputLimit < 1) throw new ContextTooLarge();
 
@@ -260,7 +260,7 @@ export class TokenAwareGateway {
   constructor(
     private readonly budget: TokenBudget,
     private readonly routes: readonly InternalRoute[],
-    private readonly timeoutMs = 45_000,
+    private readonly timeoutMs = 300_000,
     private readonly routeRecoveryCooldownMs = 30_000,
   ) {
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647) {
@@ -335,11 +335,8 @@ export class TokenAwareGateway {
         continue;
       }
 
-      const maxOutputTokens = Math.min(
-        PHASE_CAPS[input.phase].output,
-        route.maxOutputTokens,
-      );
-      if (maxOutputTokens < 1) {
+      const maxOutputTokens = configuredPhaseOutputCap(input.phase, route.maxOutputTokens);
+      if (route.maxOutputTokens < 0) {
         rejected.outputLimit += 1;
         continue;
       }
@@ -348,7 +345,7 @@ export class TokenAwareGateway {
         const prepared = packContext(route, input, maxOutputTokens);
         const estimatedCost = this.budget.estimate(route.budgetKey, {
           inputTokens: prepared.inputTokensUpperBound,
-          outputTokens: maxOutputTokens,
+          outputTokens: maxOutputTokens > 0 ? maxOutputTokens : 0,
         });
 
         candidates.push({
@@ -382,82 +379,93 @@ export class TokenAwareGateway {
     let attempted = 0;
     let budgetRejected = 0;
 
-    // Try at most one request per eligible route. A malformed structured
-    // response may be recoverable on a different provider/model, but never
-    // retry the same route (which could duplicate cost without new evidence).
+    // Try eligible routes in cost order. Empty or truncated output may retry
+    // the same route without an output cap, then fall back to another route.
+    const sameRouteRetries = emptyOutputRetryLimit();
     for (const candidate of candidates) {
       signal.throwIfAborted();
-      let lease: Reservation;
-      try {
-        lease = this.budget.reserve(candidate.route.budgetKey, {
-          inputTokens: candidate.prepared.inputTokensUpperBound,
-          outputTokens: candidate.maxOutputTokens,
-        });
-      } catch (error: unknown) {
-        if (!(error instanceof BudgetError)) throw error;
-        if (error.code === "run_stopped") throw error;
-        budgetRejected += 1;
-        continue;
-      }
+      for (let attempt = 0; attempt <= sameRouteRetries; attempt += 1) {
+        let lease: Reservation;
+        try {
+          lease = this.budget.reserve(candidate.route.budgetKey, {
+            inputTokens: candidate.prepared.inputTokensUpperBound,
+            outputTokens: candidate.maxOutputTokens > 0 ? candidate.maxOutputTokens : 0,
+          }, { enforceOutputCap: candidate.maxOutputTokens > 0 });
+        } catch (error: unknown) {
+          if (!(error instanceof BudgetError)) throw error;
+          if (error.code === "run_stopped") throw error;
+          budgetRejected += 1;
+          break;
+        }
 
-      attempted += 1;
-      try {
-        const reply = await observeWithAbort(
-          candidate.prepared.invoke({
+        attempted += 1;
+        try {
+          const reply = await observeWithAbort(
+            candidate.prepared.invoke({
+              signal,
+              maxOutputTokens: attempt === 0 ? candidate.maxOutputTokens : 0,
+              requestId: randomUUID(),
+              maxAttempts: 1,
+              recoverTruncated: attempt > 0,
+            }),
             signal,
-            maxOutputTokens: candidate.maxOutputTokens,
-            requestId: randomUUID(),
-            maxAttempts: 1,
-          }),
-          signal,
-          () => {
-            // Unknown provider usage is charged at the full reservation and
-            // the run is stopped to prevent unmetered retries after timeout.
-            lease.settle();
-            this.budget.stop();
-          },
-        );
+            () => {
+              // Unknown provider usage is charged at the full reservation and
+              // the run is stopped to prevent unmetered retries after timeout.
+              lease.settle();
+              this.budget.stop();
+            },
+          );
 
-        const settled = lease.settle(reply.usage);
-        if (!settled.usageKnown) throw new GatewayError("invalid_usage");
-        if (settled.capExceeded) throw new GatewayError("provider_cap_exceeded");
-        if (reply.finishReason !== "complete") throw new GatewayError("incomplete_output");
+          const settled = lease.settle(reply.usage);
+          if (!settled.usageKnown) throw new GatewayError("invalid_usage");
+          if (settled.capExceeded) throw new GatewayError("provider_cap_exceeded");
+          if (reply.finishReason !== "complete") throw new GatewayError("incomplete_output");
 
-        this.routeFailures.delete(candidate.route.id);
-        this.routeOpenUntil.delete(candidate.route.id);
-        return { value: reply.value, usage: reply.usage };
-      } catch (error: unknown) {
-        lease.settle(error instanceof MeteredProviderError ? error.usage : undefined);
+          this.routeFailures.delete(candidate.route.id);
+          this.routeOpenUntil.delete(candidate.route.id);
+          return { value: reply.value, usage: reply.usage };
+        } catch (error: unknown) {
+          const meteredUsage = error instanceof MeteredProviderError
+            ? error.usage
+            : error && typeof error === "object" && "usage" in error
+              ? (error as { usage?: TokenUsage }).usage
+              : undefined;
+          lease.settle(meteredUsage);
 
-        if (signal.aborted) throw new GatewayError("cancelled_or_timed_out");
+          if (signal.aborted) throw new GatewayError("cancelled_or_timed_out");
 
-        const id = candidate.route.id;
-        const failures = (this.routeFailures.get(id) ?? 0) + 1;
-        this.routeFailures.set(id, failures);
-        if (failures >= 2) this.routeOpenUntil.set(id, Date.now() + this.routeRecoveryCooldownMs);
+          const id = candidate.route.id;
+          const failures = (this.routeFailures.get(id) ?? 0) + 1;
+          this.routeFailures.set(id, failures);
+          if (failures >= 2) this.routeOpenUntil.set(id, Date.now() + this.routeRecoveryCooldownMs);
 
-        const reason = error instanceof GatewayError
-          ? `gateway_${error.code}`
-          : error instanceof MeteredProviderError && error.safeReason
-            ? error.safeReason
-            : safeProviderFailureReason(error);
-        console.error("[Sofia Brain provider failure]", {
-          reason,
-          phase: input.phase,
-          routeId: candidate.route.id,
-        });
+          const reason = error instanceof GatewayError
+            ? (error.code === "incomplete_output" ? "provider_output_truncated" : `gateway_${error.code}`)
+            : error instanceof MeteredProviderError && error.safeReason
+              ? error.safeReason
+              : safeProviderFailureReason(error instanceof Error ? error : error);
+          console.error("[Sofia Brain provider failure]", {
+            reason,
+            phase: input.phase,
+            routeId: candidate.route.id,
+            attempt: attempt + 1,
+          });
 
-        const failure = error instanceof GatewayError
-          ? error
-          : new GatewayError("model_call_failed", reason);
-        lastFailure = failure;
+          const failure = error instanceof GatewayError && error.code !== "incomplete_output"
+            ? error
+            : new GatewayError("model_call_failed", reason);
+          lastFailure = failure;
 
-        // Only malformed/empty model output is safe to recover by selecting
-        // another already-approved route. Auth, billing, budget, timeout,
-        // cancellation, and policy failures stop immediately.
-        const recoverable = failure.code === "model_call_failed" &&
-          ["provider_invalid_response", "provider_empty_content", "provider_thinking_only_output", "provider_output_truncated"].includes(failure.reason ?? "");
-        if (!recoverable) throw failure;
+          const recoverable = failure.code === "model_call_failed" && isRecoverableOutputFailure(failure.reason);
+          const retrySameRoute = recoverable && attempt < sameRouteRetries &&
+            (failure.reason === "provider_output_truncated" ||
+              failure.reason === "provider_empty_content" ||
+              Boolean(failure.reason?.startsWith("provider_empty_content_finish_")));
+          if (retrySameRoute && !this.budget.snapshot().stopped) continue;
+          if (!recoverable) throw failure;
+          break;
+        }
       }
     }
 

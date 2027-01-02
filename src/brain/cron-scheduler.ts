@@ -269,7 +269,7 @@ export class CronScheduler {
     const schedule: CronSchedule = {
       ...input, enabled: undefined, misfirePolicy: input.misfirePolicy ?? "skip",
       maxRetries: Math.max(0, Math.min(10, Math.floor(input.maxRetries ?? 0))),
-      timeoutMs: Math.max(1_000, Math.min(3_600_000, Math.floor(input.timeoutMs ?? 120_000))),
+      timeoutMs: Math.max(1_000, Math.min(3_600_000, Math.floor(input.timeoutMs ?? 900_000))),
       id: randomUUID(), status: input.enabled === false ? "disabled" : "enabled",
       createdAt: now, updatedAt: now,
       nextRunAt: initialRun.toISOString(),
