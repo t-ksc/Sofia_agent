@@ -32,7 +32,6 @@ export function diagnoseComputerFailure(
   task: string,
 ): ComputerFailureDiagnosis {
   const value = detail.toLowerCase();
-  const page = (observation.title ?? "") + "\\n" + observation.tree;
   const actionHasSelector = "selector" in action && Boolean(action.selector);
   if (/permission|forbidden|access denied|approval required|captcha|bot.?check|security challenge/.test(value)) {
     return { category: "permission_or_safety_boundary", strategy: "stop_at_safety_boundary", confidence: "high", reason: "The action encountered an authorization or security boundary.", instruction: "Stop automated interaction and request authorized owner takeover; do not bypass the boundary." };
@@ -363,7 +362,7 @@ export class LiveComputerSession {
     actionFingerprint: string;
     evidenceFingerprint: string;
     strategy: string;
-    outcome: "replanned" | "stopped";
+    outcome: "replanned" | "stopped" | "verified";
   }): void {
     this.recoveryEvents.push({
       ...event,
