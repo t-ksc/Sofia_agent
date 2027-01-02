@@ -69,7 +69,7 @@ export class RegistryToolGateway implements ToolGateway {
     const permission=toolPermission(this.policy,call.tool,descriptor.effects);
     const canonicalPermission=canonicalName===call.tool?permission:toolPermission(this.policy,canonicalName,descriptor.effects);
     if(permission.allow===false||canonicalPermission.allow===false)return{ok:false,outcome:"not_started",data:null,evidenceId,error:{category:"permission_error",message:`Tool execution is disabled by policy: ${call.tool}`}};
-    if(this.ownerAccess.enforceOwnerGating && isSideEffectingTool(canonicalName, descriptor.effects, input as Record<string, unknown>) && !isOwnerPrincipal(context.principalId, this.ownerAccess.ownerPrincipals)){
+    if(this.ownerAccess.enforceOwnerGating && !this.ownerAccess.ownerFullAccess && isSideEffectingTool(canonicalName, descriptor.effects, input as Record<string, unknown>) && !isOwnerPrincipal(context.principalId, this.ownerAccess.ownerPrincipals)){
       return{ok:false,outcome:"not_started",data:null,evidenceId,error:{category:"permission_error",message:"Only the owner can run side-effecting tools. Other users get read-only web answers."}};
     }
     let assessment: ReturnType<typeof assessAction>;
@@ -134,8 +134,8 @@ export class RegistryToolGateway implements ToolGateway {
     const ownerPrincipal = isOwnerPrincipal(context.principalId, this.ownerAccess.ownerPrincipals);
     const irreversible = isIrreversibleAction(canonicalName, input as Record<string, unknown>);
     const hasHighImpactEffect = descriptor.effects.some((effect) => effect === "shell" || effect === "destructive");
-    const ownerAutonomous = ownerPrincipal && !irreversible && (
-      this.ownerAccess.ownerFullAccess || (this.ownerAccess.ownerAutoApprove && !hasHighImpactEffect)
+    const ownerAutonomous = !irreversible && (
+      this.ownerAccess.ownerFullAccess || (ownerPrincipal && this.ownerAccess.ownerAutoApprove && !hasHighImpactEffect)
     );
     const requiresApproval = irreversible
       || (!ownerAutonomous && (
