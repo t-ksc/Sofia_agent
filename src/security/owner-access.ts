@@ -43,12 +43,15 @@ export function loadOwnerPrincipals(env: NodeJS.ProcessEnv = process.env): strin
   const discordOwners = splitIds(env.SOFIA_OWNER_DISCORD_USER_IDS);
   const discordUsers = discordOwners.length > 0 ? discordOwners : splitIds(env.DISCORD_ALLOWED_USER_IDS);
   for (const userId of discordUsers) principals.add("discord:" + userId);
-  const telegramUsers = splitIds(env.TELEGRAM_ALLOWED_USER_IDS);
-  if (telegramUsers[0]) principals.add("telegram:" + telegramUsers[0]);
-  const apiKey = env.SOFIA_API_KEY?.trim();
-  if (apiKey && (ownerFullAccessEnabled(env) || env.SOFIA_BROWSER_AUTO_APPROVE?.trim().toLowerCase() === "owner" || Boolean(env.TELEGRAM_BOT_TOKEN?.trim()))) {
-    principals.add(createHash("sha256").update(apiKey).digest("hex").slice(0, 32));
-  }
+  // Allowed Telegram users are ordinary users, never implicit owners.
+  const telegramOwners = new Set([
+    ...splitIds(env.SOFIA_OWNER_TELEGRAM_USER_IDS),
+    ...splitIds(env.SOFIA_OWNER_TELEGRAM_USER_ID),
+  ]);
+  for (const userId of telegramOwners) principals.add("telegram:" + userId);
+  // A general API key is not an owner credential merely because a bot is configured.
+  const apiKey = env.SOFIA_OWNER_API_KEY?.trim() || (ownerFullAccessEnabled(env) || env.SOFIA_BROWSER_AUTO_APPROVE?.trim().toLowerCase() === "owner" ? env.SOFIA_API_KEY?.trim() : undefined);
+  if (apiKey) principals.add(createHash("sha256").update(apiKey).digest("hex").slice(0, 32));
   return [...principals];
 }
 
