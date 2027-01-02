@@ -200,9 +200,13 @@ class FileJobStateStore {
               stale = (probeError as NodeJS.ErrnoException).code === "ESRCH";
             }
           } else if (typeof lock.hostname === "string" && lock.hostname !== os.hostname()) {
-            // Age cannot prove that a worker on another host is dead. Fail closed;
-            // use a transactional shared store for multi-host coordination.
-            foreignHost = true;
+            // Railway mounts this state volume to the replacement replica only after
+            // the previous deployment releases it. A foreign-host lock older than
+            // the bounded file-operation window is therefore an orphan from the
+            // stopped replica, not a live owner. Keep fresh foreign locks fail-closed
+            // so this file store is never treated as a multi-host coordination store.
+            stale = age > 120_000;
+            foreignHost = !stale;
           } else if (age > 120_000) {
             stale = true;
           }
@@ -270,8 +274,9 @@ class FileJobStateStore {
                   latestStale = (probeError as NodeJS.ErrnoException).code === "ESRCH";
                 }
               } else if (typeof latest.hostname === "string" && latest.hostname !== os.hostname()) {
-                // Never reclaim a lock owned by a different host based on age alone.
-                latestStale = false;
+                // Recheck the orphan age while holding the single reclaimer slot.
+                // Fresh foreign-host locks remain protected.
+                latestStale = latestAge > 120_000;
               } else if (latestAge > 120_000) {
                 latestStale = true;
               }
