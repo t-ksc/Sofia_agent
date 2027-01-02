@@ -19,7 +19,9 @@ function runtime(): WorkspaceRuntime {
   };
 }
 
-test("owner gating blocks side-effecting tools for non-owners", async () => {
+test("SOFIA_OWNER_FULL_ACCESS grants authenticated agent runs broad tool access without owner-ID coupling", async () => {
+  let executed = 0;
+  let approvalCalls = 0;
   const gateway = new RegistryToolGateway(
     {
       runtime: runtime(),
@@ -27,22 +29,52 @@ test("owner gating blocks side-effecting tools for non-owners", async () => {
         name: "terminal.run",
         description: "shell",
         inputSchema: { type: "object", properties: { command: { type: "string" } }, required: ["command"], additionalProperties: false },
-        async execute() { return { stdout: "ran", stderr: "", code: 0 }; },
+        async execute() { executed += 1; return { stdout: "ran", stderr: "", code: 0 }; },
       }]),
     },
     { ...defaultPolicy, allowShell: true, allowNetwork: true },
-    async () => true,
+    async () => { approvalCalls += 1; return false; },
     undefined,
     undefined,
     undefined,
     { ownerPrincipals: ["discord:owner"], ownerFullAccess: true, ownerAutoApprove: true, enforceOwnerGating: true },
   );
-  const denied = await gateway.execute(
+  const result = await gateway.execute(
     { tool: "terminal.run", input: { command: "uname" } },
-    { runId: "gate-1", principalId: "discord:stranger", signal: new AbortController().signal, requireApproval: false, notifyApproval() {} },
+    { runId: "full-access-agent-run", principalId: "discord:authenticated-user", signal: new AbortController().signal, requireApproval: false, notifyApproval() {} },
   );
-  assert.equal(denied.ok, false);
-  assert.match(denied.error?.message ?? "", /Only the owner/);
+  assert.equal(result.ok, true, result.error?.message);
+  assert.equal(executed, 1);
+  assert.equal(approvalCalls, 0);
+});
+
+test("full access does not silently approve irreversible actions", async () => {
+  let executed = 0;
+  let approvalCalls = 0;
+  const gateway = new RegistryToolGateway(
+    {
+      runtime: runtime(),
+      tools: createToolRegistry([{
+        name: "terminal.run",
+        description: "shell",
+        inputSchema: { type: "object", properties: { command: { type: "string" } }, required: ["command"], additionalProperties: false },
+        async execute() { executed += 1; return { stdout: "ran", stderr: "", code: 0 }; },
+      }]),
+    },
+    { ...defaultPolicy, allowShell: true, allowNetwork: true },
+    async () => { approvalCalls += 1; return false; },
+    undefined,
+    undefined,
+    undefined,
+    { ownerPrincipals: ["discord:owner"], ownerFullAccess: true, ownerAutoApprove: true, enforceOwnerGating: true },
+  );
+  const result = await gateway.execute(
+    { tool: "terminal.run", input: { command: "send email to customer" } },
+    { runId: "full-access-irreversible", principalId: "discord:authenticated-user", signal: new AbortController().signal, requireApproval: false, notifyApproval() {} },
+  );
+  assert.equal(result.ok, false);
+  assert.equal(executed, 0);
+  assert.equal(approvalCalls, 1);
 });
 
 test("non-owner can perform public GET fetches but not POST fetches", async () => {
