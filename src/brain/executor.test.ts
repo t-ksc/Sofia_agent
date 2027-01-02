@@ -2139,3 +2139,41 @@ test("Brain does not evaluate data returned by a failed verification probe", asy
   assert.equal(report.verification[0]?.passed, false);
   assert.match(report.verification[0]?.detail ?? "", /fresh observation failed/);
 });
+
+
+test("Brain rejects a successful verification acknowledgement with an uncertain outcome", async () => {
+  const tools = makeTools();
+  const execute = tools.execute.bind(tools);
+  tools.execute = async (call, context) => {
+    if (call.tool === "workspace.list_files") {
+      return {
+        ok: true,
+        outcome: "uncertain",
+        data: ["hello.txt"],
+        evidenceId: "uncertain-probe-outcome",
+      };
+    }
+    return execute(call, context);
+  };
+  let evaluatorCalls = 0;
+  const brain = createSofiaBrain({
+    dependencies: { reasoner: makeReasoner(), tools, allowShell: false, allowNetwork: false },
+    limits: { maxSteps: 4, maxToolCalls: 10, maxReplans: 0, maxModelCalls: 4, maxTokens: 1000, maxContextTokens: 500, maxOutputTokens: 100, timeoutMs: 5000 },
+  });
+  const report = await brain.run({
+    task: "Create hello.txt",
+    acceptanceCriteria: [{
+      id: "file-exists",
+      description: "hello.txt exists",
+      probe: { tool: "workspace.list_files", input: { path: "." } },
+      evaluate() {
+        evaluatorCalls += 1;
+        return { passed: true, detail: "file exists" };
+      },
+    }],
+  });
+  assert.equal(evaluatorCalls, 0);
+  assert.equal(report.completed, false);
+  assert.equal(report.verification[0]?.passed, false);
+  assert.match(report.verification[0]?.detail ?? "", /outcome was not confirmed: uncertain/);
+});
