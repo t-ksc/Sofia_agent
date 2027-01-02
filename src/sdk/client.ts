@@ -17,6 +17,7 @@ export interface SofiaRunInput {
   modelRouteId?: string;
   maxSteps?: number;
   acceptanceCriteria?: Array<{ id: string; description: string; probe: { tool: string; input: Record<string, unknown> } }>;
+  images?: Array<{ url?: string; base64?: string; mediaType?: string; filename?: string }>;
 }
 
 export interface SofiaModelOption {

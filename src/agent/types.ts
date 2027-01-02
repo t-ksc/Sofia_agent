@@ -23,6 +23,7 @@ export interface AgentRequest {
   useBrain?: boolean;
   signal?: AbortSignal;
   onEvent?: (event: AgentEvent) => void;
+  images?: Array<{ mediaType: "image/png" | "image/jpeg" | "image/webp"; base64: string }>;
 }
 export interface AgentEvent { type:"run.started"|"task.classified"|"model.selected"|"model.completed"|"tool.started"|"tool.completed"|"tool.failed"|"tool.output_suspicious"|"tool.approval_required"|"review.started"|"review.completed"|"retry"|"run.completed"|"run.failed"; message:string; step?:number; metadata?:Record<string,unknown>; }
 export interface AgentResult {

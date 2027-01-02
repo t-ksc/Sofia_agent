@@ -65,7 +65,7 @@ export class SofiaAgent {
           conversationKey,
           platform: "api",
           principalId,
-          text: request.task,
+          text: request.task + (request.images?.length ? "\n[Attached images: " + request.images.length + "]" : ""),
         });
       }
       if (request.sessionId && this.deps.sessionStore) {
@@ -111,6 +111,13 @@ export class SofiaAgent {
           jobId: result.runId,
           ...(snapshot?.observations ? { observations: snapshot.observations } : {}),
         });
+        if (request.images?.length) {
+          await conversationMemory.recordImageDescription({
+            conversationKey,
+            platform: "api",
+            description: result.output,
+          }).catch(() => undefined);
+        }
       }
       return result;
     } catch (error) {
@@ -207,6 +214,7 @@ export class SofiaAgent {
         ? { acceptanceCriteria: request.acceptanceCriteria }
         : {}),
       ...(request.signal ? { signal: request.signal } : {}),
+      ...(request.images?.length ? { images: request.images } : {}),
     });
 
     if (!report.completed) {

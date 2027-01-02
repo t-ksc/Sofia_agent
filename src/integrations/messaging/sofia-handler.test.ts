@@ -53,13 +53,20 @@ test("command-only mode can be enabled for deployments that require it", async (
   assert.deepEqual(h.starts.map((entry) => entry.task), ["build the project"]);
 });
 
-test("provider slash commands and attachment-only messages never start tasks", async () => {
+test("provider slash commands never start tasks", async () => {
   const h = harness();
   const handle = createSofiaMessagingHandler({ ...h });
   assert.equal(await handle(inbound("/start")), undefined);
   assert.equal(await handle(inbound("/status")), undefined);
-  assert.equal(await handle(inbound("", { attachments: [{ id: "attachment-1" }] })), undefined);
   assert.equal(h.starts.length, 0);
+});
+
+test("attachment-only messages start a vision task", async () => {
+  const h = harness();
+  const handle = createSofiaMessagingHandler({ ...h });
+  assert.equal(await handle(inbound("", { attachments: [{ id: "attachment-1", contentType: "image/png" }] })), "รับคำขอแล้วครับ กำลังเริ่มทำงาน (รหัสงาน: run-123)");
+  assert.equal(h.starts.length, 1);
+  assert.match(h.starts[0]?.task ?? "", /attached image/i);
 });
 
 test("command prefix can be configured for a bot mention", async () => {

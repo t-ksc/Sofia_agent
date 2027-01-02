@@ -202,6 +202,28 @@ export function createTelegramHttpTransport(options: TelegramHttpTransportOption
         throw new Error("Telegram photo delivery failed.");
       }
     },
+    async downloadFile(fileId) {
+      if (stopped) throw new Error("Telegram transport is stopped.");
+      const activeController = controller;
+      if (!activeController || activeController.signal.aborted) throw new Error("Telegram transport is stopped.");
+      if (!/^[A-Za-z0-9_-]{1,256}$/.test(fileId)) throw new Error("Telegram file id is invalid.");
+      const file = await request<{ file_path?: string; file_size?: number }>("getFile", { file_id: fileId }, activeController.signal);
+      const filePath = file.file_path ?? "";
+      if (!filePath || filePath.includes("..") || filePath.startsWith("/") || filePath.length > 512) {
+        throw new Error("Telegram file path is invalid.");
+      }
+      if (typeof file.file_size === "number" && file.file_size > 20 * 1024 * 1024) {
+        throw new Error("Attachment exceeds the size limit.");
+      }
+      const response = await fetchImpl(`https://api.telegram.org/file/bot${token}/${filePath}`, {
+        method: "GET",
+        signal: activeController.signal,
+      });
+      if (!response.ok) throw new Error("Telegram file download failed.");
+      const bytes = Buffer.from(await response.arrayBuffer());
+      if (bytes.length > 20 * 1024 * 1024) throw new Error("Attachment exceeds the size limit.");
+      return bytes;
+    },
     async answerCallbackQuery(callbackQueryId, text) {
       if (stopped) throw new Error("Telegram transport is stopped.");
       const activeController = controller;

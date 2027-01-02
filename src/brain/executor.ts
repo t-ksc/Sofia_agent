@@ -30,6 +30,8 @@ import { chooseFinalAnswer, fallbackAnswerFromObservations, prefersThai } from "
 import { isBlockedObservationPreview } from "../browser/challenge.js";
 import { fallbackSearchUrls, isSearchTask } from "../browser/search-fallback.js";
 import { logSofia } from "./runtime-log.js";
+import type { ChatImage } from "../models/types.js";
+import { VISION_UNAVAILABLE_MESSAGE } from "../media/types.js";
 
 function isDefinitiveBrowserToolFailure(tool: string, message: string): boolean {
   if (!tool.startsWith("browser.")) return false;
@@ -157,6 +159,8 @@ export interface BrainRunInput {
   signal?: AbortSignal;
   rollbackOnFailure?: boolean;
   resume?: BrainRunSnapshot;
+  /** User-supplied chat images for vision-capable understand/plan/respond. */
+  images?: ChatImage[];
 }
 
 export interface BrainRunOptions {
@@ -307,6 +311,7 @@ export class SofiaBrain {
   private lastBrowserUrl: string | undefined;
   private activeTask = "";
   private activeContext: string | undefined;
+  private userImages: ChatImage[] = [];
   private activeUnderstanding?: TaskUnderstanding;
   private readonly evidenceIndex: string[] = [];
   private readonly diagnoses: Diagnosis[] = [];
@@ -475,10 +480,13 @@ export class SofiaBrain {
         },
       });
 
+      const attachUserImages = this.userImages.length > 0 &&
+        (phase === "understand" || phase === "plan" || phase === "replan" || phase === "respond");
       const prepared = await this.wait(() =>
         this.dependencies.reasoner.prepare(request, {
           signal: this.signal,
           maxContextTokens: this.limits.maxContextTokens,
+          ...(attachUserImages ? { images: this.userImages } : {}),
         }),
       );
 
@@ -595,6 +603,7 @@ export class SofiaBrain {
       task: input.task,
       referenceContext: priorReferenceContext(input.context),
       understanding,
+      ...(this.userImages.length ? { attachedImages: this.userImages.length } : {}),
     });
     if (!value || typeof value !== "object" || Array.isArray(value)) {
       throw new Stop("Conversational response must be a JSON object");
@@ -616,6 +625,10 @@ export class SofiaBrain {
       referenceContext: priorReferenceContext(input.context),
       availableTools: this.dependencies.tools.listTools?.() ?? [],
       repository: this.repositoryMap ? compactRepositoryMap(this.repositoryMap) : undefined,
+      ...(this.userImages.length ? {
+        attachedImages: this.userImages.length,
+        instruction: "The user attached image(s). Look at them. Read visible text in Thai or English, describe screenshots, and use the image as context for follow-up work such as finding a matching product. If the request is only about the image, answer in conversation mode.",
+      } : {}),
     };
     let value = await this.infer("understand", payload);
     try {
@@ -1344,6 +1357,7 @@ export class SofiaBrain {
         referenceContext: priorReferenceContext(input.context),
         observations: this.observations.slice(-12),
         ...(visual ? { visualObservation: visual } : {}),
+        ...(this.userImages.length ? { attachedImages: this.userImages.length } : {}),
         instruction: prefersThai(input.task)
           ? "ตอบเป็นภาษาไทยอย่างกระชับ โดยใช้เฉพาะหลักฐานจาก observations ใส่ตัวเลขสำคัญ เช่น อุณหภูมิ สภาพอากาศ และ URL แหล่งที่มา ห้ามตอบว่า Task completed"
           : "Answer the user's actual question concisely from the observations only. Include key facts and the source URL. Never reply with the generic phrase Task completed. Never treat a CAPTCHA, Google sorry, consent, or Cloudflare challenge page as the result.",
@@ -1454,6 +1468,7 @@ export class SofiaBrain {
 
     this.activeTask = input.task;
     this.activeContext = input.context;
+    this.userImages = (input.images ?? []).slice(0, 4);
     try {
       this.emit({ type: "brain.started", state: "idle" });
 
@@ -1484,7 +1499,22 @@ export class SofiaBrain {
         this.emit({ type: "brain.state.changed", state: "planning" });
       } else {
         this.move("understanding");
-        understanding = await this.understand(input);
+        try {
+          understanding = await this.understand(input);
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : "unknown";
+          if (this.userImages.length && !this.signal.aborted) {
+            logSofia("brain.vision.unavailable", {
+              runId: this.runId,
+              reason: reason.slice(0, 200),
+            });
+            this.move("responding");
+            this.emit({ type: "brain.response.completed" });
+            this.move("completed");
+            return this.report(true, VISION_UNAVAILABLE_MESSAGE, [], [], false, []);
+          }
+          throw error;
+        }
         this.activeUnderstanding = understanding;
 
         this.emit({
@@ -2065,6 +2095,16 @@ export class SofiaBrain {
           false,
           [message],
         );
+      }
+
+      if (this.userImages.length && /vision|image|capability|eligible.route|unsupported|no_eligible_route/i.test(message)) {
+        logSofia("brain.vision.unavailable", {
+          runId: this.runId,
+          reason: message.slice(0, 200),
+        });
+        this.state = "completed";
+        this.emit({ type: "brain.response.completed" });
+        return this.report(true, VISION_UNAVAILABLE_MESSAGE, verification, [], false, []);
       }
 
       this.state = "failed";

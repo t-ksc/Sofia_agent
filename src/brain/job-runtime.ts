@@ -10,6 +10,8 @@ import { jobLeaseMs } from "./inference-limits.js";
 import { redactSecrets } from "../security/guard.js";
 import { dedupeDiagnosticText, isIdempotentRetryableCall } from "./tool-retry.js";
 import { logSofia } from "./runtime-log.js";
+import { clearJobImages, loadJobImages, saveJobImages } from "../media/job-images.js";
+import type { ChatImage } from "../models/types.js";
 
 export type JobStatus = "queued" | "running" | "reconciling" | "completed" | "failed" | "cancelled";
 export interface JobRecord {
@@ -574,6 +576,9 @@ export class DurableJobRuntime implements JobRuntime {
     };
     this.jobs.set(id, record);
     await this.state.save(record);
+    if (input.images?.length) {
+      await saveJobImages(id, { images: input.images }).catch(() => undefined);
+    }
     this.emit(record);
     logSofia("job.submitted", { jobId: id, task: String(input.task).slice(0, 200) });
     void this.execute(record, input);
@@ -738,6 +743,7 @@ export class DurableJobRuntime implements JobRuntime {
           ...(record.context ? { context: record.context } : {}),
           ...(record.modelRouteId ? { modelRouteId: record.modelRouteId } : {}),
           ...(record.snapshot ? { acceptanceCriteria: record.snapshot.acceptanceCriteria } : {}),
+          ...((await loadJobImages(record.id))?.images?.length ? { images: (await loadJobImages(record.id))!.images } : {}),
         },
         signal,
         record.snapshot,
@@ -842,9 +848,11 @@ export class DurableJobRuntime implements JobRuntime {
 
       logSofia("job.started", { jobId: record.id, resume: Boolean(resume) });
       const brain = this.brainFactory({ signal: controller.signal, onRunSnapshot: onSnapshot, ...(record.modelRouteId ?? input.modelRouteId ? { modelRouteId: record.modelRouteId ?? input.modelRouteId } : {}) });
+      const storedImages = input.images?.length ? input.images : (await loadJobImages(record.id))?.images;
       const result = await brain.run({
         ...input,
         ...(record.ownerKeyId ? { principalId: record.ownerKeyId } : {}),
+        ...(storedImages?.length ? { images: storedImages as ChatImage[] } : {}),
         signal: controller.signal,
         resume,
       });
@@ -912,6 +920,9 @@ export class DurableJobRuntime implements JobRuntime {
         externalSignal.removeEventListener("abort", onExternalAbort);
       }
       if (this.controllers.get(record.id) === controller) this.controllers.delete(record.id);
+      if (record.status === "completed" || record.status === "cancelled") {
+        void clearJobImages(record.id);
+      }
       this.emit(record);
     }
   }

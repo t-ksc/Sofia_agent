@@ -111,6 +111,20 @@ export class ConversationMemoryService {
     );
   }
 
+  async recordImageDescription(input: {
+    conversationKey: string;
+    platform: string;
+    description: string;
+  }): Promise<void> {
+    if (!this.enabled) return;
+    const text = clipMemoryText("Recent image description: " + input.description, this.config.maxTurnChars);
+    if (!text.trim()) return;
+    await this.store.appendTurn(input.conversationKey, input.platform, {
+      role: "system",
+      text,
+    });
+  }
+
   async captureFacts(principalId: string, message: string): Promise<string[]> {
     if (!this.enabled || !this.userMemory) return [];
     const saved: string[] = [];

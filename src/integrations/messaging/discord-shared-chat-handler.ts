@@ -11,6 +11,8 @@ import type { DiscordOutboundPayload } from "./discord-multipart.js";
 import type { ConversationMemoryService } from "../../memory/service.js";
 import { conversationMemoryKey } from "../../memory/conversation-key.js";
 import { splitMessage } from "./format.js";
+import { ingestDiscordAttachments, appendMediaContext, defaultImageTask } from "../../media/ingest.js";
+import type { ChatImage } from "../../models/types.js";
 
 export interface DiscordChatSender {
   sendMessage(channelId: string, text: string, replyToMessageId?: string, interactionId?: string): Promise<{ messageId: string }>;
@@ -29,6 +31,7 @@ export interface DiscordSharedChatHandlerOptions {
   approvalBroker?: DiscordApprovalBroker;
   conversationMemory?: ConversationMemoryService;
   onError?: (kind: "completion_delivery_failed" | "completion_wait_failed" | "screenshot_delivery_failed") => void;
+  fetchImpl?: typeof fetch;
 }
 
 function sanitizeDiscordReply(text: string): string {
@@ -91,39 +94,47 @@ export function createDiscordSharedChatHandler(options: DiscordSharedChatHandler
     });
 
     const client = {
-      async start(input: { task: string; context?: string; sessionId?: string }) {
+      async start(input: { task: string; context?: string; sessionId?: string; attachments?: Array<{ id: string; filename?: string; contentType?: string; sizeBytes?: number; url?: string }> }) {
         options.signal.throwIfAborted();
         const session = sessionKey;
+        const media = await ingestDiscordAttachments(input.attachments ?? message.attachments ?? [], {
+          ...(options.fetchImpl ? { fetchImpl: options.fetchImpl, skipDnsCheck: true } : {}),
+        });
+        const task = defaultImageTask(input.task, media) || input.task;
         const durableMemory = options.conversationMemory?.enabled
           ? await options.conversationMemory.buildContext({
               conversationKey: memoryKey,
               principalId,
               platform: "discord",
-              task: input.task,
+              task,
             })
           : "";
         const legacyMemory = options.conversationMemory?.enabled
           ? ""
           : await buildDiscordSessionContext(options.runtime, session);
-        const context = [input.context, durableMemory, legacyMemory]
-          .filter((value) => typeof value === "string" && value.trim())
-          .join("\n\n");
+        const context = appendMediaContext(
+          [input.context, durableMemory, legacyMemory]
+            .filter((value) => typeof value === "string" && value.trim())
+            .join("\n\n"),
+          media,
+        );
         if (options.conversationMemory?.enabled) {
           await options.conversationMemory.recordUserTurn({
             conversationKey: memoryKey,
             platform: "discord",
             principalId,
-            text: input.task,
+            text: task + (media.images.length ? "\n[Attached images: " + media.images.length + "]" : ""),
           });
         }
         const job = await options.runtime.submit({
-          task: input.task,
+          task,
           principalId,
           ownerKeyId: principalId,
           notificationChannelId: channelId,
           sessionKey: session,
-          sessionTask: input.task,
+          sessionTask: task,
           ...(context ? { context } : {}),
+          ...(media.images.length ? { images: media.images as ChatImage[] } : {}),
         });
         options.approvalBroker?.bindJob({
           jobId: job.id,
@@ -163,6 +174,13 @@ export function createDiscordSharedChatHandler(options: DiscordSharedChatHandler
                 jobId: result.id,
                 ...(job?.snapshot?.observations ? { observations: job.snapshot.observations } : {}),
               }).catch(() => undefined);
+              if ((message.attachments ?? []).length) {
+                await options.conversationMemory.recordImageDescription({
+                  conversationKey: memoryKey,
+                  platform: "discord",
+                  description: result.summary,
+                }).catch(() => undefined);
+              }
             }
             const brainRunId = job?.snapshot?.runId;
             const screenshots = brainRunId ? browserScreenshotStore.takeAll(brainRunId, principalId) : [];

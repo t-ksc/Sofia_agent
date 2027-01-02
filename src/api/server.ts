@@ -15,6 +15,22 @@ import { browserScreenshotStore } from "../browser/screenshot-store.js";
 import { createApiApprovalAdapter } from "../integrations/messaging/api-approval-adapter.js";
 import { brainTimeoutMs } from "../brain/inference-limits.js";
 import { attachHttpServerGuards } from "../platform/socket-guard.js";
+import { appendMediaContext, defaultImageTask, ingestApiImages } from "../media/ingest.js";
+import type { ChatImage } from "../models/types.js";
+
+async function prepareApiMedia(input: AgentRunInput): Promise<{ task: string; context?: string; images?: ChatImage[] }> {
+  const media = await ingestApiImages(input.images);
+  const task = defaultImageTask(input.task, media) || input.task;
+  const context = appendMediaContext(
+    input.context !== undefined ? (typeof input.context === "string" ? input.context : JSON.stringify(input.context)) : undefined,
+    media,
+  );
+  return {
+    task,
+    ...(context ? { context } : {}),
+    ...(media.images.length ? { images: media.images } : {}),
+  };
+}
 
 function createPausableTimeout(timeoutMs: number, onTimeout: () => void) {
   let remaining = timeoutMs;
@@ -157,7 +173,7 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
   const agent = new SofiaAgent(deps);
   const chatApprovals = config.chatApprovals;
   if (chatApprovals) chatApprovals.registerAdapter(createApiApprovalAdapter());
-  const maxBytes = integerSetting("maxBodyBytes", config.maxBodyBytes, 1_000_000, 1, 10_000_000);
+  const maxBytes = integerSetting("maxBodyBytes", config.maxBodyBytes, 1_000_000, 1, 32_000_000);
   const discordRoute = config.discordInteractionRoute;
   const discordRoutePath = discordRoute?.path ?? "/v1/integrations/discord/interactions";
   const discordMaxBodyBytes = discordRoute?.maxBodyBytes ?? 1_000_000;
@@ -254,13 +270,15 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
         else timer.resume();
       });
       try {
+        const media = await prepareApiMedia(input);
         const result = await agent.run({
           principalId: run.ownerKeyId,
           desktopCapabilities: run.desktopCapabilities,
-          task: input.task,
+          task: media.task,
           ...(input.modelRouteId !== undefined ? { modelRouteId: input.modelRouteId } : {}),
           ...(input.sessionId !== undefined ? { sessionId: `${run.ownerKeyId}:${input.sessionId}` } : {}),
-          ...(input.context !== undefined ? { context: typeof input.context === "string" ? input.context : JSON.stringify(input.context) } : {}),
+          ...(media.context !== undefined ? { context: media.context } : {}),
+          ...(media.images?.length ? { images: media.images } : {}),
           ...(input.maxSteps ? { maxSteps: input.maxSteps } : {}),
           ...(input.acceptanceCriteria?.length ? { acceptanceCriteria: normalizeAcceptanceCriteria(input.acceptanceCriteria) } : {}),
           signal: run.controller.signal,
@@ -597,13 +615,15 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
         res.on("close", abortOnDisconnect);
         try {
           run.status = "running";
+          const media = await prepareApiMedia(input);
           const result = await agent.run({
             principalId: auth.keyId,
             desktopCapabilities: desktopCapabilitiesFromScopes(auth.scopes),
-            task: input.task,
+            task: media.task,
             ...(input.modelRouteId !== undefined ? { modelRouteId: input.modelRouteId } : {}),
             ...(input.sessionId !== undefined ? { sessionId: `${auth.keyId}:${input.sessionId}` } : {}),
-            ...(input.context !== undefined ? { context: typeof input.context === "string" ? input.context : JSON.stringify(input.context) } : {}),
+            ...(media.context !== undefined ? { context: media.context } : {}),
+            ...(media.images?.length ? { images: media.images } : {}),
             ...(input.maxSteps ? { maxSteps: input.maxSteps } : {}),
             ...(input.acceptanceCriteria?.length ? { acceptanceCriteria: normalizeAcceptanceCriteria(input.acceptanceCriteria) } : {}),
             signal: controller.signal,
@@ -675,6 +695,7 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
             ...(input.acceptanceCriteria !== undefined ? { acceptanceCriteria: input.acceptanceCriteria } : {}),
             ...(input.priority !== undefined ? { priority: input.priority } : {}),
             ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
+            ...(input.images !== undefined ? { images: input.images } : {}),
           });
           if (idempotencyId) {
             const existing = idempotency.get(idempotencyId);
@@ -739,13 +760,15 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
           else timer.resume();
         });
         try {
+          const media = await prepareApiMedia(input);
           const result = await agent.run({
             principalId: auth.keyId,
             desktopCapabilities: desktopCapabilitiesFromScopes(auth.scopes),
-            task: input.task,
+            task: media.task,
             ...(input.modelRouteId !== undefined ? { modelRouteId: input.modelRouteId } : {}),
             ...(input.sessionId !== undefined ? { sessionId: `${auth.keyId}:${input.sessionId}` } : {}),
-            ...(input.context !== undefined ? { context: typeof input.context === "string" ? input.context : JSON.stringify(input.context) } : {}),
+            ...(media.context !== undefined ? { context: media.context } : {}),
+            ...(media.images?.length ? { images: media.images } : {}),
             ...(input.maxSteps ? { maxSteps: input.maxSteps } : {}),
             ...(input.acceptanceCriteria?.length ? { acceptanceCriteria: normalizeAcceptanceCriteria(input.acceptanceCriteria) } : {}),
             signal: controller.signal,
@@ -903,10 +926,13 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
         if (!input.task?.trim()) return json(res, 400, { error: "task_required" }, origin, config);
         try { usage.consume(auth.keyId); } catch { return json(res, 429, { error: "quota_exceeded" }, origin, config); }
         try {
+          const media = await prepareApiMedia(input);
           const job = await deps.jobRuntime.submit({
-            task: input.task,
+            task: media.task,
             ...(input.modelRouteId !== undefined ? { modelRouteId: input.modelRouteId } : {}),
             ownerKeyId: auth.keyId,
+            ...(media.context ? { context: media.context } : {}),
+            ...(media.images?.length ? { images: media.images } : {}),
             ...(normalizeAcceptanceCriteria(input.acceptanceCriteria)?.length ? { acceptanceCriteria: normalizeAcceptanceCriteria(input.acceptanceCriteria) } : {}),
           });
           return json(res, 202, job, origin, config);
