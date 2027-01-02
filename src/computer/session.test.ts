@@ -218,3 +218,34 @@ test("computer failure diagnosis selects distinct recovery strategies", () => {
     assert.ok(diagnosis.instruction.length > 20);
   }
 });
+
+
+test("computer task completion requires a fresh goal-level verification", async () => {
+  const surface = new MemoryComputerSurface();
+  const steering: string[][] = [];
+  let calls = 0;
+  const session = new LiveComputerSession({
+    principalId: "discord:owner",
+    channelKey: "discord:goal-verification",
+    task: "click Continue and confirm the next state",
+    mode: "act",
+    surface,
+    planner: {
+      async plan(input) {
+        calls += 1;
+        steering.push([...input.steering]);
+        if (calls === 1) return { actions: [{ type: "click", x: 20, y: 20 }], done: true, say: "clicked" };
+        return { actions: [], done: true, say: "goal confirmed" };
+      },
+    },
+    config: testConfig(),
+    owners: new ComputerOwnerGate(["discord:owner"]),
+  });
+  session.start();
+  const info = await session.waitUntilSettled();
+  assert.equal(info.status, "completed");
+  assert.equal(calls, 2);
+  assert.match(steering[1]?.join(" ") ?? "", /GOAL VERIFICATION REQUIRED/);
+  assert.equal(info.recoveryEvents?.at(-1)?.category, "goal_verification");
+  assert.equal(info.recoveryEvents?.at(-1)?.outcome, "verified");
+});
