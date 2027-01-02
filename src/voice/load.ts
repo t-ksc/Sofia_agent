@@ -18,5 +18,12 @@ export async function loadDiscordVoiceLibraries(): Promise<DiscordVoiceLibraries
   if (typeof voice.joinVoiceChannel !== "function") {
     throw new Error("Discord voice library did not export joinVoiceChannel.");
   }
+  try {
+    console.log("voice.dependencies\n" + voice.generateDependencyReport());
+  } catch (error) {
+    console.error("voice.dependencies.unavailable " + JSON.stringify({
+      error: error instanceof Error ? error.message : String(error),
+    }));
+  }
   return { voice, OpusScript };
 }

@@ -9,6 +9,7 @@ import {
 import type { DiscordVoicePipeline } from "./pipeline.js";
 import type { loadDiscordVoiceLibraries } from "./load.js";
 import { looksLikeThai, voiceProgressNotice } from "./spoken.js";
+import { convertAudioForDiscordPlayback } from "./ffmpeg-audio.js";
 
 export interface VoicePlaybackHandle {
   stop(): void;
@@ -51,6 +52,7 @@ export class DiscordVoiceSession {
   private closed = false;
   private turn: AbortController | undefined;
   private lastLanguageThai = true;
+  private bargeLoudMs = 0;
 
   constructor(private readonly options: DiscordVoiceSessionOptions) {}
 
@@ -71,12 +73,21 @@ export class DiscordVoiceSession {
   }
 
   async playNotice(text: string): Promise<void> {
-    await this.speakText(text, new AbortController().signal);
+    console.log("voice.greeting.start " + JSON.stringify({ chars: text.length }));
+    try {
+      await this.speakText(text, new AbortController().signal);
+      console.log("voice.greeting.ok");
+    } catch (error) {
+      console.error("voice.greeting.error " + JSON.stringify({
+        error: error instanceof Error ? error.message : String(error),
+      }));
+      throw error;
+    }
   }
 
   handlePcm(userId: string, pcm: Uint8Array): void {
     if (this.closed || !this.options.canListenTo(userId) || pcm.byteLength === 0) return;
-    if (this.speaking && pcmRms(pcm) >= 500) this.bargeIn();
+    if (this.speaking) this.maybeBargeIn(pcm);
     const state = this.userState(userId);
     const utterance = state.detector.push(pcm);
     if (utterance) void this.handleUtterance(userId, utterance);
@@ -93,7 +104,7 @@ export class DiscordVoiceSession {
 
   async handleTextTurn(userId: string, text: string): Promise<string> {
     if (!this.options.canListenTo(userId)) return "";
-    this.bargeIn();
+    if (this.speaking) this.bargeIn();
     const controller = new AbortController();
     this.turn = controller;
     try {
@@ -101,20 +112,41 @@ export class DiscordVoiceSession {
       this.lastLanguageThai = looksLikeThai(text) || looksLikeThai(thought.spokenText);
       await this.speakText(thought.spokenText, controller.signal);
       return thought.detailText;
+    } catch (error) {
+      if (controller.signal.aborted || isAbortError(error)) {
+        console.log("voice.bargein " + JSON.stringify({ reason: "cancelled" }));
+        return "";
+      }
+      throw error;
     } finally {
       if (this.turn === controller) this.turn = undefined;
     }
   }
 
   bargeIn(): void {
-    this.turn?.abort(new Error("Voice barge-in"));
+    if (!this.speaking && !this.turn) return;
+    console.log("voice.bargein " + JSON.stringify({ speaking: this.speaking }));
+    this.turn?.abort();
     this.options.io.stopPlayback();
     this.speaking = false;
+    this.bargeLoudMs = 0;
+  }
+
+  private maybeBargeIn(pcm: Uint8Array): void {
+    const frameMs = Math.round((pcm.byteLength / (48_000 * 2 * 2)) * 1_000);
+    if (pcmRms(pcm) < 900) {
+      this.bargeLoudMs = 0;
+      return;
+    }
+    this.bargeLoudMs += Math.max(frameMs, 20);
+    if (this.bargeLoudMs >= 240) this.bargeIn();
   }
 
   close(): void {
     this.closed = true;
-    this.bargeIn();
+    this.turn?.abort();
+    this.options.io.stopPlayback();
+    this.speaking = false;
     this.users.clear();
     this.options.io.destroy();
   }
@@ -138,7 +170,7 @@ export class DiscordVoiceSession {
     const state = this.userState(userId);
     if (state.busy) return;
     state.busy = true;
-    this.bargeIn();
+    if (this.speaking) this.bargeIn();
     const controller = new AbortController();
     this.turn = controller;
     try {
@@ -153,7 +185,11 @@ export class DiscordVoiceSession {
       if (thought.detailText) await this.options.onDetail?.(thought.detailText);
       await this.speakText(thought.spokenText, controller.signal);
     } catch (error) {
-      if (!controller.signal.aborted) this.options.onError?.(error);
+      if (controller.signal.aborted || isAbortError(error)) {
+        console.log("voice.bargein " + JSON.stringify({ reason: "cancelled" }));
+      } else {
+        this.options.onError?.(error);
+      }
     } finally {
       state.busy = false;
       if (this.turn === controller) this.turn = undefined;
@@ -177,9 +213,26 @@ export class DiscordVoiceSession {
   }
 
   private async speakText(text: string, signal: AbortSignal): Promise<void> {
-    const audio = await this.options.pipeline.speak(text, signal);
-    if (!audio) return;
-    await this.playAudio(audio.bytes, audio.mimeType, signal);
+    const spoken = text.trim();
+    if (!spoken || signal.aborted) return;
+    console.log("voice.tts.start " + JSON.stringify({ chars: spoken.length }));
+    try {
+      const audio = await this.options.pipeline.speak(spoken, signal);
+      if (!audio || audio.bytes.byteLength === 0) {
+        throw new Error("Text-to-speech returned no audio.");
+      }
+      console.log("voice.tts.ok " + JSON.stringify({ bytes: audio.bytes.byteLength, mimeType: audio.mimeType }));
+      await this.playAudio(audio.bytes, audio.mimeType, signal);
+    } catch (error) {
+      if (signal.aborted || isAbortError(error)) {
+        console.log("voice.bargein " + JSON.stringify({ reason: "tts_cancelled" }));
+        return;
+      }
+      console.error("voice.tts.error " + JSON.stringify({
+        error: error instanceof Error ? error.message : String(error),
+      }));
+      throw error;
+    }
   }
 
   private async playAudio(bytes: Uint8Array, mimeType: string, signal: AbortSignal): Promise<void> {
@@ -191,6 +244,10 @@ export class DiscordVoiceSession {
       this.speaking = false;
     }
   }
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && (error.name === "AbortError" || /abort/i.test(error.message));
 }
 
 export function createOpusDecoder(OpusScript: typeof import("opusscript")): (packet: Uint8Array) => Uint8Array {
@@ -217,28 +274,49 @@ export async function createDiscordVoiceConnectionIo(
       stream.on("error", () => undefined);
     },
     async play(audio, mimeType, signal) {
-      const resource = libraries.voice.createAudioResource(Readable.from(Buffer.from(audio)), {
-        inputType: mimeType.includes("ogg") || mimeType.includes("opus")
+      if (connection.state.status !== libraries.voice.VoiceConnectionStatus.Ready) {
+        await libraries.voice.entersState(connection, libraries.voice.VoiceConnectionStatus.Ready, 10_000);
+      }
+      let playback = { bytes: audio, mimeType };
+      try {
+        playback = await convertAudioForDiscordPlayback(audio, mimeType);
+      } catch (error) {
+        console.error("voice.play.transcode_failed " + JSON.stringify({
+          error: error instanceof Error ? error.message : String(error),
+        }));
+      }
+      const resource = libraries.voice.createAudioResource(Readable.from(Buffer.from(playback.bytes)), {
+        inputType: playback.mimeType.includes("ogg") || playback.mimeType.includes("opus")
           ? libraries.voice.StreamType.OggOpus
           : libraries.voice.StreamType.Arbitrary,
       });
-      player.play(resource);
+      const subscription = connection.subscribe(player);
+      if (!subscription) throw new Error("Discord voice player could not subscribe to the connection.");
+      console.log("voice.play.start " + JSON.stringify({
+        bytes: playback.bytes.byteLength,
+        mimeType: playback.mimeType,
+        connection: connection.state.status,
+      }));
       await new Promise<void>((resolve, reject) => {
         const onIdle = () => {
           cleanup();
+          console.log("voice.play.idle");
           resolve();
         };
         const onAbort = () => {
           player.stop(true);
           cleanup();
+          console.log("voice.play.idle");
           resolve();
         };
         const onError = (error: Error) => {
           cleanup();
+          console.error("voice.play.error " + JSON.stringify({ error: error.message }));
           reject(error);
         };
         const cleanup = () => {
           player.off("stateChange", onState);
+          player.off("error", onError);
           signal.removeEventListener("abort", onAbort);
           currentAbort = undefined;
         };
@@ -247,9 +325,10 @@ export async function createDiscordVoiceConnectionIo(
         };
         currentAbort = onAbort;
         player.on("stateChange", onState);
+        player.on("error", onError);
         signal.addEventListener("abort", onAbort, { once: true });
         if (signal.aborted) onAbort();
-        player.on("error", onError);
+        else player.play(resource);
       });
     },
     stopPlayback() {

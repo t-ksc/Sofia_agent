@@ -58,7 +58,8 @@ export class FallbackTextToSpeech implements TextToSpeechProvider {
     }
     try {
       return await this.primary.synthesize(text, signal);
-    } catch {
+    } catch (error) {
+      if (signal.aborted) throw error;
       markHuggingFaceTtsUnavailable();
       this.onFallback();
       return this.fallback.synthesize(text, signal);

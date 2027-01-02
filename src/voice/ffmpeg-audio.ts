@@ -57,3 +57,14 @@ export async function convertAudioForWhisper(bytes: Uint8Array, mimeType: string
   }
   return { bytes, mimeType };
 }
+
+/** Convert TTS audio into Ogg Opus at Discord's 48 kHz stereo playback format. */
+export async function convertAudioForDiscordPlayback(bytes: Uint8Array, mimeType: string): Promise<ConvertedAudio> {
+  if (mimeType.includes("ogg") || mimeType.includes("opus")) return { bytes, mimeType: "audio/ogg" };
+  const converted = await runFfmpeg(
+    ["-hide_banner", "-loglevel", "error", "-i", "pipe:0", "-ac", "2", "-ar", "48000", "-c:a", "libopus", "-f", "ogg", "pipe:1"],
+    bytes,
+  );
+  if (converted.byteLength < 16) throw new Error("ffmpeg produced empty Discord playback audio.");
+  return { bytes: converted, mimeType: "audio/ogg" };
+}

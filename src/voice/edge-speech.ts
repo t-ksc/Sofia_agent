@@ -26,6 +26,19 @@ export class EdgeTextToSpeech implements TextToSpeechProvider {
     const spoken = text.trim();
     if (!spoken) throw new Error("Text-to-speech input must be non-empty.");
     signal.throwIfAborted();
+    try {
+      return await this.synthesizeOnce(spoken, signal);
+    } catch (error) {
+      if (signal.aborted) throw error;
+      console.error("voice.tts.error " + JSON.stringify({
+        provider: "edge",
+        error: error instanceof Error ? error.message : String(error),
+      }));
+      return this.synthesizeOnce(spoken, signal);
+    }
+  }
+
+  private async synthesizeOnce(spoken: string, signal: AbortSignal): Promise<VoiceAudioOutput> {
     const tts = this.factory
       ? this.factory({ voice: this.voice, lang: "th-TH" })
       : await defaultFactory({ voice: this.voice, lang: "th-TH" });
