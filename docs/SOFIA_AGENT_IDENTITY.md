@@ -63,3 +63,9 @@ The browser computer surface treats the selected Playwright page as the single s
 - Live View/Screencast captures from the currently selected page rather than a CDP session permanently attached to the page that was active when the session started.
 
 This is a Playwright browser-surface implementation. Desktop surface tab management and real Railway browser smoke verification remain separate validation items.
+
+## Owner autonomy and approval policy
+
+Computer control and interactive browser actions use the same explicit owner-principal registry as the rest of Sofia. Ordinary Telegram/Discord allowlists never grant owner privileges. Explicit owner IDs are supported through the owner variables above.
+
+For a verified owner, routine reversible browser actions are auto-approved by default and recorded in the security audit trail. Set `SOFIA_OWNER_AUTO_APPROVE=off` to restore per-action prompts for routine interactive browser actions. Sensitive credential fields still require review unless the separately configured sensitive-auto-approve policy is enabled. Sending messages, purchases/payments, permanent deletion, CAPTCHA, bot challenges, and third-party authentication/access-control checks are not auto-approved or bypassed. Sofia should observe, execute, verify, and recover independently for ordinary tasks; it must not grant itself new owner identities or expand its own policy.
