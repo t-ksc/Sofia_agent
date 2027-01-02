@@ -15,7 +15,6 @@ import { rememberOwnerSecret, takeOwnerSecret, waitForOwnerText } from "../integ
 
 export interface BrowserToolOptions { profileSessions?: BrowserProfileSessionManager; ownerId?: string; allowLogin?: boolean; }
 
-const TOOL_TIMEOUT_MS = 15_000;
 const NAVIGATION_TOOL_TIMEOUT_MS = 120_000;
 
 function createMutex() {
@@ -266,7 +265,16 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
     tool: string,
     context: ToolContext,
     operation: () => Promise<T>,
-  ): Promise<T> => withTimeout(operation(), TOOL_TIMEOUT_MS, tool, context.signal);
+  ): Promise<T> => {
+    // Do not impose a fixed wall-clock limit on interactive page operations.
+    // Browser actions may legitimately wait for user-driven or slow SPA updates.
+    // Cancellation remains available through the run's AbortSignal; navigation
+    // retains its dedicated navigation timeout at the call site.
+    if (context.signal?.aborted) {
+      throw context.signal.reason instanceof Error ? context.signal.reason : new Error(tool + " aborted.");
+    }
+    return operation();
+  };
 
   const tools: SofiaTool[] = [
     {
