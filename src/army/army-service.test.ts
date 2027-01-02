@@ -73,3 +73,36 @@ test("does not treat capability labels as execution grants", async () => {
   assert.deepEqual(army.agents[0]?.capabilityLabels, ["shell", "network", "destructive"]);
   // Labels are stored as user-defined metadata only; no permission gateway is invoked here.
 });
+
+
+test("allows nested armies only within the authenticated owner's registry", async () => {
+  const service = new ArmyService(new TestRepository());
+  await service.create("owner-a", { ...input(), id: "child", childArmyIds: [] });
+  await service.create("owner-a", { ...input(), id: "parent", childArmyIds: ["child"] });
+  assert.deepEqual((await service.get("owner-a", "parent"))?.childArmyIds, ["child"]);
+  await assert.rejects(
+    () => service.create("owner-b", { ...input(), id: "foreign-parent", childArmyIds: ["child"] }),
+    ArmyValidationError,
+  );
+});
+
+test("rejects self-nesting and hierarchy cycles", async () => {
+  const service = new ArmyService(new TestRepository());
+  await assert.rejects(
+    () => service.create("owner", { ...input(), childArmyIds: ["army-1"] }),
+    ArmyValidationError,
+  );
+  await service.create("owner", { ...input(), id: "parent", childArmyIds: ["child"] });
+  await service.create("owner", { ...input(), id: "child", childArmyIds: [] });
+  await assert.rejects(
+    () => service.update("owner", "child", { expectedVersion: 1, childArmyIds: ["parent"] }),
+    ArmyValidationError,
+  );
+});
+
+test("prevents archiving a child army while an active parent references it", async () => {
+  const service = new ArmyService(new TestRepository());
+  await service.create("owner", { ...input(), id: "child", childArmyIds: [] });
+  await service.create("owner", { ...input(), id: "parent", childArmyIds: ["child"] });
+  await assert.rejects(() => service.archive("owner", "child", 1), ArmyValidationError);
+});
