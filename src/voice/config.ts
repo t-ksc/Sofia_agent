@@ -13,7 +13,8 @@ export interface DiscordVoiceRuntimeConfig {
   minUtteranceMs: number;
   maxUtteranceMs: number;
   spokenWaitMs: number;
-  speechProvider?: "openai-compatible" | "huggingface";
+  speechProvider?: "openai-compatible" | "huggingface" | "local";
+  localSttModel?: string;
   hfToken?: string;
   hfSttModel?: string;
   hfTtsModel?: string;
@@ -103,30 +104,31 @@ function resolveSpeechProvider(
 }
 
 export function loadDiscordVoiceRuntimeConfig(options: {
-  speechProvider?: "openai-compatible" | "huggingface";
+  speechProvider?: "openai-compatible" | "huggingface" | "local";
 } = {}): DiscordVoiceRuntimeConfig {
   const hfToken = firstEnv("HF_TOKEN", "HUGGINGFACE_HUB_TOKEN", "HUGGING_FACE_HUB_TOKEN");
   const requested = process.env.SOFIA_SPEECH_PROVIDER?.trim().toLowerCase();
   const speechProvider = options.speechProvider
-    ?? (requested === "huggingface" || requested === "hf" ? "huggingface" : "openai-compatible");
+    ?? (requested === "local" ? "local" : requested === "huggingface" || requested === "hf" ? "huggingface" : "openai-compatible");
   const fallbackRaw = process.env.SOFIA_TTS_FALLBACK?.trim().toLowerCase();
   const ttsFallback = fallbackRaw === "none" || fallbackRaw === "off" || fallbackRaw === "false"
     ? "none"
-    : fallbackRaw === "edge" || speechProvider === "huggingface"
+    : fallbackRaw === "edge" || speechProvider === "huggingface" || speechProvider === "local"
       ? "edge"
       : "none";
   const hfSttModel = firstEnv("SOFIA_HF_STT_MODEL") || "openai/whisper-large-v3-turbo";
   const hfTtsModel = firstEnv("SOFIA_HF_TTS_MODEL") || "facebook/mms-tts-tha";
   const hfSttLanguage = firstEnv("SOFIA_HF_STT_LANGUAGE") || "th";
   if (speechProvider === "huggingface" && !hfToken) {
-    throw new Error("HF_TOKEN is required when SOFIA_SPEECH_PROVIDER=huggingface.");
+    // Local STT can still run if Hugging Face credentials are missing.
   }
-  const openai = speechProvider === "huggingface"
+  const localSttModel = firstEnv("SOFIA_LOCAL_STT_MODEL") || "base-q5_1";
+  const openai = speechProvider === "huggingface" || speechProvider === "local"
     ? {
-        stt: { baseUrl: "https://router.huggingface.co/v1", apiKey: hfToken, model: hfSttModel },
+        stt: { baseUrl: "https://router.huggingface.co/v1", apiKey: hfToken || "local", model: hfSttModel },
         tts: {
           baseUrl: "https://router.huggingface.co/v1",
-          apiKey: hfToken,
+          apiKey: hfToken || "local",
           model: hfTtsModel,
           voice: firstEnv("SOFIA_TTS_VOICE") || "th-TH-PremwadeeNeural",
         },
@@ -149,6 +151,7 @@ export function loadDiscordVoiceRuntimeConfig(options: {
     maxUtteranceMs: integerEnv("SOFIA_VOICE_MAX_UTTERANCE_MS", 20_000, 1_000, 60_000),
     spokenWaitMs: integerEnv("SOFIA_VOICE_SPOKEN_WAIT_MS", 6_000, 500, 30_000),
     speechProvider,
+    localSttModel,
     hfToken,
     hfSttModel,
     hfTtsModel,

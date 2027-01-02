@@ -84,7 +84,10 @@ test("speech provider selection prefers Hugging Face when requested or when Open
   try {
     process.env.HF_TOKEN = "hf-test-token";
     process.env.SOFIA_SPEECH_PROVIDER = "huggingface";
-    const forced = await resolveDiscordSpeechRuntime({ probeOpenAi: false });
+    const forced = await resolveDiscordSpeechRuntime({
+      probeOpenAi: false,
+      fetchImpl: async () => new Response(JSON.stringify({ text: "ok" }), { status: 200 }),
+    });
     assert.equal(forced.sttProvider, "huggingface");
     assert.equal(forced.config.hfSttModel, "openai/whisper-large-v3-turbo");
 
@@ -93,7 +96,10 @@ test("speech provider selection prefers Hugging Face when requested or when Open
     process.env.SOFIA_PROVIDER_API_KEY = "provider-key";
     process.env.SOFIA_MODEL = "demo";
     const auto = await resolveDiscordSpeechRuntime({
-      fetchImpl: async () => new Response("missing", { status: 404 }),
+      fetchImpl: async (input) => {
+        if (String(input).includes("llm.example.test")) return new Response("missing", { status: 404 });
+        return new Response(JSON.stringify({ text: "ok" }), { status: 200 });
+      },
     });
     assert.equal(auto.sttProvider, "huggingface");
 

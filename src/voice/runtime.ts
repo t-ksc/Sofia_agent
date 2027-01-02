@@ -73,8 +73,12 @@ export async function createDiscordVoiceRuntime(options: DiscordVoiceRuntimeOpti
   const providers = createSpeechProviders(config);
   const speechToText = options.speechToText ?? providers.speechToText;
   const textToSpeech = options.textToSpeech ?? providers.textToSpeech;
-  console.log("voice.stt.using " + (options.speechToText ? "custom" : providers.sttProvider));
-  console.log("voice.tts.using " + (options.textToSpeech ? "custom" : providers.ttsProvider));
+  if (options.speechToText) console.log("voice.stt.using custom");
+  else if (providers.sttProvider === "local") console.log("voice.stt.using local model=" + (config.localSttModel ?? "base-q5_1"));
+  else console.log("voice.stt.using " + providers.sttProvider);
+  if (options.textToSpeech) console.log("voice.tts.using custom");
+  else if (providers.ttsProvider === "edge") console.log("voice.tts.using edge voice=" + (config.tts.voice || "th-TH-PremwadeeNeural"));
+  else console.log("voice.tts.using " + providers.ttsProvider);
   const sessions = new Map<string, DiscordVoiceSession>();
   const textChannels = new Map<string, string>();
   const decodeOpus = libraries ? createOpusDecoder(libraries.OpusScript) : undefined;

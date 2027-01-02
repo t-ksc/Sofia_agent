@@ -10,13 +10,24 @@ RUN apt-get update \
     xdotool \
     fluxbox \
     ffmpeg \
+    curl \
+    libgomp1 \
     x11-utils \
     xfce4-terminal \
     thunar \
  && if [ "$INSTALL_HEAVY_APPS" = "true" ]; then \
       DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libreoffice-writer libreoffice-calc; \
     fi \
- && rm -rf /var/lib/apt/lists/*
+ && rm -rf /var/lib/apt/lists/* \
+ && curl -fsSL -o /tmp/whisper-bin-ubuntu-x64.tar.gz \
+    https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-ubuntu-x64.tar.gz \
+ && mkdir -p /opt/whisper \
+ && tar -xzf /tmp/whisper-bin-ubuntu-x64.tar.gz -C /opt/whisper --strip-components=1 \
+ && rm /tmp/whisper-bin-ubuntu-x64.tar.gz \
+ && test -x /opt/whisper/whisper-cli
+
+ENV LD_LIBRARY_PATH=/opt/whisper
+ENV SOFIA_WHISPER_CLI=/opt/whisper/whisper-cli
 
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
