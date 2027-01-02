@@ -84,7 +84,7 @@ export class BrowserScreenshotStore {
       if (!Array.isArray(value)) return [];
       return value
         .map((item) => item && typeof item === "object" ? (item as { file?: unknown }).file : undefined)
-        .filter((file): file is string => typeof file === "string" && /^[a-f0-9]{64}\\.png$/.test(file));
+        .filter((file): file is string => typeof file === "string" && /^[a-f0-9]{64}\.png$/.test(file));
     } catch {
       return [];
     }
@@ -93,7 +93,7 @@ export class BrowserScreenshotStore {
   private removeFiles(files: string[]): void {
     if (!this.storageDir) return;
     for (const file of files) {
-      if (!/^[a-f0-9]{64}\\.png$/.test(file)) continue;
+      if (!/^[a-f0-9]{64}\.png$/.test(file)) continue;
       try { unlinkSync(join(this.storageDir, file)); } catch { /* best effort */ }
     }
   }
