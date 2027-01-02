@@ -18,6 +18,7 @@ import { ArmyService } from "../army/army-service.js";
 import { FileArmyRepository } from "../army/file-army-repository.js";
 import { ArmyRunService } from "../army/army-run-service.js";
 import { FileArmyRunRepository } from "../army/file-army-run-repository.js";
+import { ArmyCollaborationService, FileArmyCollaborationRepository } from "../army/army-collaboration.js";
 import { sofiaStateDirectory } from "../platform/state-directory.js";
 import { ChatApprovalBroker } from "../integrations/messaging/chat-approval.js";
 import { createDiscordApprovalAdapter } from "../integrations/messaging/discord-approval-adapter.js";
@@ -64,6 +65,12 @@ const deps = await createSofiaAgentDependenciesWithSessions(workspace, chatAppro
 const armyService = new ArmyService(new FileArmyRepository(path.resolve(
   process.env.SOFIA_ARMY_STORE_DIR ?? sofiaStateDirectory("armies"),
 )));
+const armyCollaborationService = new ArmyCollaborationService(
+  armyService,
+  new FileArmyCollaborationRepository(path.resolve(
+    process.env.SOFIA_ARMY_COLLABORATION_STORE_DIR ?? sofiaStateDirectory("army-collaboration"),
+  )),
+);
 const armyRunService = deps.jobRuntime
   ? new ArmyRunService(
       armyService,
@@ -381,7 +388,7 @@ const server = createSofiaApi(deps, {
   ...(discordTransport ? { discordInteractionRoute: { transport: discordTransport } } : {}),
   chatApprovals,
   liveComputer,
-}, { service: armyService, ...(armyRunService ? { runs: armyRunService } : {}) });
+}, { service: armyService, collaboration: armyCollaborationService, ...(armyRunService ? { runs: armyRunService } : {}) });
 const port = Number(process.env.PORT ?? 3000);
 if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error("Invalid PORT.");
 server.on("close", () => {
