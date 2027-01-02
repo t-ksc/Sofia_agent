@@ -58,7 +58,7 @@ Rattle is currently a research preview. The upstream project says it is not secu
 - `src/army`: owner-scoped Army definitions, hierarchy/dependency validation, filesystem persistence, nested execution-plan generation, and durable parent-run coordination.
 - `src/api/server.ts` and `src/api/entrypoint.ts`: authenticated Army CRUD/run endpoints and startup recovery through the existing Job Runtime.
 - `python/sofia_runtime`: parallel research implementation of Army graph planning, allocation, durable worker checkpoints, provider usage and budgets; it is not the Railway TypeScript production entrypoint.
-- `rust/sofia_army_runtime`: deterministic domain validation; bounded production scheduling and execution integration remain unfinished.
+- `rust/sofia_army_runtime`: deterministic domain validation, dependency-aware plan generation, and a thread-safe bounded admission primitive; authoritative production scheduling/execution integration remains unfinished.
 - Existing durable jobs, security, tools, and audit modules remain authoritative.
 
 ## Current implementation status
