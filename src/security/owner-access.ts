@@ -40,9 +40,9 @@ export function loadOwnerPrincipals(env: NodeJS.ProcessEnv = process.env): strin
   const principals = new Set<string>();
   for (const value of splitIds(env.SOFIA_OWNER_PRINCIPALS)) principals.add(value);
   for (const value of splitIds(env.SOFIA_BROWSER_OWNER_PRINCIPALS)) principals.add(value);
+  // Discord allowlisted users are not owners unless explicitly declared as owners.
   const discordOwners = splitIds(env.SOFIA_OWNER_DISCORD_USER_IDS);
-  const discordUsers = discordOwners.length > 0 ? discordOwners : splitIds(env.DISCORD_ALLOWED_USER_IDS);
-  for (const userId of discordUsers) principals.add("discord:" + userId);
+  for (const userId of discordOwners) principals.add("discord:" + userId);
   // Allowed Telegram users are ordinary users, never implicit owners.
   const telegramOwners = new Set([
     ...splitIds(env.SOFIA_OWNER_TELEGRAM_USER_IDS),
