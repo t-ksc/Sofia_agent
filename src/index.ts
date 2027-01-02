@@ -74,6 +74,7 @@ export { createDiscordVoiceRuntime } from "./voice/runtime.js";
 export { DiscordVoicePipeline } from "./voice/pipeline.js";
 export { registerDiscordVoiceCommands } from "./voice/register-commands.js";
 export { probeSpeechToText, probeTextToSpeech } from "./voice/probe.js";
+export { resolveDiscordSpeechRuntime, createSpeechProviders } from "./voice/providers.js";
 
 export { createChatCommandHandler } from "./integrations/chat-adapter.js";
 export { FileChatMessageDeduplicator } from "./integrations/file-chat-deduplicator.js";

@@ -24,6 +24,7 @@
   "dependencies": {
     "@discordjs/voice": "^0.19.2",
     "libsodium-wrappers": "^0.9.0",
+    "node-edge-tts": "^1.2.12",
     "opusscript": "^0.0.8",
     "playwright": "^1.55.0"
   },

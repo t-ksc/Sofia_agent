@@ -3,6 +3,7 @@ import type { SpeechProviderConfig } from "./config.js";
 export interface SpeechProbeResult {
   available: boolean;
   status: number;
+  provider?: string;
 }
 
 function speechUrl(baseUrl: string, path: string): string {
@@ -70,5 +71,8 @@ export async function probeTextToSpeech(
 }
 
 export function logSpeechProbe(kind: "stt" | "tts", result: SpeechProbeResult, log: (message: string) => void = console.log): void {
-  log("voice." + kind + ".available " + String(result.available) + " " + String(result.status));
+  log(
+    "voice." + kind + ".available " + String(result.available) + " " + String(result.status)
+    + (result.provider ? " provider=" + result.provider : ""),
+  );
 }

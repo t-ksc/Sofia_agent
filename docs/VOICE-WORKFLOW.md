@@ -18,7 +18,9 @@ When `DISCORD_GATEWAY_ENABLED=true`, Sofia can join a Discord voice channel, lis
 - `/join`, `เข้าห้องเสียง`, or `มาคุยในห้องเสียง` joins the caller's current voice channel.
 - `/leave` or `ออกจากห้องเสียง` leaves.
 - Speech-to-text uses an OpenAI-compatible `/audio/transcriptions` endpoint. Set `SOFIA_STT_BASE_URL`, `SOFIA_STT_API_KEY`, and `SOFIA_STT_MODEL`, or leave them unset to reuse `SOFIA_BASE_URL` / `SOFIA_PROVIDER_API_KEY`.
+- If the main model endpoint has no audio routes, set `HF_TOKEN` and either `SOFIA_SPEECH_PROVIDER=huggingface` or leave the provider on auto. Hugging Face STT uses `POST https://router.huggingface.co/v1/audio/transcriptions` with `openai/whisper-large-v3-turbo` by default (`SOFIA_HF_STT_MODEL`) and `language=th`. Audio is converted to 16 kHz mono WAV with ffmpeg first.
 - Text-to-speech uses `/audio/speech`. Set `SOFIA_TTS_BASE_URL`, `SOFIA_TTS_API_KEY`, `SOFIA_TTS_MODEL`, and `SOFIA_TTS_VOICE`. If `SOFIA_TTS_VOICE` is unset, Sofia defaults to a female voice for the chosen provider (`nova` on OpenAI-compatible endpoints).
+- Hugging Face TTS tries `facebook/mms-tts-tha` (`SOFIA_HF_TTS_MODEL`). That checkpoint is Thai but not a dedicated female neural voice and is often undeployed on Inference Providers. With `SOFIA_TTS_FALLBACK=edge`, Sofia falls back to Microsoft Edge `th-TH-PremwadeeNeural`. Startup logs `voice.stt.using` / `voice.tts.using` and probe lines include `provider=`.
 - Spoken replies follow Sofia's female persona: Thai uses ค่ะ/คะ and the self-reference โซเฟีย, never ครับ or ผม.
 - By default only `DISCORD_ALLOWED_USER_IDS` are transcribed. Set `SOFIA_VOICE_OPEN=true` to answer everyone in the channel.
 - Voice turns share conversation memory with the linked Discord text channel. Long jobs are announced by voice and detailed in that text channel.
