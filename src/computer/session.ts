@@ -6,7 +6,7 @@ import { changedFrame, treeDelta } from "./frame-diff.js";
 import { guideStepsFromPlan } from "./guide.js";
 import { ComputerMetricsTracker } from "./metrics.js";
 import { ComputerOwnerGate } from "./owner.js";
-import { detectCaptcha, type SafetyHit } from "./safety.js";
+import { detectBotWall, detectCaptcha, type SafetyHit } from "./safety.js";
 import type {
   ComputerAction,
   ComputerFrame,
@@ -144,9 +144,17 @@ export class LiveComputerSession {
         await this.waitIfPaused();
         if (this.abort.signal.aborted) break;
         const observation = await this.observe();
-        if (detectCaptcha((observation.title ?? "") + "\n" + observation.tree)) {
+        const pageEvidence = (observation.title ?? "") + "\n" + observation.tree;
+        if (detectCaptcha(pageEvidence)) {
           this.status = "paused";
-          this.lastMessage = "CAPTCHA detected. Sofia will not solve CAPTCHAs. Use /takeover to continue yourself.";
+          this.lastMessage = "เว็บไซต์กำลังขอ CAPTCHA หรือยืนยันว่าเป็นมนุษย์ค่ะ Sofia จะไม่แก้ CAPTCHA แทน แต่คุณสามารถยืนยันเองผ่าน /takeover ได้ค่ะ";
+          await this.options.onStatus?.(this);
+          await this.waitIfPaused();
+          continue;
+        }
+        if (detectBotWall(pageEvidence)) {
+          this.status = "paused";
+          this.lastMessage = "เว็บไซต์กำลังตรวจสอบหรือบล็อกการเข้าถึงด้วยระบบป้องกันบอต (เช่น Cloudflare) ค่ะ Sofia จะไม่พยายามหลบระบบนี้ ให้รอหรือยืนยันผ่านหน้าเว็บเอง แล้วส่งคำสั่งต่อได้ค่ะ";
           await this.options.onStatus?.(this);
           await this.waitIfPaused();
           continue;
