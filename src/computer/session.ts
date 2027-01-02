@@ -140,6 +140,7 @@ export class LiveComputerSession {
         }
       }
 
+      let consecutiveEmptyPlans = 0;
       while (!this.abort.signal.aborted && this.metrics.steps < this.options.config.maxSteps) {
         await this.waitIfPaused();
         if (this.abort.signal.aborted) break;
@@ -184,8 +185,15 @@ export class LiveComputerSession {
             this.status = "completed";
             break;
           }
+          consecutiveEmptyPlans += 1;
+          if (consecutiveEmptyPlans >= 3) {
+            this.status = "failed";
+            this.lastMessage = "Sofia ไม่ได้รับแผนการกระทำที่ใช้งานได้ติดต่อกัน 3 ครั้ง จึงหยุดเพื่อป้องกันงานวนซ้ำค่ะ";
+            break;
+          }
           continue;
         }
+        consecutiveEmptyPlans = 0;
 
         const batch = plan.actions.slice(0, this.options.config.batchSize);
         const executed = await executeActionBatch(this.options.surface, batch, observation.tree + "\n" + this.options.task, {
