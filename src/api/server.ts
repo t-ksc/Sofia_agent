@@ -414,6 +414,77 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
       const auth = authenticate(req, config);
       if (!auth) return json(res, 401, { error: "unauthorized" }, origin, config);
 
+      // Owner-scoped live computer control API. The computer runtime remains the
+      // authority for owner checks; API scopes alone never grant machine control.
+      if (req.url === "/v1/computer" && req.method === "GET") {
+        if (!auth.scopes.includes("agent:read") && !auth.scopes.includes("agent:run")) {
+          return json(res, 403, { error: "forbidden", requiredScope: "agent:read" }, origin, config);
+        }
+        return json(res, 200, {
+          available: Boolean(config.liveComputer?.enabled()),
+          enabled: Boolean(config.liveComputer?.enabled()),
+          owner: Boolean(config.liveComputer?.owners.isOwner(auth.keyId)),
+          controlModes: ["browser", "desktop"],
+          endpoints: ["/v1/computer/sessions", "/v1/computer/sessions/:id", "/v1/computer/sessions/:id/steer", "/v1/computer/sessions/:id/pause", "/v1/computer/sessions/:id/resume", "/v1/computer/sessions/:id/stop"],
+        }, origin, config);
+      }
+      const computerSessionMatch = req.url?.match(/^\/v1\/computer\/sessions\/([a-f0-9-]{36})(?:\/(steer|pause|resume|stop))?$/i);
+      if ((req.url === "/v1/computer/sessions" && req.method === "POST") || computerSessionMatch) {
+        if (!auth.scopes.includes("agent:run")) {
+          return json(res, 403, { error: "forbidden", requiredScope: "agent:run" }, origin, config);
+        }
+        const computer = config.liveComputer;
+        if (!computer?.enabled()) return json(res, 503, { error: "computer_runtime_unavailable" }, origin, config);
+        if (!computer.owners.isOwner(auth.keyId)) {
+          return json(res, 403, { error: "computer_owner_required" }, origin, config);
+        }
+        if (req.url === "/v1/computer/sessions" && req.method === "POST") {
+          const raw = await body(req, maxBytes);
+          const task = raw && typeof raw === "object" ? (raw as { task?: unknown }).task : undefined;
+          const mode = raw && typeof raw === "object" ? (raw as { mode?: unknown }).mode : undefined;
+          if (typeof task !== "string" || !task.trim() || task.length > 20_000 ||
+              (mode !== undefined && mode !== "act" && mode !== "guide")) {
+            return json(res, 400, { error: "valid_task_and_mode_required" }, origin, config);
+          }
+          const session = await computer.startSession({
+            principalId: auth.keyId,
+            channelKey: "api:" + auth.keyId,
+            task: task.trim(),
+            mode: mode === "guide" ? "guide" : "act",
+            userId: auth.keyId,
+            platform: "api",
+          });
+          const liveViewUrl = computer.issueLiveView(session, auth.keyId, false);
+          return json(res, 201, { session: session.info(), liveViewUrl }, origin, config);
+        }
+        const sessionId = computerSessionMatch?.[1];
+        const action = computerSessionMatch?.[2];
+        if (!sessionId) return json(res, 400, { error: "computer_session_id_required" }, origin, config);
+        const session = computer.getSession(sessionId);
+        if (!session || session.info().principalId !== auth.keyId) {
+          return json(res, 404, { error: "computer_session_not_found" }, origin, config);
+        }
+        if (req.method === "GET" && !action) {
+          return json(res, 200, { session: session.info() }, origin, config);
+        }
+        if (req.method !== "POST" || !action) return json(res, 405, { error: "method_not_allowed" }, origin, config);
+        if (action === "steer") {
+          const raw = await body(req, maxBytes);
+          const task = raw && typeof raw === "object" ? (raw as { task?: unknown }).task : undefined;
+          if (typeof task !== "string" || !task.trim() || task.length > 20_000) {
+            return json(res, 400, { error: "valid_task_required" }, origin, config);
+          }
+          session.steer(task.trim());
+        } else if (action === "pause") {
+          session.pause("paused");
+        } else if (action === "resume") {
+          session.resume();
+        } else if (action === "stop") {
+          session.stop();
+        }
+        return json(res, 200, { session: session.info() }, origin, config);
+      }
+
       if (req.method === "GET" && (req.url === "/v1/identity" || req.url === "/v1/identity/challenge")) {
         if (!auth.scopes.includes("agent:read") && !auth.scopes.includes("agent:run")) {
           return json(res, 403, { error: "forbidden", requiredScope: "agent:read" }, origin, config);
