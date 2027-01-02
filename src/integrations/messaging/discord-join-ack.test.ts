@@ -110,13 +110,14 @@ test("Gateway INTERACTION_CREATE /join ACKs with type 5 before a delayed voice h
     additionalCommandNames: ["join", "leave"],
     fetchImpl: async (input, init) => {
       callbacks.push({ url: String(input), body: String(init?.body ?? ""), at: Date.now() });
-      return new Response(null, { status: 204 });
+      return new Response(JSON.stringify({ id: "987654321" }), { status: 200 });
     },
   });
   const controller = new AbortController();
-  await transport.start(controller.signal, async () => {
+  await transport.start(controller.signal, async (event) => {
     handlerStarted = Date.now();
     await handlerGate;
+    await transport.sendMessage(event.channelId, "โซเฟียเข้าห้องเสียงแล้วค่ะ", undefined, event.id);
   });
   const socket = FakeSocket.latest!;
   await new Promise((resolve) => setImmediate(resolve));
@@ -132,6 +133,9 @@ test("Gateway INTERACTION_CREATE /join ACKs with type 5 before a delayed voice h
   assert.ok(handlerStarted > 0);
   assert.equal(transport.hasPendingInteraction("222222222222222222"), true);
   releaseHandler();
+  for (let attempt = 0; attempt < 20 && transport.hasPendingInteraction("222222222222222222"); attempt++) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
   controller.abort();
   await transport.stop();
 });
@@ -311,6 +315,129 @@ test("deferred /join ACK happens before voice connect, then Sofia speaks the Tha
     await new Promise<void>((resolve) => setImmediate(resolve));
   }
   assert.equal(events.includes("edit"), true);
+  assert.match(spoken[0] ?? "", /โซเฟียเข้าห้องเสียงแล้วค่ะ/);
+  controller.abort();
+  await voice.stop();
+  await gateway.stop();
+  await http.stop();
+});
+
+test("Gateway /join waits for deferred ACK before editing @original, even when early PATCH would 404", async () => {
+  let acked = false;
+  const events: string[] = [];
+  const gateway = createDiscordGatewayTransport({
+    botToken: gatewayToken,
+    WebSocketImpl: FakeSocket as unknown as typeof WebSocket,
+    additionalCommandNames: ["join", "leave"],
+    fetchImpl: async (input, init) => {
+      const url = String(input);
+      if (url.includes("/callback")) {
+        events.push("callback-start");
+        await new Promise((resolve) => setTimeout(resolve, 180));
+        acked = true;
+        events.push("callback-done");
+        return new Response(null, { status: 204 });
+      }
+      if (url.includes("/messages/@original")) {
+        if (!acked) {
+          events.push("early-404");
+          return new Response(JSON.stringify({ message: "Unknown Webhook", code: 10015 }), { status: 404 });
+        }
+        events.push("edit");
+        return new Response(JSON.stringify({ id: "987654321" }), { status: 200 });
+      }
+      if (url.includes("/voice-states/")) {
+        events.push("voice-state-rest");
+        return new Response(JSON.stringify({ channel_id: "777777777777777777" }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ id: "987654321" }), { status: 200 });
+    },
+  });
+  const http = createDiscordInteractionTransport({ publicKeyHex, botToken, additionalCommandNames: ["join"] });
+  const sender = createDiscordReplySender(http, gateway);
+  const spoken: string[] = [];
+  const controller = new AbortController();
+  await http.start(controller.signal, async () => {});
+  let voice: Awaited<ReturnType<typeof createDiscordVoiceRuntime>> | undefined;
+  await gateway.start(controller.signal, async (message) => {
+    events.push("handler");
+    if (voice) await voice.handleMessage(message);
+  });
+  const socket = FakeSocket.latest!;
+  await new Promise((resolve) => setImmediate(resolve));
+  socket.server({ op: 10, d: { heartbeat_interval: 60_000 } });
+  socket.server({ op: 0, t: "READY", s: 1, d: { user: { id: "999999999999999999" } } });
+  voice = await createDiscordVoiceRuntime({
+    gateway,
+    jobRuntime: {
+      async submit() { throw new Error("unused"); },
+      async get() { return undefined; },
+      async list() { return []; },
+      async cancel() { return false; },
+      async resume() { throw new Error("unused"); },
+    } as unknown as JobRuntime,
+    sender,
+    allowedUserIds: new Set(["555555555555555555"]),
+    allowedChannelIds: new Set(["333333333333333333"]),
+    signal: controller.signal,
+    config: {
+      open: false,
+      autoLeave: true,
+      silenceMs: 800,
+      minUtteranceMs: 400,
+      maxUtteranceMs: 20_000,
+      spokenWaitMs: 6_000,
+      stt: { baseUrl: "https://speech.example.test/v1", apiKey: "k", model: "whisper-1" },
+      tts: { baseUrl: "https://speech.example.test/v1", apiKey: "k", model: "tts-1", voice: "th-TH-PremwadeeNeural" },
+    },
+    speechToText: { async transcribe() { return "สวัสดี"; } },
+    textToSpeech: {
+      async synthesize(text) {
+        spoken.push(text);
+        return { bytes: new Uint8Array([1, 2, 3]), mimeType: "audio/mpeg" };
+      },
+    },
+    connectVoice: async ({ adapterCreator }) => {
+      events.push("voice");
+      const adapter = adapterCreator({
+        onVoiceServerUpdate() { events.push("voice-server"); },
+        onVoiceStateUpdate() { events.push("voice-state"); },
+        destroy() {},
+      });
+      adapter.sendPayload({
+        op: 4,
+        d: { guild_id: "444444444444444444", channel_id: "777777777777777777", self_mute: false, self_deaf: false },
+      });
+      socket.server({ op: 0, t: "VOICE_STATE_UPDATE", s: 4, d: {
+        guild_id: "444444444444444444",
+        user_id: "999999999999999999",
+        channel_id: "777777777777777777",
+      } });
+      socket.server({ op: 0, t: "VOICE_SERVER_UPDATE", s: 5, d: {
+        guild_id: "444444444444444444",
+        token: "voice-token",
+        endpoint: "voice.discord.example",
+      } });
+      return { async play() {}, stopPlayback() {}, destroy() {} };
+    },
+  });
+  socket.server({ op: 0, t: "INTERACTION_CREATE", s: 3, d: joinInteraction });
+  for (let attempt = 0; attempt < 40 && !events.includes("edit"); attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.equal(events.includes("early-404"), false);
+  assert.equal(events.includes("voice-state-rest"), true);
+  assert.deepEqual(events.filter((item) => ["callback-start", "callback-done", "handler", "voice", "edit"].includes(item)), [
+    "callback-start",
+    "callback-done",
+    "handler",
+    "voice",
+    "edit",
+  ]);
+  assert.equal(events.includes("voice-state"), true);
+  assert.equal(events.includes("voice-server"), true);
+  const opcode4 = socket.sent.map((item) => JSON.parse(item)).find((item) => item.op === 4);
+  assert.equal(opcode4?.d?.channel_id, "777777777777777777");
   assert.match(spoken[0] ?? "", /โซเฟียเข้าห้องเสียงแล้วค่ะ/);
   controller.abort();
   await voice.stop();

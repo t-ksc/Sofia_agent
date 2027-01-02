@@ -214,19 +214,36 @@ if (discordConfigured) {
       }
       return;
     }
-    if (discordVoiceRuntime && await discordVoiceRuntime.handleMessage(message)) {
-      return;
+    try {
+      if (discordVoiceRuntime && await discordVoiceRuntime.handleMessage(message)) {
+        return;
+      }
+      if (parseDiscordVoiceCommand(message.content)) {
+        await discordSender.sendMessage(
+          message.channelId,
+          "โซเฟียเข้าห้องเสียงไม่ได้ค่ะ: ระบบเสียงยังไม่พร้อม ต้องเปิด Gateway และไลบรารีเสียงก่อน",
+          undefined,
+          message.id,
+        );
+        return;
+      }
+      await dispatchDiscordMessage(message);
+    } catch (error) {
+      console.error("discord.message_handler_failed " + JSON.stringify({
+        error: error instanceof Error ? error.message : String(error),
+        stack: error instanceof Error ? error.stack?.slice(0, 1_500) : undefined,
+      }));
+      if (message.fromInteraction) {
+        await discordSender.sendMessage(
+          message.channelId,
+          "โซเฟียทำคำสั่งนี้ไม่สำเร็จค่ะ: " + (error instanceof Error ? error.message.slice(0, 120) : "UnknownError"),
+          undefined,
+          message.id,
+        );
+        return;
+      }
+      throw error;
     }
-    if (parseDiscordVoiceCommand(message.content)) {
-      await discordSender.sendMessage(
-        message.channelId,
-        "ต้องเปิด Gateway และตั้งค่าเสียงก่อน โซเฟียถึงจะเข้าห้องเสียงได้ค่ะ",
-        undefined,
-        message.id,
-      );
-      return;
-    }
-    await dispatchDiscordMessage(message);
   };
   await discordTransport.start(discordAbort.signal, handleDiscordMessage);
   try {
@@ -260,7 +277,7 @@ if (discordConfigured) {
           signal: discordAbort.signal,
           ...(deps.conversationMemory ? { conversationMemory: deps.conversationMemory } : {}),
           approvalBroker: chatApprovals,
-          onError: (error) => console.error("Discord voice event:", error instanceof Error ? error.name : "UnknownError"),
+          onError: (error) => console.error("Discord voice event:", error instanceof Error ? (error.stack ?? error.message) : "UnknownError"),
         });
         if (!discordVoiceRuntime.enabled) {
           console.error("Discord voice disabled: optional voice libraries or speech providers are unavailable.");

@@ -1,7 +1,12 @@
 import { verifyDiscordRequest } from "./platform-security.js";
 import type { DiscordTransport, VerifiedDiscordMessage } from "./discord.js";
 import { discordJsonBody, encodeDiscordMultipart, type DiscordOutboundPayload } from "./discord-multipart.js";
-import { logDiscordInteractionAcked, logDiscordInteractionReceived } from "./discord-interaction-log.js";
+import {
+  logDiscordDeliveryFailed,
+  logDiscordInteractionAcked,
+  logDiscordInteractionReceived,
+  readDiscordErrorBody,
+} from "./discord-interaction-log.js";
 import {
   DISCORD_COMMAND_PREFIX,
   DISCORD_DEFAULT_COMMAND_NAME,
@@ -99,15 +104,29 @@ export function createDiscordInteractionTransport(options: DiscordInteractionTra
       : {};
     if (encoded) headers["content-type"] = encoded.contentType;
     else headers["content-type"] = "application/json";
-    const response = await fetchImpl(url, {
-      method,
-      headers,
+    let response: Response;
+    try {
+      response = await fetchImpl(url, {
+        method,
+        headers,
         body: encoded ? new Uint8Array(encoded.body) : discordJsonBody(payload),
-      signal: controller.signal,
-    });
+        signal: controller.signal,
+      });
+    } catch (error) {
+      logDiscordDeliveryFailed({
+        endpoint: url,
+        method,
+        error: error instanceof Error ? error.message : String(error),
+        stack: error instanceof Error ? error.stack : undefined,
+      });
+      notify("delivery_failed");
+      throw error instanceof Error ? error : new Error("Discord message delivery failed.");
+    }
     if (!response.ok) {
+      const body = await readDiscordErrorBody(response);
+      logDiscordDeliveryFailed({ endpoint: url, method, status: response.status, body });
       notify("delivery_failed", response.status);
-      throw new Error("Discord message delivery failed.");
+      throw new Error("Discord message delivery failed with HTTP " + response.status + (body ? ": " + body : "") + ".");
     }
     const result: unknown = await response.json();
     if (!result || typeof result !== "object" || !("id" in result) || typeof result.id !== "string") {
