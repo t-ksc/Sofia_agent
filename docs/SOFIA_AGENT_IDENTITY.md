@@ -51,7 +51,7 @@ Configure these Railway secrets (do not put PEM keys in Git):
 - `SOFIA_AGENT_IDENTITY_PUBLIC_KEY`: matching Ed25519 SPKI PEM public key.
 - `SOFIA_AGENT_IDENTITY_AUDIENCE`: optional default audience label (default `sofia-api`).
 
-The API validates the configured key pair at startup and fails closed if the pair does not match. Consumers must pin the public key through a separate trusted provisioning channel; a public key returned by the same untrusted connection is not, by itself, a trust anchor.
+The API validates the configured key pair at startup and fails closed if the pair does not match. The API-issued challenge cache is process-local and short-lived; when running multiple API replicas, route a challenge/verify exchange to the same replica or replace the in-memory store with a shared atomic TTL store. Consumers must pin the public key through a separate trusted provisioning channel; a public key returned by the same untrusted connection is not, by itself, a trust anchor.
 
 ## Live browser tab and screencast behavior
 
