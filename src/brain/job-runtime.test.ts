@@ -74,8 +74,9 @@ test("DurableJobRuntime marks an interrupted persisted job recoverable after res
   const restartedRuntime = new DurableJobRuntime(() => hangingBrain, undefined, namespace);
   const recovered = await restartedRuntime.get(submitted.id);
 
-  assert.equal(recovered?.status, "failed");
-  assert.match(recovered?.error ?? "", /interrupted|lease expired/i);
+  // A job interrupted before its first checkpoint is resumable: it restarts from the original request.
+  assert.equal(recovered?.status, "queued");
+  assert.match(recovered?.error ?? "", /interrupted|automatic resume is pending/i);
 });
 
 test("DurableJobRuntime auto-resumes an interrupted job from its checkpoint after restart", async () => {
@@ -202,10 +203,19 @@ test("DurableJobRuntime cancels an active run and persists the terminal state", 
   assert.equal((await restartedRuntime.get(submitted.id))?.status, "cancelled");
 });
 
-test("DurableJobRuntime rejects resume when a job has no saved checkpoint", async () => {
+test("DurableJobRuntime resumes a job without a saved checkpoint by restarting the original request", async () => {
   const namespace = "job-runtime-no-checkpoint-" + randomUUID();
+  const tasks: string[] = [];
+  let calls = 0;
   const brain = {
-    run: async () => ({ completed: false, state: "failed" }),
+    run: async (input: { task: string; resume?: unknown }) => {
+      calls += 1;
+      tasks.push(input.task);
+      assert.equal(input.resume, undefined);
+      return calls === 1
+        ? { completed: false, state: "failed" }
+        : { completed: true, state: "completed", summary: "restarted" };
+    },
   } as unknown as SofiaBrain;
   const runtime = new DurableJobRuntime(() => brain, undefined, namespace);
   const submitted = await runtime.submit({ task: "no checkpoint available" });
@@ -214,7 +224,9 @@ test("DurableJobRuntime rejects resume when a job has no saved checkpoint", asyn
   // asserting that resume rejects for a missing checkpoint rather than a live run.
   const current = await waitForJob(runtime, submitted.id, (record) => record.status === "failed");
   assert.equal(current.status, "failed");
-  await assert.rejects(() => runtime.resume(submitted.id), /no resumable snapshot/i);
+  const resumed = await runtime.resume(submitted.id);
+  assert.equal(resumed.status, "completed");
+  assert.deepEqual(tasks, ["no checkpoint available", "no checkpoint available"]);
 });
 
 
@@ -476,8 +488,8 @@ test("DurableJobRuntime recovers a persisted running job across an actual Node.j
   });
   assert.equal(recovered.status, 0, recovered.stderr || "recovery worker should exit cleanly");
   const record = JSON.parse(recovered.stdout) as { status?: string; error?: string };
-  assert.equal(record.status, "failed");
-  assert.match(record.error ?? "", /interrupted|lease expired/i);
+  assert.equal(record.status, "queued");
+  assert.match(record.error ?? "", /interrupted|automatic resume is pending/i);
 });
 
 
@@ -1199,4 +1211,60 @@ test("DurableJobRuntime does not mark idempotent navigation in-flight as reconci
   const submitted = await runtime.submit({ task: snapshot.task });
   const current = await waitForJob(runtime, submitted.id, (record) => record.status === "failed" || record.status === "reconciling");
   assert.equal(current.status, "failed");
+});
+
+test("DurableJobRuntime auto-restarts a job interrupted before its first checkpoint from the original request", async () => {
+  const namespace = "job-runtime-no-checkpoint-resume-" + randomUUID();
+  const hangingBrain = { run: () => new Promise(() => undefined) } as unknown as SofiaBrain;
+  const firstRuntime = new DurableJobRuntime(() => hangingBrain, undefined, namespace);
+  const submitted = await firstRuntime.submit({ task: "สภาพอากาศฉะเชิงเทราล่าสุด" });
+  await waitForJob(firstRuntime, submitted.id, (record) => record.status === "running");
+  const stateFile = path.join(os.tmpdir(), "sofia-agents-jobs", createHash("sha256").update(namespace).digest("hex") + ".json");
+  const records = JSON.parse(await readFile(stateFile, "utf8")) as Array<{ id: string; leaseExpiresAt?: string; snapshot?: unknown }>;
+  const saved = records.find((item) => item.id === submitted.id);
+  assert.ok(saved);
+  assert.equal(saved.snapshot, undefined);
+  saved.leaseExpiresAt = new Date(0).toISOString();
+  await writeFile(stateFile + ".test-tmp", JSON.stringify(records, null, 2), "utf8");
+  await (await import("node:fs/promises")).rename(stateFile + ".test-tmp", stateFile);
+
+  const runs: Array<{ task: string; resumed: boolean }> = [];
+  const restartedRuntime = new DurableJobRuntime(() => ({
+    run: async (input: { task: string; resume?: unknown }) => {
+      runs.push({ task: input.task, resumed: Boolean(input.resume) });
+      return { completed: true, state: "completed", summary: "restarted from original request" };
+    },
+  } as unknown as SofiaBrain), undefined, namespace);
+  await restartedRuntime.recoverInterruptedJobs();
+  const current = await waitForJob(restartedRuntime, submitted.id, (record) => record.status === "completed");
+  assert.equal(current.status, "completed");
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0]?.task, "สภาพอากาศฉะเชิงเทราล่าสุด");
+  assert.equal(runs[0]?.resumed, false);
+});
+
+test("DurableJobRuntime marks in-flight jobs resumable on graceful shutdown before the lease expires", async () => {
+  const namespace = "job-runtime-shutdown-" + randomUUID();
+  const firstRuntime = new DurableJobRuntime(() => ({ run: () => new Promise(() => undefined) } as unknown as SofiaBrain), undefined, namespace);
+  const submitted = await firstRuntime.submit({ task: "shutdown during deploy" });
+  await waitForJob(firstRuntime, submitted.id, (record) => record.status === "running");
+  const marked = await firstRuntime.prepareForShutdown();
+  assert.deepEqual(marked, [submitted.id]);
+  const stateFile = path.join(os.tmpdir(), "sofia-agents-jobs", createHash("sha256").update(namespace).digest("hex") + ".json");
+  const records = JSON.parse(await readFile(stateFile, "utf8")) as Array<{ id: string; status: string; leaseExpiresAt?: string }>;
+  const saved = records.find((item) => item.id === submitted.id);
+  assert.equal(saved?.status, "queued");
+  assert.equal(saved?.leaseExpiresAt, undefined);
+
+  let executions = 0;
+  const restartedRuntime = new DurableJobRuntime(() => ({
+    run: async () => {
+      executions += 1;
+      return { completed: true, state: "completed", summary: "resumed after shutdown" };
+    },
+  } as unknown as SofiaBrain), undefined, namespace);
+  await restartedRuntime.recoverInterruptedJobs();
+  const current = await waitForJob(restartedRuntime, submitted.id, (record) => record.status === "completed");
+  assert.equal(current.status, "completed");
+  assert.equal(executions, 1);
 });

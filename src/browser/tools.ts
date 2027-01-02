@@ -7,7 +7,9 @@ import {
   BROWSER_SELECTOR_PROPERTIES,
   BROWSER_URL_PROPERTIES,
 } from "./tool-input.js";
-import { CONSENT_BUTTON_TEXTS, detectBlockedPage } from "./challenge.js";
+import { CONSENT_BUTTON_TEXTS, COOKIE_BANNER_BUTTON_TEXTS, detectBlockedPage, looksLikeCookieBanner } from "./challenge.js";
+import { compactEvidenceText } from "../brain/evidence-compact.js";
+import { isBlankPng } from "./png-blank.js";
 
 export interface BrowserToolOptions { profileSessions?: BrowserProfileSessionManager; ownerId?: string; allowLogin?: boolean; }
 
@@ -128,11 +130,20 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
   const settlePage = async (target: ReturnType<typeof page>) => {
     const snapshot = async () => {
       const state = await pageState(target);
-      const content = (state.text || await target.content()).slice(0, 50_000);
+      const content = compactEvidenceText(state.text || await target.content()).text;
       return { url: state.url || await target.url(), title: state.title || await target.title(), content, text: state.text };
     };
     let current = await snapshot();
     let block = detectBlockedPage(current);
+    // Cookie/privacy notices on ordinary sites (not only Google consent walls) hide the
+    // page content. Dismiss them by clicking a visible accept/close button.
+    if (!(block.blocked && block.kind !== "consent") && target.dismissConsent && looksLikeCookieBanner(current.title + "\n" + current.content)) {
+      const clicked = await target.dismissConsent(COOKIE_BANNER_BUTTON_TEXTS).catch(() => undefined);
+      if (clicked) {
+        current = await snapshot();
+        block = detectBlockedPage(current);
+      }
+    }
     if (block.blocked && block.kind === "consent") {
       for (const label of CONSENT_BUTTON_TEXTS) {
         try {
@@ -427,7 +438,51 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
       async execute(input, context) {
         return executePageTool("browser.screenshot", context, async () => {
           const targetPage = await resolvePage(input, "browser.screenshot");
-          return { pageId: targetPage.id, imageBase64: await targetPage.screenshot() };
+          const requestedPageId = readPageId(input, "browser.screenshot", false);
+          const explicitPage = Boolean(requestedPageId && !isUnusablePageId(requestedPageId) && pages.get(requestedPageId) === targetPage);
+          const decode = (image: string): Buffer | undefined => {
+            try { return image ? Buffer.from(image, "base64") : undefined; } catch { return undefined; }
+          };
+          const pageHasContent = async (candidate: typeof targetPage): Promise<boolean> => {
+            try {
+              const url = await candidate.url();
+              if (!url || url === "about:blank") return false;
+              const state = await pageState(candidate);
+              return Boolean((state.text || "").trim() || (state.title || "").trim());
+            } catch {
+              return false;
+            }
+          };
+          let chosen = targetPage;
+          let image = await chosen.screenshot();
+          let bytes = decode(image);
+          let blank = bytes ? isBlankPng(bytes) : false;
+          // When no page was named and the active page is blank (about:blank, a fresh tab,
+          // or a capture taken before render), use the most recent page that has content.
+          if (!explicitPage && (blank || !(await pageHasContent(chosen)))) {
+            syncSessionPages();
+            const candidates = [...pages.values()].reverse().filter((candidate) => candidate.id !== chosen.id);
+            for (const candidate of candidates) {
+              if (!(await pageHasContent(candidate))) continue;
+              const candidateImage = await candidate.screenshot();
+              const candidateBytes = decode(candidateImage);
+              if (candidateBytes && isBlankPng(candidateBytes)) continue;
+              chosen = candidate;
+              image = candidateImage;
+              bytes = candidateBytes;
+              blank = false;
+              break;
+            }
+          }
+          if (blank) {
+            // Retry once after a short settle; still blank means there is nothing to show.
+            await chosen.wait(750).catch(() => undefined);
+            image = await chosen.screenshot();
+            bytes = decode(image);
+            blank = bytes ? isBlankPng(bytes) : false;
+          }
+          if (blank) return { pageId: chosen.id, screenshotCaptured: false, screenshotSkipped: "blank" };
+          return { pageId: chosen.id, imageBase64: image };
         });
       },
     },

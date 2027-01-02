@@ -95,7 +95,10 @@ test("normalized prompt bounds oversized memory without truncating the task", as
   const reasoner = new TokenAwareBrainReasoner(gateway);
   const controller = new AbortController();
   const task = "ตอบคำถามนี้ให้สำเร็จ";
+  // Ordinary long evidence (50k chars) must reach the model intact; only memory-safety
+  // overflow beyond the evidence ceiling is compacted.
   const hugeMemory = "x".repeat(50_000);
+  const oversizedMemory = "y".repeat(600_000);
   const prepared = await reasoner.prepare(JSON.stringify({
     phase: "understand",
     payload: { task },
@@ -104,7 +107,15 @@ test("normalized prompt bounds oversized memory without truncating the task", as
   await prepared.invoke({ signal: controller.signal, maxOutputTokens: 100 });
   assert.ok(captured);
   assert.equal(captured.core.task, task);
-  assert.ok(JSON.stringify(captured.core.state).length < 20_000);
+  assert.ok(JSON.stringify(captured.core.state).includes(hugeMemory), "50k chars of evidence must not be cut");
+  const oversized = await reasoner.prepare(JSON.stringify({
+    phase: "understand",
+    payload: { task },
+    memory: { observations: [{ content: oversizedMemory }] },
+  }), { signal: controller.signal, maxContextTokens: 16_000 });
+  await oversized.invoke({ signal: controller.signal, maxOutputTokens: 100 });
+  assert.ok(JSON.stringify(captured.core.state).length < 450_000);
+  assert.equal(captured.core.task, task);
 });
 
 

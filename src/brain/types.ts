@@ -118,6 +118,8 @@ export interface BrainReasoner {
   prepare(request: string, options: {
     signal: AbortSignal;
     maxContextTokens: number;
+    /** Screenshots to attach for visual observation (vision-capable routes only). */
+    images?: ReadonlyArray<{ mediaType: "image/png" | "image/jpeg" | "image/webp"; base64: string }>;
   }): Promise<PreparedInference>;
 }
 

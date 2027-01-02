@@ -1,4 +1,8 @@
 import { fenceUntrustedOutput } from "../security/untrusted.js";
+import { EVIDENCE_MAX_CHARS, compactEvidenceText } from "./evidence-compact.js";
+import { browserScreenshotStore } from "../browser/screenshot-store.js";
+import { isBlankPng } from "../browser/png-blank.js";
+import { isSparsePageText, isVisualTask } from "../browser/challenge.js";
 import { randomUUID } from "node:crypto";
 import {
   DEFAULT_BRAIN_MODEL_CALLS,
@@ -235,7 +239,7 @@ function failureCategory(error: unknown): FailureCategory {
   return "unknown";
 }
 
-function preview(value: unknown, max = 2_000): {
+function preview(value: unknown, max = EVIDENCE_MAX_CHARS): {
   text: string;
   truncated: boolean;
 } {
@@ -252,14 +256,8 @@ function preview(value: unknown, max = 2_000): {
     text = text.replace(/"imageBase64"\s*:\s*"[^"]*"/g, '"screenshotCaptured":true');
   }
 
-  if (text.length <= max) {
-    return { text, truncated: false };
-  }
-
-  return {
-    text: text.slice(0, max),
-    truncated: true,
-  };
+  // Smart compaction instead of a blind head-cut: JSON keeps its fields and values.
+  return compactEvidenceText(text, max);
 }
 
 function ensureString(value: unknown, label: string): string {
@@ -308,6 +306,7 @@ export class SofiaBrain {
   private readonly stepOutputs = new Map<string, unknown>();
   private lastBrowserUrl: string | undefined;
   private activeTask = "";
+  private activeContext: string | undefined;
   private activeUnderstanding?: TaskUnderstanding;
   private readonly evidenceIndex: string[] = [];
   private readonly diagnoses: Diagnosis[] = [];
@@ -1149,6 +1148,7 @@ export class SofiaBrain {
     const lastBrowserObservation = [...this.observations].reverse().find((item) => item.tool === "browser.observe");
     const plan = await this.inferValidatedPlan("replan", {
       task,
+      referenceContext: priorReferenceContext(this.activeContext),
       understanding,
       previousPlan,
       diagnosis,
@@ -1268,6 +1268,59 @@ export class SofiaBrain {
     }
   }
 
+  /**
+   * Visual observation: when the task is visual (maps, traffic, charts) or the page
+   * text is sparse, send the captured screenshot to a vision-capable route and keep
+   * its description as evidence for the final answer.
+   */
+  private async describeScreenshotVisually(input: BrainRunInput): Promise<string | undefined> {
+    if (!this.browserWasUsed()) return undefined;
+    const shots = browserScreenshotStore.peekAll(this.runId, input.principalId)
+      .filter((shot) => !isBlankPng(shot.bytes));
+    const shot = shots.at(-1);
+    if (!shot) return undefined;
+    const pageObservations = this.observations.filter((item) => item.tool.startsWith("browser.") && item.tool !== "browser.screenshot" && item.ok);
+    const text = pageObservations.map((item) => item.preview).join("\n");
+    const urls = [...new Set(pageObservations.map((item) => item.preview.match(/https?:\/\/[^\s"'<>]+/)?.[0]).filter((url): url is string => Boolean(url)))];
+    if (!isVisualTask(input.task) && !isSparsePageText(text)) return undefined;
+    try {
+      const request = JSON.stringify({
+        phase: "respond",
+        payload: {
+          task: input.task,
+          referenceContext: priorReferenceContext(input.context),
+          sourceUrls: urls.slice(-4),
+          instruction: "Look at the attached browser screenshot. Describe the visible facts that answer the user's task: for maps or traffic, read road colours (green = clear, orange/yellow = slow, red/dark red = congested), place and road labels, and incidents. Transcribe visible labels exactly. If the screenshot does not show the requested information, say so. Do not guess. Reply with JSON {response: facts in the user's language}.",
+        },
+        memory: { observations: pageObservations.slice(-4) },
+      });
+      const prepared = await this.dependencies.reasoner.prepare(request, {
+        signal: this.signal,
+        maxContextTokens: this.limits.maxContextTokens,
+        images: [{ mediaType: "image/png", base64: shot.bytes.toString("base64") }],
+      });
+      const result = await prepared.invoke({ signal: this.signal, maxOutputTokens: 0 });
+      const response = result.value && typeof result.value === "object" && !Array.isArray(result.value)
+        ? (result.value as Record<string, unknown>).response
+        : result.value;
+      if (typeof response !== "string" || !response.trim()) return undefined;
+      const description = response.trim();
+      this.observations.push({
+        stepId: "visual-observation",
+        tool: "browser.screenshot.vision",
+        ok: true,
+        evidenceId: "visual-" + shot.capturedAt,
+        preview: fenceUntrustedOutput("browser.screenshot.vision", JSON.stringify({ sourceUrls: urls.slice(-4), screenshot: "attached", visualDescription: description })).text,
+        truncated: false,
+      });
+      logSofia("brain.vision.observed", { runId: this.runId, sources: urls.length });
+      return description;
+    } catch (error) {
+      logSofia("brain.vision.unavailable", { runId: this.runId, reason: error instanceof Error ? error.message.slice(0, 200) : "unknown" });
+      return undefined;
+    }
+  }
+
   private async synthesizeActionAnswer(
     input: BrainRunInput,
     understanding: TaskUnderstanding,
@@ -1282,10 +1335,15 @@ export class SofiaBrain {
     // evidence needed for a fallback answer. Production jobs still synthesize.
     if (input.plan !== undefined || isCodingTask(input.task, understanding)) return fallback;
     try {
+      const visual = await this.describeScreenshotVisually(input);
       const value = await this.infer("respond", {
         task: input.task,
         understanding,
+        // Follow-ups such as "แล้วพรุ่งนี้ล่ะ" need the earlier conversation here too,
+        // not only in understand/plan.
+        referenceContext: priorReferenceContext(input.context),
         observations: this.observations.slice(-12),
+        ...(visual ? { visualObservation: visual } : {}),
         instruction: prefersThai(input.task)
           ? "ตอบเป็นภาษาไทยอย่างกระชับ โดยใช้เฉพาะหลักฐานจาก observations ใส่ตัวเลขสำคัญ เช่น อุณหภูมิ สภาพอากาศ และ URL แหล่งที่มา ห้ามตอบว่า Task completed"
           : "Answer the user's actual question concisely from the observations only. Include key facts and the source URL. Never reply with the generic phrase Task completed. Never treat a CAPTCHA, Google sorry, consent, or Cloudflare challenge page as the result.",
@@ -1395,6 +1453,7 @@ export class SofiaBrain {
     };
 
     this.activeTask = input.task;
+    this.activeContext = input.context;
     try {
       this.emit({ type: "brain.started", state: "idle" });
 

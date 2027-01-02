@@ -26,6 +26,8 @@ export interface JobRecord {
   sessionKey?: string;
   /** Original user task before historical session context is appended. */
   sessionTask?: string;
+  /** Prior conversation context supplied at submission; restored when the job resumes after a restart. */
+  context?: string;
   notificationDelivered?: boolean;
   /** How many times this job was automatically resumed after a process restart. */
   autoResumeAttempts?: number;
@@ -92,6 +94,7 @@ function redactJobRecord(record: JobRecord): JobRecord {
     // fencing metadata, not user content, and redacting them would break worker claims.
     task: String(redactSecrets(record.task)),
     ...(record.sessionTask ? { sessionTask: String(redactSecrets(record.sessionTask)) } : {}),
+    ...(record.context ? { context: String(redactSecrets(record.context)) } : {}),
     ...(record.snapshot ? { snapshot: redactSecrets(record.snapshot) as BrainRunSnapshot } : {}),
     ...(record.result ? { result: redactSecrets(record.result) as JobRecord["result"] } : {}),
     ...(record.error ? { error: String(redactSecrets(record.error)) } : {}),
@@ -116,6 +119,7 @@ export interface JobRuntime {
   markNotificationDelivered?(id: string): Promise<void>;
   markRecoveryNoticeDelivered?(id: string): Promise<void>;
   recoverInterruptedJobs?(): Promise<JobRecord[]>;
+  prepareForShutdown?(): Promise<string[]>;
 }
 
 async function isExclusiveFileCollision(error: unknown, file: string): Promise<boolean> {
@@ -381,9 +385,10 @@ class FileJobStateStore {
       if (hasUnresolvedSideEffects(record)) {
         record.status = "reconciling";
         record.error = "Job lease expired while a tool outcome was still unconfirmed; reconcile the saved snapshot before any retry.";
-      } else if (record.snapshot && (record.autoResumeAttempts ?? 0) < 1) {
-        // Keep the job resumable so startup recovery can continue from the checkpoint
-        // instead of presenting a terminal failure to chat users.
+      } else if ((record.autoResumeAttempts ?? 0) < 1) {
+        // Keep the job resumable so startup recovery can continue from the checkpoint,
+        // or restart the original request when the interruption happened before the
+        // first checkpoint was saved, instead of presenting a terminal failure.
         record.status = "queued";
         record.error = "Job interrupted by a process restart; automatic resume is pending.";
       } else {
@@ -397,6 +402,36 @@ class FileJobStateStore {
       record.updatedAt = new Date().toISOString();
       await this.write(records);
       return { ...record };
+    });
+  }
+
+  /**
+   * Graceful shutdown (SIGTERM/SIGINT during a deploy): release this process's running
+   * jobs immediately so the next process can resume them without waiting for the lease,
+   * and mark them resumable even when no step checkpoint exists yet.
+   */
+  async markOwnedJobsInterruptedForShutdown(): Promise<string[]> {
+    return this.withFileLock(async () => {
+      const records = await this.read();
+      const changed: string[] = [];
+      for (const record of records) {
+        if (record.status !== "running") continue;
+        if (hasUnresolvedSideEffects(record)) {
+          record.status = "reconciling";
+          record.error = "Job interrupted by a process restart while a tool outcome was still unconfirmed; reconcile the saved snapshot before any retry.";
+        } else if ((record.autoResumeAttempts ?? 0) < 1) {
+          record.status = "queued";
+          record.error = "Job interrupted by a process restart; automatic resume is pending.";
+        } else {
+          continue;
+        }
+        record.leaseOwnerToken = undefined;
+        record.leaseExpiresAt = undefined;
+        record.updatedAt = new Date().toISOString();
+        changed.push(record.id);
+      }
+      if (changed.length) await this.write(records);
+      return changed;
     });
   }
 
@@ -534,6 +569,7 @@ export class DurableJobRuntime implements JobRuntime {
       ...(input.notificationChannelId ? { notificationChannelId: input.notificationChannelId } : {}),
       ...(input.sessionKey ? { sessionKey: input.sessionKey } : {}),
       ...(input.sessionTask ? { sessionTask: input.sessionTask } : {}),
+      ...(input.context ? { context: input.context } : {}),
       notificationDelivered: false,
     };
     this.jobs.set(id, record);
@@ -598,6 +634,25 @@ export class DurableJobRuntime implements JobRuntime {
     this.emit(canonical);
   }
 
+  private shuttingDown = false;
+
+  /** Persist resumable state for in-flight jobs before the process exits. */
+  async prepareForShutdown(): Promise<string[]> {
+    this.shuttingDown = true;
+    const changed = await this.state.markOwnedJobsInterruptedForShutdown();
+    for (const id of changed) {
+      const record = this.jobs.get(id);
+      const stored = await this.state.get(id);
+      if (record && stored) {
+        Object.assign(record, stored);
+        this.emit(record);
+      }
+      this.controllers.get(id)?.abort(new Error("Job interrupted by process shutdown"));
+      logSofia("job.interrupted_for_shutdown", { jobId: id, status: stored?.status ?? "unknown", checkpoint: Boolean(stored?.snapshot) });
+    }
+    return changed;
+  }
+
   async recoverInterruptedJobs(): Promise<JobRecord[]> {
     if (this.recoveringInterrupted) return [];
     this.recoveringInterrupted = true;
@@ -613,7 +668,7 @@ export class DurableJobRuntime implements JobRuntime {
     const resumed: JobRecord[] = [];
     for (const job of listed) {
       const record = this.jobs.get(job.id);
-      if (!record?.snapshot) continue;
+      if (!record) continue;
       if (hasUnresolvedSideEffects(record)) continue;
       if ((record.autoResumeAttempts ?? 0) >= 1) continue;
       const interrupted = record.status === "queued" && /automatic resume is pending|process restart/i.test(record.error ?? "");
@@ -664,7 +719,7 @@ export class DurableJobRuntime implements JobRuntime {
       const record = this.jobs.get(id) ?? fetched;
       if (record.status === "completed") return publicJobRecord(record);
       if (record.status === "cancelled") throw new Error("Cancelled jobs cannot be resumed");
-      if (!record.snapshot) throw new Error("Job has no resumable snapshot");
+      // Without a step checkpoint the job restarts from its original request below.
       // A terminal status may be persisted just before the previous worker's finally block
       // removes its controller. Only the canonical status determines whether resume is blocked.
       if (record.status === "running") throw new Error("Job is already running");
@@ -676,7 +731,17 @@ export class DurableJobRuntime implements JobRuntime {
       const saved = await this.state.save(record);
       if (!saved) throw new Error("Job state changed before resume could be scheduled");
       this.emit(record);
-      await this.execute(record, { task: record.task, ...(record.modelRouteId ? { modelRouteId: record.modelRouteId } : {}), acceptanceCriteria: record.snapshot.acceptanceCriteria }, signal, record.snapshot);
+      await this.execute(
+        record,
+        {
+          task: record.task,
+          ...(record.context ? { context: record.context } : {}),
+          ...(record.modelRouteId ? { modelRouteId: record.modelRouteId } : {}),
+          ...(record.snapshot ? { acceptanceCriteria: record.snapshot.acceptanceCriteria } : {}),
+        },
+        signal,
+        record.snapshot,
+      );
       return publicJobRecord(record);
     } finally {
       this.resuming.delete(id);
