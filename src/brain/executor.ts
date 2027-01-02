@@ -418,6 +418,7 @@ export class SofiaBrain {
   private async infer(
     phase: "understand" | "respond" | "plan" | "replan" | "subagent",
     payload: Record<string, unknown>,
+    options: { images?: Array<{ mediaType: string; base64: string }>; maxOutputTokens?: number } = {},
   ): Promise<unknown> {
     if (this.usage.modelCalls >= this.limits.maxModelCalls) {
       throw new Stop("Model-call budget exhausted");
@@ -485,11 +486,15 @@ export class SofiaBrain {
 
       const attachUserImages = this.userImages.length > 0 &&
         (phase === "understand" || phase === "plan" || phase === "replan" || phase === "respond");
+      const images = [
+        ...(attachUserImages ? this.userImages : []),
+        ...(options.images ?? []),
+      ];
       const prepared = await this.wait(() =>
         this.dependencies.reasoner.prepare(request, {
           signal: this.signal,
           maxContextTokens: this.limits.maxContextTokens,
-          ...(attachUserImages ? { images: this.userImages } : {}),
+          ...(images.length > 0 ? { images } : {}),
         }),
       );
 
@@ -515,7 +520,7 @@ export class SofiaBrain {
       const result = await this.wait(() =>
         prepared.invoke({
           signal: this.signal,
-          maxOutputTokens: this.limits.maxOutputTokens,
+          maxOutputTokens: options.maxOutputTokens ?? this.limits.maxOutputTokens,
         }),
       );
 
@@ -1483,25 +1488,19 @@ export class SofiaBrain {
     const urls = [...new Set(pageObservations.map((item) => item.preview.match(/https?:\/\/[^\s"'<>]+/)?.[0]).filter((url): url is string => Boolean(url)))];
     if (!isVisualTask(input.task) && !isSparsePageText(text)) return undefined;
     try {
-      const request = JSON.stringify({
-        phase: "respond",
-        payload: {
-          task: input.task,
-          referenceContext: priorReferenceContext(input.context),
-          sourceUrls: urls.slice(-4),
-          instruction: "Look at the attached browser screenshot. Describe the visible facts that answer the user's task: for maps or traffic, read road colours (green = clear, orange/yellow = slow, red/dark red = congested), place and road labels, and incidents. Transcribe visible labels exactly. If the screenshot does not show the requested information, say so. Do not guess. Reply with JSON {response: facts in the user's language}.",
-        },
-        memory: { observations: pageObservations.slice(-4) },
-      });
-      const prepared = await this.dependencies.reasoner.prepare(request, {
-        signal: this.signal,
-        maxContextTokens: this.limits.maxContextTokens,
+      const value = await this.infer("respond", {
+        task: input.task,
+        referenceContext: priorReferenceContext(input.context),
+        sourceUrls: urls.slice(-4),
+        observations: pageObservations.slice(-4),
+        instruction: "Look at the attached browser screenshot. Describe the visible facts that answer the user's task: for maps or traffic, read road colours (green = clear, orange/yellow = slow, red/dark red = congested), place and road labels, and incidents. Transcribe visible labels exactly. If the screenshot does not show the requested information, say so. Do not guess. Reply with JSON {response: facts in the user's language}.",
+      }, {
         images: [{ mediaType: "image/png", base64: shot.bytes.toString("base64") }],
+        maxOutputTokens: 0,
       });
-      const result = await prepared.invoke({ signal: this.signal, maxOutputTokens: 0 });
-      const response = result.value && typeof result.value === "object" && !Array.isArray(result.value)
-        ? (result.value as Record<string, unknown>).response
-        : result.value;
+      const response = value && typeof value === "object" && !Array.isArray(value)
+        ? (value as Record<string, unknown>).response
+        : value;
       if (typeof response !== "string" || !response.trim()) return undefined;
       const description = response.trim();
       this.observations.push({
