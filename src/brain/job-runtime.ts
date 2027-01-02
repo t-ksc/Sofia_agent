@@ -8,6 +8,8 @@ import type { RunStore } from "./run-store.js";
 import { sofiaStateDirectory } from "../platform/state-directory.js";
 import { jobLeaseMs } from "./inference-limits.js";
 import { redactSecrets } from "../security/guard.js";
+import { dedupeDiagnosticText, isIdempotentRetryableCall } from "./tool-retry.js";
+import { logSofia } from "./runtime-log.js";
 
 export type JobStatus = "queued" | "running" | "reconciling" | "completed" | "failed" | "cancelled";
 export interface JobRecord {
@@ -54,7 +56,14 @@ async function renameStateFile(source: string, destination: string): Promise<voi
 function isJobCancelled(record: JobRecord): boolean { return record.status === "cancelled"; }
 
 function hasUnresolvedSideEffects(record: JobRecord): boolean {
-  return (record.snapshot?.inFlightStepIds?.length ?? 0) > 0;
+  const inFlight = record.snapshot?.inFlightStepIds ?? [];
+  if (inFlight.length === 0) return false;
+  const steps = record.snapshot?.plan?.steps ?? [];
+  return inFlight.some((stepId) => {
+    const step = steps.find((candidate) => candidate.id === stepId);
+    if (!step) return true;
+    return !isIdempotentRetryableCall(step.call.tool, step.call.input);
+  });
 }
 
 function unsuccessfulJobStatus(record: JobRecord, aborted: boolean): JobStatus {
@@ -65,11 +74,11 @@ function unsuccessfulJobStatus(record: JobRecord, aborted: boolean): JobStatus {
 function unsuccessfulJobError(record: JobRecord, fallback: string): string {
   if (!hasUnresolvedSideEffects(record)) return fallback;
   const steps = record.snapshot?.inFlightStepIds?.join(", ") ?? "";
-  return (
+  return dedupeDiagnosticText([
     "Uncertain side effects require reconciliation before this job can continue" +
     (steps ? " (" + steps + ")" : "") +
-    ". Automatic retry is blocked. " + fallback
-  ).slice(0, 6000);
+    ". Automatic retry is blocked. " + fallback,
+  ]);
 }
 
 function redactJobRecord(record: JobRecord): JobRecord {
@@ -470,6 +479,7 @@ export class DurableJobRuntime implements JobRuntime {
     };
     this.jobs.set(id, record);
     await this.state.save(record);
+    logSofia("job.submitted", { jobId: id, task: String(input.task).slice(0, 200) });
     void this.execute(record, input);
     return publicJobRecord(record);
   }
@@ -645,6 +655,7 @@ export class DurableJobRuntime implements JobRuntime {
         return;
       }
 
+      logSofia("job.started", { jobId: record.id, resume: Boolean(resume) });
       const brain = this.brainFactory({ signal: controller.signal, onRunSnapshot: onSnapshot, ...(record.modelRouteId ?? input.modelRouteId ? { modelRouteId: record.modelRouteId ?? input.modelRouteId } : {}) });
       const result = await brain.run({
         ...input,
@@ -663,6 +674,7 @@ export class DurableJobRuntime implements JobRuntime {
         if (result.completed) {
           record.status = "completed";
           record.error = undefined;
+          logSofia("job.completed", { jobId: record.id });
         } else {
           // A Brain can return a structured failed CompletionReport instead of
           // throwing. Preserve its diagnosis; otherwise Discord/API callers only
@@ -674,7 +686,7 @@ export class DurableJobRuntime implements JobRuntime {
               (item) => item.criterionId + ": " + item.detail,
             ),
           ].map((item) => String(item ?? "").trim()).filter(Boolean);
-          const detail = [...new Set(diagnostics)].join("\\n").slice(0, 6000);
+          const detail = dedupeDiagnosticText(diagnostics);
           const fallback = detail || (
             "Brain returned an unsuccessful result (state=" + result.state +
             ", steps=" + result.usage.steps +
@@ -683,6 +695,12 @@ export class DurableJobRuntime implements JobRuntime {
           );
           record.status = unsuccessfulJobStatus(record, false);
           record.error = unsuccessfulJobError(record, fallback);
+          logSofia(record.status === "reconciling" ? "job.reconciling" : "job.failed", {
+            jobId: record.id,
+            status: record.status,
+            error: String(record.error ?? "").slice(0, 500),
+            inFlightStepIds: record.snapshot?.inFlightStepIds ?? [],
+          });
         }
       }
       record.updatedAt = new Date().toISOString();
@@ -693,6 +711,12 @@ export class DurableJobRuntime implements JobRuntime {
         record.status = unsuccessfulJobStatus(record, controller.signal.aborted);
         record.error = record.status === "reconciling" ? unsuccessfulJobError(record, fallback) : fallback;
         record.updatedAt = new Date().toISOString();
+        logSofia(record.status === "reconciling" ? "job.reconciling" : "job.failed", {
+          jobId: record.id,
+          status: record.status,
+          error: String(record.error ?? fallback).slice(0, 500),
+          inFlightStepIds: record.snapshot?.inFlightStepIds ?? [],
+        });
       }
       await this.state.save(record);
     } finally {

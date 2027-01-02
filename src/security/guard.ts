@@ -123,7 +123,11 @@ function isGitNetworkCommand(input: Record<string, unknown>): boolean {
 export function assessAction(action: Omit<SecurityAction, "actionHash" | "risk">, blockedPaths: readonly string[] = [], allowedHosts: readonly string[] = []): SecurityDecision {
   const hash = actionHash(action.runId, action.toolName, action.input, action.principalId);
   const pathValue = typeof action.input.path === "string" ? action.input.path : undefined;
-  if (action.effects.includes("network")) {
+  const browserNavigation = action.toolName === "browser.goto" ||
+    action.toolName === "browser.navigate" ||
+    action.toolName === "browser.open" ||
+    action.toolName === "browser.login";
+  if (action.effects.includes("network") || (browserNavigation && typeof action.input.url === "string")) {
     const explicitUrl = typeof action.input.url === "string" ? action.input.url : undefined;
     const discoveredUrls = collectHttpUrls(action.input).filter((url) => url !== explicitUrl);
     const urls = [...(explicitUrl ? [explicitUrl] : []), ...discoveredUrls];
@@ -140,11 +144,20 @@ export function assessAction(action: Omit<SecurityAction, "actionHash" | "risk">
       } catch {
         return { allowed: false, risk: "critical", requireApproval: true, reason: "Invalid network URL.", actionHash: hash };
       }
-      if (allowedHosts.length === 0 || !allowedHosts.some((allowed) => {
-        const normalizedAllowed = allowed.toLowerCase().replace(/\.$/, "");
-        return host === normalizedAllowed || host.endsWith("." + normalizedAllowed);
-      })) {
+      const hostAllowed = browserNavigation
+        ? (allowedHosts.length === 0 || allowedHosts.some((allowed) => {
+            const normalizedAllowed = allowed.toLowerCase().replace(/\.$/, "");
+            return host === normalizedAllowed || host.endsWith("." + normalizedAllowed);
+          }))
+        : (allowedHosts.length > 0 && allowedHosts.some((allowed) => {
+            const normalizedAllowed = allowed.toLowerCase().replace(/\.$/, "");
+            return host === normalizedAllowed || host.endsWith("." + normalizedAllowed);
+          }));
+      if (!hostAllowed) {
         return { allowed: false, risk: "critical", requireApproval: true, reason: "Network host is not allowlisted.", actionHash: hash };
+      }
+      if (browserNavigation && (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal"))) {
+        return { allowed: false, risk: "critical", requireApproval: true, reason: "Browser navigation to local or internal hosts is blocked.", actionHash: hash };
       }
     }
   }

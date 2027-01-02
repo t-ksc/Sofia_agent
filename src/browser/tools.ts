@@ -6,6 +6,7 @@ import type { BrowserProfileSessionManager } from "./profile-sessions.js";
 export interface BrowserToolOptions { profileSessions?: BrowserProfileSessionManager; ownerId?: string; allowLogin?: boolean; }
 
 const TOOL_TIMEOUT_MS = 30_000;
+const NAVIGATION_TOOL_TIMEOUT_MS = 45_000;
 
 function createMutex() {
   let tail: Promise<void> = Promise.resolve();
@@ -136,7 +137,7 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
       description: "Launch an isolated browser page. Optionally use this user's saved profileId.",
       inputSchema: { type: "object", properties: { profileId: { type: "string" } }, additionalProperties: false },
       async execute(input, context) {
-        return executePageTool("browser.open", context, () => withLock(async () => {
+        return withTimeout(withLock(async () => {
           dropDeadSession();
           if (typeof input.profileId === "string") {
             if (!options.profileSessions || !options.ownerId) throw new Error("Saved browser profiles are unavailable on this host.");
@@ -154,7 +155,7 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
           const value = await current.newPage();
           pages.set(value.id, value);
           return { pageId: value.id, url: await value.url() };
-        }));
+        }), NAVIGATION_TOOL_TIMEOUT_MS, "browser.open", context.signal);
       },
     },
     {
@@ -162,13 +163,13 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
       description: "Navigate an existing browser page.",
       inputSchema: { type: "object", properties: { pageId: { type: "string" }, page_id: { type: "string" }, url: { type: "string" } }, required: ["url"], additionalProperties: false },
       async execute(input, context) {
-        return executePageTool("browser.goto", context, async () => {
+        return withTimeout((async () => {
           if (typeof input.url !== "string" || !input.url) throw new Error("browser.goto requires a url");
           const pageId = readPageId(input, "browser.goto", true)!;
           const p = page(pageId);
           await p.goto(input.url);
           return { url: await p.url(), title: await p.title() };
-        });
+        })(), NAVIGATION_TOOL_TIMEOUT_MS, "browser.goto", context.signal);
       },
     },
     {
@@ -176,13 +177,13 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
       description: "Compatibility alias for browser.goto: navigate an existing browser page.",
       inputSchema: { type: "object", properties: { pageId: { type: "string" }, page_id: { type: "string" }, url: { type: "string" } }, required: ["url"], additionalProperties: false },
       async execute(input, context) {
-        return executePageTool("browser.navigate", context, async () => {
+        return withTimeout((async () => {
           if (typeof input.url !== "string" || !input.url) throw new Error("browser.navigate requires a url");
           const pageId = readPageId(input, "browser.navigate", true)!;
           const p = page(pageId);
           await p.goto(input.url);
           return { url: await p.url(), title: await p.title() };
-        });
+        })(), NAVIGATION_TOOL_TIMEOUT_MS, "browser.navigate", context.signal);
       },
     },
     {

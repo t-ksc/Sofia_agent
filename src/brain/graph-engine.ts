@@ -13,6 +13,10 @@ export interface GraphExecutionOptions<T extends GraphNodeLike> {
   beforeExecute?(node: T, inFlightNodeIds: ReadonlySet<string>, completedNodeIds: ReadonlySet<string>): Promise<void>;
   execute(node: T): Promise<void>;
   checkpoint?(node: T, completedNodeIds: ReadonlySet<string>, inFlightNodeIds: ReadonlySet<string>): Promise<void>;
+  /** When execute() throws, keep the in-flight marker only for uncertain non-idempotent effects. */
+  retainInFlightOnFailure?(node: T, error: unknown): boolean;
+  /** Resume may replay in-flight nodes whose tools are read-only or idempotent. */
+  canReplayInFlight?(node: T): boolean;
 }
 
 /** Stable, deterministic topological ordering. Rejects malformed DAGs before side effects. */
@@ -75,8 +79,13 @@ export async function executeGraph<T extends GraphNodeLike>(
       }
     }
   }
-  for (const id of inFlight) {
+  for (const id of [...inFlight]) {
     if (!known.has(id)) throw new Error("In-flight graph node is not present in this plan: " + id);
+    const node = ordered.find((candidate) => candidate.id === id)!;
+    if (options.canReplayInFlight?.(node)) {
+      inFlight.delete(id);
+      continue;
+    }
     throw new Error("Graph node has an uncertain in-flight outcome and requires reconciliation before resume: " + id);
   }
 
@@ -92,7 +101,16 @@ export async function executeGraph<T extends GraphNodeLike>(
     nextInFlight.add(node.id);
     await options.beforeExecute?.(node, nextInFlight, new Set(completed));
     inFlight.add(node.id);
-    await options.execute(node);
+    try {
+      await options.execute(node);
+    } catch (error) {
+      const retain = options.retainInFlightOnFailure?.(node, error) ?? true;
+      if (!retain) {
+        inFlight.delete(node.id);
+        await options.checkpoint?.(node, new Set(completed), new Set(inFlight));
+      }
+      throw error;
+    }
     completed.add(node.id);
     inFlight.delete(node.id);
     await options.checkpoint?.(node, new Set(completed), new Set(inFlight));

@@ -102,6 +102,29 @@ test("persists an in-flight marker before side effects and blocks uncertain resu
   assert.equal(invoked, false);
 });
 
+test("replays an in-flight idempotent node on resume and clears in-flight after a recorded failure", async () => {
+  const calls: string[] = [];
+  const result = await executeGraph({
+    nodes: [{ id: "goto-google", dependencies: [] }],
+    inFlightNodeIds: new Set(["goto-google"]),
+    signal: new AbortController().signal,
+    canReplayInFlight: () => true,
+    execute: async (node) => { calls.push(node.id); },
+  });
+  assert.deepEqual(calls, ["goto-google"]);
+  assert.deepEqual([...result], ["goto-google"]);
+
+  const leftover = new Set<string>();
+  await assert.rejects(executeGraph({
+    nodes: [{ id: "goto-google", dependencies: [] }],
+    signal: new AbortController().signal,
+    retainInFlightOnFailure: () => false,
+    execute: async () => { throw new Error("navigation failed"); },
+    checkpoint: async (_node, _completed, inFlight) => { leftover.clear(); for (const id of inFlight) leftover.add(id); },
+  }), /navigation failed/);
+  assert.equal(leftover.size, 0);
+});
+
 test("does not execute a node when its pre-side-effect intent cannot be checkpointed", async () => {
   let invoked = false;
   await assert.rejects(executeGraph({

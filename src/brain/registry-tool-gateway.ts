@@ -12,6 +12,8 @@ import { SecurityController } from "../security/controller.js";
 import type { ToolGateway, ToolExecutionContext, ToolResult, WorkspaceSnapshot, WorkspaceCheckpoint, ToolCall } from "./types.js";
 import { RuntimeCheckpointManager, type CheckpointManager } from "./checkpoint.js";
 import { browserScreenshotStore, redactScreenshotPayload } from "../browser/screenshot-store.js";
+import { isAmbiguousToolFailure, isIdempotentRetryableCall } from "./tool-retry.js";
+import { logSofia } from "./runtime-log.js";
 
 function digest(value:string){return createHash("sha256").update(value).digest("hex");}
 function deepFreeze<T>(value:T):T {
@@ -150,12 +152,25 @@ export class RegistryToolGateway implements ToolGateway {
     }catch(error){
       const message=String(redactSecrets(error instanceof Error?error.message:String(error)));
       await this.audit?.record({id:randomUUID(),at:new Date().toISOString(),runId:context.runId,principalId:context.principalId,toolName:call.tool,actionHash:assessment.actionHash,risk:assessment.risk,decision:"failed",reason:message,input:redactSecrets(input)});
-      const safeReadOnlyTool = descriptor.effects.every((effect) => effect === "read") &&
-        !["browser.open", "browser.goto", "browser.navigate", "browser.close", "browser.close_session",
-          "browser.login", "browser.click", "browser.type", "browser.fill", "browser.action",
-          "browser.profile.revoke"].includes(call.tool);
-      const outcome = !executionStarted ? "not_started" : safeReadOnlyTool ? "safe_to_retry" : "uncertain";
-      return{ok:false,outcome,data:null,evidenceId,error:{category:descriptor.effects.includes("network")?"network_error":"tool_error",message}};
+      const retrySafe = isIdempotentRetryableCall(
+        call.tool,
+        input as Record<string, unknown>,
+        descriptor.effects,
+      );
+      const outcome = !executionStarted
+        ? "not_started"
+        : retrySafe
+          ? "safe_to_retry"
+          : isAmbiguousToolFailure(message)
+            ? "uncertain"
+            : "failed";
+      logSofia("tool.failed", {
+        runId: context.runId,
+        tool: call.tool,
+        outcome,
+        error: message.slice(0, 500),
+      });
+      return{ok:false,outcome,data:null,evidenceId,error:{category:descriptor.effects.includes("network")||call.tool.startsWith("browser.")?"network_error":"tool_error",message}};
     } finally {
       boundSignal?.dispose();
     }

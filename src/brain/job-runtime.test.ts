@@ -1005,22 +1005,22 @@ function uncertainSnapshot(task: string, runId: string): import("./run-state.js"
     task,
     understanding: {
       objective: task, constraints: [], assumptions: [],
-      requiredCapabilities: ["browser"], requiredTools: ["browser.navigate"],
-      risk: "low", successCriteria: ["page opened"], ambiguities: [],
+      requiredCapabilities: ["browser"], requiredTools: ["browser.click"],
+      risk: "medium", successCriteria: ["form submitted"], ambiguities: [],
     },
     plan: {
       strategy: "initial",
-      reason: "Navigate",
+      reason: "Submit",
       steps: [{
-        id: "goto-example",
-        objective: "Open example.com",
+        id: "submit-form",
+        objective: "Submit the form",
         dependencies: [],
-        call: { tool: "browser.navigate", input: { page_id: "page-1", url: "https://example.com/" } },
+        call: { tool: "browser.click", input: { page_id: "page-1", selector: "button[type=submit]" } },
       }],
     },
     acceptanceCriteria: [],
     completedStepIds: [],
-    inFlightStepIds: ["goto-example"],
+    inFlightStepIds: ["submit-form"],
     checkpointId: "checkpoint-uncertain",
     usage: { steps: 1, toolCalls: 1, modelCalls: 0, reservedOrUsedTokens: 0, replans: 0 },
     observations: [],
@@ -1055,7 +1055,7 @@ test("DurableJobRuntime persists reconciling when a Brain run ends with unresolv
     current = await runtime.get(submitted.id);
   }
   assert.equal(current?.status, "reconciling");
-  assert.deepEqual(current?.snapshot?.inFlightStepIds, ["goto-example"]);
+  assert.deepEqual(current?.snapshot?.inFlightStepIds, ["submit-form"]);
   assert.match(current?.error ?? "", /reconciliation/i);
 
   const restarted = new DurableJobRuntime(() => ({
@@ -1067,7 +1067,7 @@ test("DurableJobRuntime persists reconciling when a Brain run ends with unresolv
     recovered = await restarted.get(submitted.id);
   }
   assert.equal(recovered?.status, "reconciling");
-  assert.deepEqual(recovered?.snapshot?.inFlightStepIds, ["goto-example"]);
+  assert.deepEqual(recovered?.snapshot?.inFlightStepIds, ["submit-form"]);
 });
 
 test("DurableJobRuntime resume of a reconciling job does not drop the in-flight guard", async () => {
@@ -1077,7 +1077,7 @@ test("DurableJobRuntime resume of a reconciling job does not drop the in-flight 
   const runtime = new DurableJobRuntime(({ onRunSnapshot }) => ({
     run: async (input: { resume?: import("./run-state.js").BrainRunSnapshot }) => {
       if (input.resume) {
-        resumeSawInFlight = (input.resume.inFlightStepIds ?? []).includes("goto-example");
+        resumeSawInFlight = (input.resume.inFlightStepIds ?? []).includes("submit-form");
         return {
           completed: false,
           state: "failed",
@@ -1110,7 +1110,7 @@ test("DurableJobRuntime resume of a reconciling job does not drop the in-flight 
   const resumed = await runtime.resume(submitted.id);
   assert.equal(resumeSawInFlight, true, "resume must present the durable in-flight marker to Brain");
   assert.equal(resumed.status, "reconciling");
-  assert.deepEqual((await runtime.get(submitted.id))?.snapshot?.inFlightStepIds, ["goto-example"]);
+  assert.deepEqual((await runtime.get(submitted.id))?.snapshot?.inFlightStepIds, ["submit-form"]);
 });
 
 test("DurableJobRuntime marks an expired running job reconciling when the snapshot still has in-flight steps", async () => {
@@ -1137,12 +1137,12 @@ test("DurableJobRuntime marks an expired running job reconciling when the snapsh
   let records: Array<{ id: string; leaseExpiresAt?: string; snapshot?: { inFlightStepIds?: string[] } }> = [];
   for (let attempt = 0; attempt < 100; attempt += 1) {
     records = JSON.parse(await readFile(stateFile, "utf8")) as typeof records;
-    if (records.find((item) => item.id === submitted.id)?.snapshot?.inFlightStepIds?.includes("goto-example")) break;
+    if (records.find((item) => item.id === submitted.id)?.snapshot?.inFlightStepIds?.includes("submit-form")) break;
     await new Promise<void>((resolve) => setTimeout(resolve, 5));
   }
   const saved = records.find((item) => item.id === submitted.id);
   assert.ok(saved);
-  assert.deepEqual(saved.snapshot?.inFlightStepIds, ["goto-example"]);
+  assert.deepEqual(saved.snapshot?.inFlightStepIds, ["submit-form"]);
   saved.leaseExpiresAt = new Date(0).toISOString();
   await writeFile(stateFile + ".test-tmp", JSON.stringify(records, null, 2), "utf8");
   await (await import("node:fs/promises")).rename(stateFile + ".test-tmp", stateFile);
@@ -1151,4 +1151,36 @@ test("DurableJobRuntime marks an expired running job reconciling when the snapsh
   const recovered = await restartedRuntime.get(submitted.id);
   assert.equal(recovered?.status, "reconciling");
   assert.match(recovered?.error ?? "", /unconfirmed|reconcil/i);
+});
+
+test("DurableJobRuntime does not mark idempotent navigation in-flight as reconciling", async () => {
+  const namespace = "job-runtime-nav-retry-" + randomUUID();
+  const snapshot = uncertainSnapshot("open google", "run-nav-" + randomUUID());
+  snapshot.plan.steps = [{
+    id: "goto-google",
+    objective: "Open Google",
+    dependencies: [],
+    call: { tool: "browser.goto", input: { pageId: "page-1", url: "https://google.com" } },
+  }];
+  snapshot.inFlightStepIds = ["goto-google"];
+  const runtime = new DurableJobRuntime(({ onRunSnapshot }) => ({
+    run: async () => {
+      await onRunSnapshot?.(snapshot);
+      return {
+        completed: false,
+        state: "failed",
+        summary: "Navigation will be retried",
+        remainingRisks: ["goto interrupted"],
+        verification: [],
+        usage: { steps: 1, toolCalls: 1, modelCalls: 0 },
+      };
+    },
+  } as unknown as SofiaBrain), undefined, namespace);
+  const submitted = await runtime.submit({ task: snapshot.task });
+  let current = await runtime.get(submitted.id);
+  for (let attempt = 0; attempt < 100 && current?.status !== "failed" && current?.status !== "reconciling"; attempt += 1) {
+    await new Promise<void>((resolve) => setTimeout(resolve, 5));
+    current = await runtime.get(submitted.id);
+  }
+  assert.equal(current?.status, "failed");
 });

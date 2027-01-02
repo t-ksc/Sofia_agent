@@ -107,10 +107,11 @@ export function createDiscordSharedChatHandler(options: DiscordSharedChatHandler
       onAccepted: ({ runId }) => {
         void waitForDiscordTask({ id: runId, runtime: options.runtime }, { signal: options.signal, pollIntervalMs: options.pollIntervalMs })
           .then(async (result) => {
-            const label = result.status === "completed"
-              ? "Sofia completed the task."
-              : "Sofia job " + result.status + ".";
-            const response = label + "\nJob ID: " + result.id + "\n" + result.summary;
+            const response = result.status === "reconciling"
+              ? result.summary
+              : (result.status === "completed"
+                ? "Sofia completed the task."
+                : "Sofia job " + result.status + ".") + "\nJob ID: " + result.id + "\n" + result.summary;
             const job = await options.runtime.get(result.id);
             const brainRunId = job?.snapshot?.runId;
             const screenshot = brainRunId ? browserScreenshotStore.take(brainRunId, principalId) : undefined;
