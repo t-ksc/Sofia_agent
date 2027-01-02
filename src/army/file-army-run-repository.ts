@@ -21,7 +21,7 @@ function validRecord(value: unknown, ownerId?: string, runId?: string): value is
         typeof member.armyName === "string" && typeof member.agentId === "string" &&
         typeof member.agentName === "string" && typeof member.role === "string" &&
         typeof member.objective === "string" && Array.isArray(member.capabilityLabels) &&
-        Array.isArray(member.dependsOnAgentIds)))) &&
+        Array.isArray(member.dependsOnAgentIds) && typeof member.isCommander === "boolean"))) &&
     ["queued", "running", "completed", "failed", "cancelled"].includes(item.status ?? "") &&
     Number.isSafeInteger(item.currentAgentIndex) && (item.currentAgentIndex ?? -1) >= 0 &&
     Array.isArray(item.reports) && item.reports.every((report) =>
