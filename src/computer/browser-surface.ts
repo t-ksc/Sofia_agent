@@ -433,48 +433,23 @@ export class BrowserComputerSurface implements ComputerSurface {
   }
 
   async startScreencast(onFrame: (frame: ComputerFrame) => void): Promise<() => Promise<void>> {
-    const page = this.requirePage();
-    const context = this.context;
-    if (!context?.newCDPSession) {
-      const timer = setInterval(() => {
-        void this.capture().then(onFrame).catch(() => undefined);
-      }, Math.max(80, Math.round(1000 / this.config.fps)));
-      timer.unref?.();
-      return async () => clearInterval(timer);
-    }
-    const cdp = await context.newCDPSession(page);
-    cdp.on("Page.screencastFrame", (payload) => {
-      if (!payload.data) return;
-      const bytes = Buffer.from(payload.data, "base64");
-      // CDP encodes the screencast at maxWidth/maxHeight. deviceWidth and
-      // deviceHeight describe the original viewport, not the encoded frame.
-      // Keep the actual frame dimensions so click coordinates can be scaled.
-      const width = Math.min(this.config.frameMaxWidth, this.config.screen.width);
-      const height = Math.round(width * this.config.screen.height / this.config.screen.width);
-      this.frameWidth = width;
-      this.frameHeight = height;
-      onFrame({
-        mimeType: "image/jpeg",
-        bytes,
-        width,
-        height,
-        hash: hashFrameBytes(bytes),
-        capturedAt: Date.now(),
-      });
-      if (payload.sessionId !== undefined) {
-        void cdp.send("Page.screencastFrameAck", { sessionId: payload.sessionId }).catch(() => undefined);
-      }
-    });
-    await cdp.send("Page.startScreencast", {
-      format: "jpeg",
-      quality: this.config.jpegQuality,
-      maxWidth: this.config.frameMaxWidth,
-      maxHeight: Math.round(this.config.frameMaxWidth * this.config.screen.height / this.config.screen.width),
-      everyNthFrame: this.config.speed === "fastest" ? 1 : 2,
-    });
+    // Always capture the currently selected Playwright page. A CDP screencast
+    // is page-bound and would otherwise keep showing the tab active at startup.
+    let stopped = false;
+    let capturing = false;
+    const timer = setInterval(() => {
+      if (stopped || capturing) return;
+      capturing = true;
+      void this.capture({ quality: this.config.jpegQuality })
+        .then((frame) => { if (!stopped) onFrame(frame); })
+        .catch(() => undefined)
+        .finally(() => { capturing = false; });
+    }, Math.max(80, Math.round(1000 / this.config.fps)));
+    timer.unref?.();
+    try { onFrame(await this.capture({ quality: this.config.jpegQuality })); } catch { /* next session observation reports errors */ }
     return async () => {
-      await cdp.send("Page.stopScreencast").catch(() => undefined);
-      await cdp.detach().catch(() => undefined);
+      stopped = true;
+      clearInterval(timer);
     };
   }
 
