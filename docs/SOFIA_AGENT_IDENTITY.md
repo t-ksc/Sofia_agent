@@ -32,3 +32,23 @@ Owner status is not permission to bypass third-party authentication, CAPTCHA, bo
 ## Integration status
 
 The identity primitives and owner-principal hardening are implemented in the computer-action PR. They must be wired into the API/agent handshake and provisioned with pinned public keys before a deployment can claim end-to-end cryptographic Sofia authentication. This document does not claim that Railway has been configured or deployed.
+
+## API identity handshake
+
+The API exposes an optional authenticated identity handshake when both key secrets are configured:
+
+- `GET /v1/identity` returns the signed identity document.
+- `POST /v1/identity/proof` accepts `{ "audience": "...", "challenge": "..." }` and returns an Ed25519 proof signed by Sofia's private key. The verifier must create a cryptographically random, short-lived challenge, bind it to its expected audience, and reject replay.
+- `GET /v1/identity/challenge` returns an API-issued challenge bound to the caller's API-key identity.
+- `POST /v1/identity/verify` verifies a proof for that API-issued challenge. This endpoint requires the proof's audience to match the challenge response.
+
+All endpoints require an API bearer key. Read/proof endpoints require `agent:read` or `agent:run`; verify requires `agent:run`.
+
+Configure these Railway secrets (do not put PEM keys in Git):
+
+- `SOFIA_AGENT_ID`: stable identity such as `sofia:production`.
+- `SOFIA_AGENT_IDENTITY_PRIVATE_KEY`: Ed25519 PKCS#8 PEM private key.
+- `SOFIA_AGENT_IDENTITY_PUBLIC_KEY`: matching Ed25519 SPKI PEM public key.
+- `SOFIA_AGENT_IDENTITY_AUDIENCE`: optional default audience label (default `sofia-api`).
+
+The API validates the configured key pair at startup and fails closed if the pair does not match. Consumers must pin the public key through a separate trusted provisioning channel; a public key returned by the same untrusted connection is not, by itself, a trust anchor.
