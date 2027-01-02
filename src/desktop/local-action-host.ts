@@ -1,5 +1,6 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { attachHttpServerGuards } from "../platform/socket-guard.js";
 import type { WorkspaceRuntime } from "../platform/runtime.js";
 import { validateToolInput } from "../tools/types.js";
 import { createDesktopAdapterTools } from "./adapter.js";
@@ -210,6 +211,7 @@ export async function startLocalDesktopActionHost(config: LocalDesktopActionHost
     }
   });
 
+  attachHttpServerGuards(server);
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(0, "127.0.0.1", () => {

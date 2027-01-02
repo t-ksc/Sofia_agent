@@ -27,6 +27,10 @@ export interface JobRecord {
   /** Original user task before historical session context is appended. */
   sessionTask?: string;
   notificationDelivered?: boolean;
+  /** How many times this job was automatically resumed after a process restart. */
+  autoResumeAttempts?: number;
+  /** Separate from completion delivery so a restart notice does not hide the final result. */
+  recoveryNoticeDelivered?: boolean;
   leaseOwnerToken?: string;
   leaseExpiresAt?: string;
   heartbeatAt?: string;
@@ -110,6 +114,8 @@ export interface JobRuntime {
   cancel(id: string): Promise<boolean>;
   list(): Promise<JobRecord[]>;
   markNotificationDelivered?(id: string): Promise<void>;
+  markRecoveryNoticeDelivered?(id: string): Promise<void>;
+  recoverInterruptedJobs?(): Promise<JobRecord[]>;
 }
 
 async function isExclusiveFileCollision(error: unknown, file: string): Promise<boolean> {
@@ -372,12 +378,20 @@ class FileJobStateStore {
       if (!record || record.status !== "running") return record ? { ...record } : undefined;
       const expires = record.leaseExpiresAt ? Date.parse(record.leaseExpiresAt) : 0;
       if (Number.isFinite(expires) && expires > Date.now()) return { ...record };
-      record.status = hasUnresolvedSideEffects(record) ? "reconciling" : "failed";
-      record.error = record.snapshot
-        ? (record.status === "reconciling"
-          ? "Job lease expired while a tool outcome was still unconfirmed; reconcile the saved snapshot before any retry."
-          : "Job lease expired after a worker stopped heartbeating; resume it from the saved snapshot.")
-        : "Job lease expired before a resumable snapshot was saved.";
+      if (hasUnresolvedSideEffects(record)) {
+        record.status = "reconciling";
+        record.error = "Job lease expired while a tool outcome was still unconfirmed; reconcile the saved snapshot before any retry.";
+      } else if (record.snapshot && (record.autoResumeAttempts ?? 0) < 1) {
+        // Keep the job resumable so startup recovery can continue from the checkpoint
+        // instead of presenting a terminal failure to chat users.
+        record.status = "queued";
+        record.error = "Job interrupted by a process restart; automatic resume is pending.";
+      } else {
+        record.status = "failed";
+        record.error = record.snapshot
+          ? "Job lease expired after a worker stopped heartbeating; resume it from the saved snapshot."
+          : "Job lease expired before a resumable snapshot was saved.";
+      }
       record.leaseOwnerToken = undefined;
       record.leaseExpiresAt = undefined;
       record.updatedAt = new Date().toISOString();
@@ -450,6 +464,7 @@ export class DurableJobRuntime implements JobRuntime {
   private readonly controllers = new Map<string, AbortController>();
   private readonly resuming = new Set<string>();
   private readonly starting = new Set<string>();
+  private recoveringInterrupted = false;
   private readonly state: FileJobStateStore;
 
   constructor(
@@ -522,6 +537,51 @@ export class DurableJobRuntime implements JobRuntime {
     canonical.notificationDelivered = true;
     canonical.updatedAt = new Date().toISOString();
     await this.state.save(canonical);
+  }
+
+  async markRecoveryNoticeDelivered(id: string): Promise<void> {
+    const record = this.jobs.get(id) ?? await this.get(id);
+    if (!record) return;
+    const canonical = this.jobs.get(id) ?? record;
+    canonical.recoveryNoticeDelivered = true;
+    canonical.updatedAt = new Date().toISOString();
+    await this.state.save(canonical);
+  }
+
+  async recoverInterruptedJobs(): Promise<JobRecord[]> {
+    if (this.recoveringInterrupted) return [];
+    this.recoveringInterrupted = true;
+    try {
+      return await this.recoverInterruptedJobsUnlocked();
+    } finally {
+      this.recoveringInterrupted = false;
+    }
+  }
+
+  private async recoverInterruptedJobsUnlocked(): Promise<JobRecord[]> {
+    const listed = await this.list();
+    const resumed: JobRecord[] = [];
+    for (const job of listed) {
+      const record = this.jobs.get(job.id);
+      if (!record?.snapshot) continue;
+      if (hasUnresolvedSideEffects(record)) continue;
+      if ((record.autoResumeAttempts ?? 0) >= 1) continue;
+      const interrupted = record.status === "queued" && /automatic resume is pending|process restart/i.test(record.error ?? "");
+      const legacyFailed = record.status === "failed" && /lease expired|interrupted|resume it from the saved snapshot/i.test(record.error ?? "");
+      if (!interrupted && !legacyFailed) continue;
+      record.autoResumeAttempts = (record.autoResumeAttempts ?? 0) + 1;
+      record.updatedAt = new Date().toISOString();
+      await this.state.save(record);
+      logSofia("job.auto_resume", { jobId: record.id, attempt: record.autoResumeAttempts });
+      void this.resume(record.id).catch(async (error) => {
+        record.status = "failed";
+        record.error = error instanceof Error ? error.message : String(error);
+        record.updatedAt = new Date().toISOString();
+        await this.state.save(record);
+      });
+      resumed.push(publicJobRecord(record));
+    }
+    return resumed;
   }
 
   async list(): Promise<JobRecord[]> {

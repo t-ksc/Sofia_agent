@@ -14,6 +14,7 @@ import { createUserMemoryEntry, type UserMemoryKind } from "../brain/user-memory
 import { browserScreenshotStore } from "../browser/screenshot-store.js";
 import { createApiApprovalAdapter } from "../integrations/messaging/api-approval-adapter.js";
 import { brainTimeoutMs } from "../brain/inference-limits.js";
+import { attachHttpServerGuards } from "../platform/socket-guard.js";
 
 function createPausableTimeout(timeoutMs: number, onTimeout: () => void) {
   let remaining = timeoutMs;
@@ -949,5 +950,6 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
       cronTimer = undefined;
     });
   }
+  attachHttpServerGuards(server);
   return server;
 }

@@ -159,7 +159,7 @@ The Discord interaction adapter supports allowlisted slash commands for durable 
 - Interactive browser actions require an explicit Discord approval from the original allowlisted user in the original channel, using Approve/Deny buttons or `/approve` and `/deny`.
 - Browser screenshots from a Discord job are delivered as PNG attachments on the final channel reply.
 - Recent completed work can provide bounded, session-scoped context for the same user and channel; historical content is treated as untrusted input.
-- Restart recovery can notify the configured channel about interrupted jobs and whether a checkpoint is available.
+- Restart recovery auto-resumes an interrupted job from its checkpoint when the in-flight steps are safe to replay, and notifies the configured channel with a short bilingual message. Non-idempotent submits stay blocked until `/resume`.
 
 Discord is disabled unless its server-side configuration is supplied. Configure explicit user and channel ID allowlists, use HTTPS, keep the bot token/API key in a secret store, and use persistent storage for restart recovery. **CI does not replace a live Discord test.**
 

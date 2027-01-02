@@ -1,5 +1,6 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { attachHttpServerGuards } from "../platform/socket-guard.js";
 import { DesktopPairingAuthority } from "./pairing.js";
 import type { DesktopCapability } from "./types.js";
 
@@ -66,6 +67,7 @@ export async function startLocalPairingHost(config: LocalPairingHostConfig): Pro
         .end(JSON.stringify({ error: error instanceof Error ? error.message : "Pairing failed." }));
     }
   });
+  attachHttpServerGuards(server);
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(0, "127.0.0.1", () => {
