@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { scaleComputerCoordinates } from "./browser-surface.js";
+import { isStableClickSelector, scaleComputerCoordinates } from "./browser-surface.js";
+
+test("click memory accepts stable selectors and rejects positional selectors", () => {
+  assert.equal(isStableClickSelector("#continue"), true);
+  assert.equal(isStableClickSelector('[data-testid="continue"]'), true);
+  assert.equal(isStableClickSelector('[role="button"][aria-label="Continue"]'), true);
+  assert.equal(isStableClickSelector("button:nth-of-type(3)"), false);
+  assert.equal(isStableClickSelector(""), false);
+});
 
 test("scales screenshot coordinates to the real browser viewport", () => {
   assert.deepEqual(scaleComputerCoordinates(480, 270, 960, 540, 1366, 768), { x: 683, y: 384 });
