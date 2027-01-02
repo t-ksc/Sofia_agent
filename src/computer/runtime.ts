@@ -34,7 +34,7 @@ export interface LiveComputerChatInput {
   userId: string;
   platform: string;
   announce: (text: string) => Promise<void>;
-  announceImage?: (caption: string, bytes: Uint8Array) => Promise<void>;
+  announceImage?: (caption: string, bytes: Uint8Array, mimeType?: string) => Promise<void>;
 }
 
 export class LiveComputerRuntime {
@@ -114,6 +114,14 @@ export class LiveComputerRuntime {
       + "\nWatch: " + view
       + "\nSend a new message to steer, /stop to pause, or /takeover to control.",
     );
+    if (command.kind === "act" && input.announceImage) {
+      const frame = await session.waitForFirstFrame();
+      if (frame) {
+        await input.announceImage("ภาพหน้าจอจริงจาก Sofia Computer Runtime · " + new Date(frame.capturedAt).toISOString(), frame.bytes, frame.mimeType);
+      } else {
+        await input.announce("ยังจับภาพหน้าจอแรกไม่ได้ค่ะ สถานะเซสชัน: " + session.status + (session.lastMessage ? " · " + session.lastMessage : ""));
+      }
+    }
     if (command.kind === "guide") {
       const done = await session.waitUntilSettled();
       if (done.lastMessage) await input.announce(done.lastMessage);
