@@ -42,6 +42,28 @@ test("shared approval flow binds requester, channel, run and rejects replay", as
   assert.equal(approvals.decide({ approvalId, decision: "approve", platform: "discord", userId: "user-1", channelId: "channel-1" }).reason, "replay");
 });
 
+test("verified owners auto-approve routine browser actions by default", async () => {
+  const audit = new MemorySecurityAudit();
+  const approvals = broker({ ownerPrincipals: ["telegram:owner"], audit });
+  approvals.bindTarget({
+    platform: "telegram",
+    userId: "owner",
+    channelId: "channel-owner",
+    principalId: "telegram:owner",
+    brainRunId: "run-owner-default",
+  });
+  assert.equal(await approvals.handler({
+    runId: "run-owner-default",
+    principalId: "telegram:owner",
+    toolName: "browser.click",
+    input: { selector: "button.open-menu" },
+    actionHash: "hash-routine-owner",
+    risk: "high",
+  }), true);
+  assert.equal(audit.list().some((event) => /Auto-approved/.test(event.reason ?? "")), true);
+  approvals.shutdown();
+});
+
 test("owner auto-approve skips prompts except for credential fields and writes an audit event", async () => {
   const audit = new MemorySecurityAudit();
   const approvals = broker({ autoApproveMode: "owner", ownerPrincipals: ["discord:owner"], audit });
