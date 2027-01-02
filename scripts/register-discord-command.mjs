@@ -81,6 +81,43 @@ const commands = [
     }],
   },
   {
+    name: "schedules",
+    description: "List Sofia schedules and monitors",
+  },
+  {
+    name: "unschedule",
+    description: "Delete a Sofia schedule or monitor",
+    options: [{
+      name: "schedule_id",
+      description: "Schedule or monitor ID",
+      type: 3,
+      required: true,
+      max_length: 64,
+    }],
+  },
+  {
+    name: "pause",
+    description: "Pause a Sofia schedule or monitor",
+    options: [{
+      name: "schedule_id",
+      description: "Schedule or monitor ID",
+      type: 3,
+      required: true,
+      max_length: 64,
+    }],
+  },
+  {
+    name: "unpause",
+    description: "Resume a paused Sofia schedule or monitor",
+    options: [{
+      name: "schedule_id",
+      description: "Schedule or monitor ID",
+      type: 3,
+      required: true,
+      max_length: 64,
+    }],
+  },
+  {
     name: "deny",
     description: "Deny a pending Sofia browser action",
     options: [{

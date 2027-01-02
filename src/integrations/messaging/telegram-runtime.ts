@@ -18,6 +18,9 @@ import { appendMediaContext, defaultImageTask, ingestMessagingAttachments } from
 import { telegramMessageAttachments, telegramMessageText } from "./telegram.js";
 import type { ChatRunStarter } from "../chat-adapter.js";
 import { handleVaultCommand } from "../../security/vault.js";
+import { handleAssistantChat } from "../../scheduler/commands.js";
+import { getAssistantScheduler } from "../../scheduler/runtime.js";
+import type { AssistantScheduler } from "../../scheduler/assistant-scheduler.js";
 
 export interface TelegramMessagingRuntime {
   start(): Promise<void>;
@@ -62,7 +65,7 @@ export async function reportTelegramRunCompletion(input: {
 }): Promise<void> {
   let run: TelegramRunResult;
   try {
-    run = await input.waitForRun(input.runId, { timeoutMs: 30 * 60 * 1_000, intervalMs: 1_000 });
+    run = await input.waitForRun(input.runId, { timeoutMs: 24 * 60 * 60 * 1_000, intervalMs: 1_000 });
   } catch (error) {
     const failureKind = classifyRunWaitFailure(error);
     input.onWarning?.("telegram_run_wait_failed run_id=" + input.runId + " kind=" + failureKind);
@@ -150,6 +153,7 @@ export function createTelegramMessagingRuntime(
   onWarning: (message: string) => void = (message) => console.error(message),
   approvals?: ChatApprovalBroker,
   conversationMemory?: ConversationMemoryService,
+  assistantScheduler?: AssistantScheduler,
 ): TelegramMessagingRuntime | undefined {
   const requested = env.SOFIA_MESSAGING_ENABLED === "true";
   if (!requested) return undefined;
@@ -365,6 +369,22 @@ export function createTelegramMessagingRuntime(
           });
           if (memoryReply) {
             await telegramTransport.sendMessage(message.identity.conversationId, memoryReply);
+            return;
+          }
+        }
+        const scheduler = assistantScheduler ?? getAssistantScheduler();
+        if (scheduler) {
+          const assistantReply = await handleAssistantChat({
+            text: message.text,
+            destination: {
+              platform: "telegram",
+              channelId: message.identity.conversationId,
+              ownerKeyId: "telegram:" + message.identity.userId,
+            },
+            scheduler,
+          });
+          if (assistantReply) {
+            await telegramTransport.sendMessage(message.identity.conversationId, assistantReply);
             return;
           }
         }

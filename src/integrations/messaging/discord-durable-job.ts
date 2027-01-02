@@ -38,7 +38,7 @@ export async function submitDiscordTask(
 /** Poll durable state independently of the short-lived Discord interaction token. */
 export async function waitForDiscordTask(
   handle: DiscordDurableJobHandle,
-  options: { signal?: AbortSignal; pollIntervalMs?: number } = {},
+  options: { signal?: AbortSignal; pollIntervalMs?: number; onProgress?: (job: JobRecord) => Promise<void> | void } = {},
 ): Promise<DiscordDurableJobResult> {
   const pollIntervalMs = options.pollIntervalMs ?? 1_000;
   if (!Number.isSafeInteger(pollIntervalMs) || pollIntervalMs < 0 || pollIntervalMs > 30_000) {
@@ -46,6 +46,7 @@ export async function waitForDiscordTask(
   }
   options.signal?.throwIfAborted();
   let current: JobRecord | undefined;
+  let lastProgressSteps = 0;
   do {
     await new Promise<void>((resolve, reject) => {
       const onAbort = () => {
@@ -63,6 +64,11 @@ export async function waitForDiscordTask(
     options.signal?.throwIfAborted();
     current = await handle.runtime.get(handle.id);
     if (!current) throw new Error("Sofia job state is unavailable.");
+    const steps = current.snapshot?.completedStepIds?.length ?? 0;
+    if (options.onProgress && steps >= lastProgressSteps + 3) {
+      lastProgressSteps = steps;
+      await options.onProgress(current);
+    }
   } while (current.status === "queued" || current.status === "running");
 
   if (current.status === "completed") {

@@ -91,7 +91,6 @@ export function installProcessErrorHandlers(): void {
       message: reason instanceof Error ? reason.message.slice(0, 500) : String(reason).slice(0, 500),
       recoverable: isRecoverableNetworkError(reason),
     });
-    if (isRecoverableNetworkError(reason)) return;
-    process.exit(1);
+    // 24/7 assistant processes must stay up; log and continue.
   });
 }

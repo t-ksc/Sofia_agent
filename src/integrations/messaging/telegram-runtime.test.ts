@@ -69,7 +69,7 @@ test("Telegram run completion sends the real completed output to the originating
     conversationId: "chat-456",
     waitForRun: async (id, options) => {
       assert.equal(id, "run-123");
-      assert.equal(options.timeoutMs, 30 * 60 * 1_000);
+      assert.equal(options.timeoutMs, 24 * 60 * 60 * 1_000);
       assert.equal(options.intervalMs, 1_000);
       return { id, status: "completed", result: { output: "สวัสดีจาก Sofia" } };
     },

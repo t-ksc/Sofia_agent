@@ -17,6 +17,9 @@ import { brainTimeoutMs } from "../brain/inference-limits.js";
 import { attachHttpServerGuards } from "../platform/socket-guard.js";
 import { appendMediaContext, defaultImageTask, ingestApiImages } from "../media/ingest.js";
 import type { ChatImage } from "../models/types.js";
+import { currentRuntimeHealth } from "../watchdog/runtime-watchdog.js";
+import { getAssistantScheduler } from "../scheduler/runtime.js";
+import { handleAssistantChat } from "../scheduler/commands.js";
 
 async function prepareApiMedia(input: AgentRunInput): Promise<{ task: string; context?: string; images?: ChatImage[] }> {
   const media = await ingestApiImages(input.images);
@@ -360,11 +363,17 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
       }
 
       if (req.method === "GET" && req.url === "/health") {
+        const runtime = await currentRuntimeHealth();
         return json(res, 200, {
-          ok: true,
+          ok: runtime.ok,
           service: "sofia-agent-api",
           version: "v1",
-          capabilities: { mobile: true, asyncRuns: true, stream: true },
+          capabilities: { mobile: true, asyncRuns: true, stream: true, scheduler: true, watchdog: true },
+          scheduler: runtime.scheduler,
+          gateway: runtime.gateway,
+          browser: runtime.browser,
+          eventLoop: runtime.eventLoop,
+          jobs: runtime.jobs,
         }, origin, config);
       }
 
@@ -672,6 +681,15 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
         const selectionError = modelSelectionError(input);
         if (selectionError) return json(res, selectionError.status, { error: selectionError.error }, origin, config);
         if (!input.task?.trim()) return json(res, 400, { error: "task_required" }, origin, config);
+        const assistantSchedulerForRun = getAssistantScheduler();
+        if (assistantSchedulerForRun) {
+          const scheduled = await handleAssistantChat({
+            text: input.task,
+            destination: { platform: "api", channelId: auth.keyId, ownerKeyId: auth.keyId },
+            scheduler: assistantSchedulerForRun,
+          });
+          if (scheduled) return json(res, 202, { status: "scheduled", message: scheduled }, origin, config);
+        }
 
         // Async mode is the reliable path for phones: the browser may sleep,
         // change networks, or be backgrounded while Sofia continues server-side.
@@ -829,8 +847,8 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
           if (input.maxRetries !== undefined && (!Number.isInteger(input.maxRetries) || Number(input.maxRetries) < 0 || Number(input.maxRetries) > 10)) {
             return json(res, 400, { error: "invalid_cron_schedule", message: "maxRetries must be an integer from 0 to 10" }, origin, config);
           }
-          if (input.timeoutMs !== undefined && (!Number.isInteger(input.timeoutMs) || Number(input.timeoutMs) < 1_000 || Number(input.timeoutMs) > 3_600_000)) {
-            return json(res, 400, { error: "invalid_cron_schedule", message: "timeoutMs must be an integer from 1000 to 3600000" }, origin, config);
+          if (input.timeoutMs !== undefined && (!Number.isInteger(input.timeoutMs) || Number(input.timeoutMs) < 1_000 || Number(input.timeoutMs) > 86_400_000)) {
+            return json(res, 400, { error: "invalid_cron_schedule", message: "timeoutMs must be an integer from 1000 to 86400000" }, origin, config);
           }
           if (input.enabled !== undefined && typeof input.enabled !== "boolean") {
             return json(res, 400, { error: "invalid_cron_schedule", message: "enabled must be a boolean" }, origin, config);
@@ -888,6 +906,43 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
       }
 
 
+      const assistantScheduler = getAssistantScheduler();
+      if (assistantScheduler && (req.url === "/v1/schedules" || req.url?.startsWith("/v1/schedules/"))) {
+        if (!auth.scopes.includes("agent:run") && !auth.scopes.includes("agent:read") && !auth.scopes.includes("cron:read") && !auth.scopes.includes("cron:manage")) {
+          return json(res, 403, { error: "forbidden" }, origin, config);
+        }
+        if (req.method === "GET" && req.url === "/v1/schedules") {
+          return json(res, 200, await assistantScheduler.list(auth.keyId), origin, config);
+        }
+        if (req.method === "POST" && req.url === "/v1/schedules") {
+          if (!auth.scopes.includes("agent:run") && !auth.scopes.includes("cron:manage")) {
+            return json(res, 403, { error: "forbidden", requiredScope: "agent:run" }, origin, config);
+          }
+          const raw = await body(req, maxBytes);
+          const text = raw && typeof raw === "object" && typeof (raw as { text?: unknown }).text === "string"
+            ? (raw as { text: string }).text
+            : "";
+          const reply = await handleAssistantChat({
+            text,
+            destination: { platform: "api", channelId: auth.keyId, ownerKeyId: auth.keyId },
+            scheduler: assistantScheduler,
+          });
+          return reply
+            ? json(res, 201, { message: reply, ...(await assistantScheduler.list(auth.keyId)) }, origin, config)
+            : json(res, 400, { error: "unrecognized_schedule", message: "Send a Thai or English schedule or monitor request in text." }, origin, config);
+        }
+        const scheduleAction = req.url?.match(/^\/v1\/schedules\/([^/]+)(?:\/(pause|unpause))?$/);
+        if (scheduleAction?.[1] && req.method === "POST" && scheduleAction[2]) {
+          const updated = await assistantScheduler.setStatus(scheduleAction[1], auth.keyId, scheduleAction[2] === "pause" ? "paused" : "enabled");
+          return updated ? json(res, 200, updated, origin, config) : json(res, 404, { error: "schedule_not_found" }, origin, config);
+        }
+        if (scheduleAction?.[1] && req.method === "DELETE" && !scheduleAction[2]) {
+          const removed = await assistantScheduler.remove(scheduleAction[1], auth.keyId);
+          return removed ? json(res, 200, { id: scheduleAction[1], status: "disabled" }, origin, config) : json(res, 404, { error: "schedule_not_found" }, origin, config);
+        }
+        return json(res, 404, { error: "not_found" }, origin, config);
+      }
+
       const jobMatch = req.url.match(/^\/v1\/jobs\/([^/]+)(?:\/(resume|cancel))?$/);
       if (jobMatch && deps.jobRuntime) {
         const jobId = jobMatch[1];
@@ -924,6 +979,15 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
         const selectionError = modelSelectionError(input);
         if (selectionError) return json(res, selectionError.status, { error: selectionError.error }, origin, config);
         if (!input.task?.trim()) return json(res, 400, { error: "task_required" }, origin, config);
+        const assistantSchedulerForJob = getAssistantScheduler();
+        if (assistantSchedulerForJob) {
+          const scheduled = await handleAssistantChat({
+            text: input.task,
+            destination: { platform: "api", channelId: auth.keyId, ownerKeyId: auth.keyId },
+            scheduler: assistantSchedulerForJob,
+          });
+          if (scheduled) return json(res, 202, { status: "scheduled", message: scheduled }, origin, config);
+        }
         try { usage.consume(auth.keyId); } catch { return json(res, 429, { error: "quota_exceeded" }, origin, config); }
         try {
           const media = await prepareApiMedia(input);

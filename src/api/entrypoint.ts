@@ -23,6 +23,9 @@ import { registerDiscordVoiceCommands } from "../voice/register-commands.js";
 import { loadDiscordVoiceRuntimeConfig } from "../voice/config.js";
 import { logSpeechProbe, probeSpeechToText, probeTextToSpeech } from "../voice/probe.js";
 import type { DiscordGatewayTransport } from "../integrations/messaging/discord-gateway-transport.js";
+import { startAssistantScheduler, stopAssistantScheduler } from "../scheduler/runtime.js";
+import type { AssistantDestination } from "../scheduler/store.js";
+import { RuntimeWatchdog, setRuntimeWatchdog } from "../watchdog/runtime-watchdog.js";
 
 installProcessErrorHandlers();
 
@@ -64,8 +67,46 @@ const apiPrincipalId = createHash("sha256").update(apiKey).digest("hex").slice(0
 if (process.env.SOFIA_BROWSER_AUTO_APPROVE?.trim().toLowerCase() === "owner") {
   chatApprovals.addOwnerPrincipal(apiPrincipalId);
 }
+let discordTransport: ReturnType<typeof createDiscordInteractionTransport> | undefined;
+let telegramRuntime: ReturnType<typeof createTelegramMessagingRuntime> | undefined;
+const deliverAssistant = async (destination: AssistantDestination, text: string): Promise<void> => {
+  const ownerDm = process.env.SOFIA_OWNER_DM_CHANNEL_ID?.trim();
+  try {
+    if (destination.platform === "discord" && discordTransport) {
+      await discordTransport.sendMessage(destination.channelId, text);
+      return;
+    }
+    if (destination.platform === "telegram") {
+      const token = process.env.TELEGRAM_BOT_TOKEN?.trim();
+      if (!token) throw new Error("Telegram delivery is not configured.");
+      const response = await fetch("https://api.telegram.org/bot" + token + "/sendMessage", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ chat_id: destination.channelId, text: text.slice(0, 3500) }),
+      });
+      if (!response.ok) throw new Error("Telegram delivery failed.");
+      return;
+    }
+  } catch (error) {
+    if (ownerDm && discordTransport && destination.channelId !== ownerDm) {
+      await discordTransport.sendMessage(ownerDm, text);
+      return;
+    }
+    throw error;
+  }
+};
+if (deps.jobRuntime) {
+  await startAssistantScheduler(deps.jobRuntime, { send: deliverAssistant });
+}
+const watchdog = new RuntimeWatchdog({
+  ...(deps.jobRuntime ? { jobRuntime: deps.jobRuntime } : {}),
+  gatewayStatus: () => discordGatewayTransport?.status?.() ?? { configured: Boolean(discordGatewayTransport), connected: false, reconnects: 0 },
+});
+setRuntimeWatchdog(watchdog);
+watchdog.start();
+
 // Telegram is an optional, explicitly enabled bridge into the existing Sofia API/Core.
-const telegramRuntime = createTelegramMessagingRuntime(process.env, workspace, undefined, chatApprovals, deps.conversationMemory);
+telegramRuntime = createTelegramMessagingRuntime(process.env, workspace, undefined, chatApprovals, deps.conversationMemory);
 
 const discordPublicKey = process.env.DISCORD_PUBLIC_KEY?.trim();
 const discordBotToken = process.env.DISCORD_BOT_TOKEN?.trim();
@@ -78,7 +119,6 @@ const discordConfigured = Boolean(discordPublicKey && discordBotToken && rawDisc
 if (discordRequested && !discordConfigured) {
   console.error("Discord integration disabled: required configuration is incomplete; API will continue without Discord.");
 }
-let discordTransport: ReturnType<typeof createDiscordInteractionTransport> | undefined;
 let discordGatewayTransport: DiscordGatewayTransport | undefined;
 let discordVoiceRuntime: DiscordVoiceRuntime | undefined;
 const discordAbort = new AbortController();
@@ -96,7 +136,7 @@ if (discordConfigured) {
     publicKeyHex: discordPublicKey,
     botToken: discordBotToken,
     commandName: process.env.DISCORD_COMMAND_NAME?.trim() || "run",
-    additionalCommandNames: ["status", "cancel", "resume", "approve", "deny", "join", "leave"],
+    additionalCommandNames: ["status", "cancel", "resume", "approve", "deny", "join", "leave", "schedules", "unschedule", "pause", "unpause", "monitors"],
     allowedUserIds: discordUserIds,
     allowedChannelIds: discordChannelIds,
     onError: (event, status) => console.error("Discord transport error:", event, status ?? ""),
@@ -272,6 +312,9 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     if (typeof discordRecoveryTimer !== "undefined") clearInterval(discordRecoveryTimer);
     if (typeof jobRecoveryTimer !== "undefined") clearInterval(jobRecoveryTimer);
     void discordVoiceRuntime?.stop();
+    watchdog.stop();
+    setRuntimeWatchdog(undefined);
+    stopAssistantScheduler();
     void discordTransport?.stop();
     void discordGatewayTransport?.stop();
     void telegramRuntime?.stop().catch(() => console.error("Telegram integration shutdown failed."));

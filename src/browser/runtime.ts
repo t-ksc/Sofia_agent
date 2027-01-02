@@ -6,6 +6,7 @@ import { lookup } from "node:dns/promises";
 import { browserHostIsAllowed, normalizeHostToken } from "../security/host-policy.js";
 import { attachHttpServerGuards, attachSocketErrorHandler, destroyPeer } from "../platform/socket-guard.js";
 import { loadBrowserStorageState, saveBrowserStorageState } from "./cookie-store.js";
+import { noteBrowserCrash, registerBrowserSession, unregisterBrowserSession } from "./session-registry.js";
 import { compactEvidenceText } from "../brain/evidence-compact.js";
 import { isTlsNavigationError, navigateRobustly } from "./navigation.js";
 import { extractPdfText } from "./pdf.js";
@@ -1015,8 +1016,9 @@ export class PlaywrightBrowserRuntime implements BrowserRuntime {
       });
     }
 
-    return {
-      id: crypto.randomUUID(),
+    const sessionId = crypto.randomUUID();
+    const session = {
+      id: sessionId,
       isClosed: () => closed,
       pages: () => [...sessionPages.values()],
       newPage: () => run(async () => {
@@ -1026,6 +1028,7 @@ export class PlaywrightBrowserRuntime implements BrowserRuntime {
       close: async () => {
         if (closed) return;
         closed = true;
+        unregisterBrowserSession(sessionId);
         rejectInflight(closedSessionError());
         const failures: unknown[] = [];
         const cookieProfileId = options.cookieProfileId ?? this.cookieProfileId;
@@ -1041,9 +1044,23 @@ export class PlaywrightBrowserRuntime implements BrowserRuntime {
         }
         try { await proxy.close(); } catch (error) { failures.push(error); }
         if (failures.length > 0) {
+          noteBrowserCrash();
           throw new AggregateError(failures, "Browser session cleanup was incomplete.");
         }
       },
     };
+    registerBrowserSession({
+      id: sessionId,
+      launchedAt: Date.now(),
+      close: () => session.close(),
+      isClosed: () => closed,
+    });
+    if (typeof liveBrowser?.on === "function") {
+      liveBrowser.on("disconnected", () => {
+        noteBrowserCrash();
+        unregisterBrowserSession(sessionId);
+      });
+    }
+    return session;
   }
 }

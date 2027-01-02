@@ -161,7 +161,14 @@ export function createDiscordSharedChatHandler(options: DiscordSharedChatHandler
       commandPrefix: options.commandPrefix ?? "/run",
       naturalLanguageEnabled: true,
       onAccepted: ({ runId }) => {
-        void waitForDiscordTask({ id: runId, runtime: options.runtime }, { signal: options.signal, pollIntervalMs: options.pollIntervalMs })
+        void waitForDiscordTask({ id: runId, runtime: options.runtime }, {
+          signal: options.signal,
+          pollIntervalMs: options.pollIntervalMs,
+          onProgress: async (job) => {
+            const steps = job.snapshot?.completedStepIds?.length ?? 0;
+            await options.sender.sendMessage(channelId, "Sofia progress: " + steps + " steps completed for job " + job.id.slice(0, 8) + ".");
+          },
+        })
           .then(async (result) => {
             const job = await options.runtime.get(result.id);
             const response = formatDiscordJobReply(result.status, result.id, result.summary);
