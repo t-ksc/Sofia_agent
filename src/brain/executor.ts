@@ -1533,7 +1533,19 @@ export class SofiaBrain {
     // evidence needed for a fallback answer. Production jobs still synthesize.
     if (input.plan !== undefined || isCodingTask(input.task, understanding)) return fallback;
     try {
-      const visual = await this.describeScreenshotVisually(input);
+      // Attach the latest authorized screenshot to the final response call instead
+      // of spending a separate vision inference followed by another response call.
+      // This keeps visual evidence while avoiding a duplicate model round-trip.
+      const pageObservations = this.observations.filter((item) =>
+        item.tool.startsWith("browser.") && item.tool !== "browser.screenshot" && item.ok,
+      );
+      const pageText = pageObservations.map((item) => item.preview).join("\n");
+      const needsVisualEvidence = this.browserWasUsed() &&
+        (isVisualTask(input.task) || isSparsePageText(pageText));
+      const latestScreenshot = needsVisualEvidence
+        ? browserScreenshotStore.peekAll(this.runId, input.principalId)
+            .filter((shot) => !isBlankPng(shot.bytes)).at(-1)
+        : undefined;
       const value = await this.infer("respond", {
         task: input.task,
         understanding,
@@ -1541,11 +1553,17 @@ export class SofiaBrain {
         // not only in understand/plan.
         referenceContext: priorReferenceContext(input.context),
         observations: this.observations.slice(-12),
-        ...(visual ? { visualObservation: visual } : {}),
+        ...(latestScreenshot ? {
+          visualEvidence: "A browser screenshot is attached. Inspect it directly and use only visible facts; transcribe labels exactly and do not guess.",
+        } : {}),
         ...(this.userImages.length ? { attachedImages: this.userImages.length } : {}),
         instruction: sofiaPersonaInstructions() + " " + (prefersThai(input.task)
-          ? "ตอบเป็นภาษาไทยอย่างกระชับ โดยใช้เฉพาะหลักฐานจาก observations ใส่ตัวเลขสำคัญ เช่น อุณหภูมิ สภาพอากาศ และ URL แหล่งที่มา ห้ามตอบว่า Task completed ใช้คำลงท้ายผู้หญิง ค่ะ/คะ และเรียกตัวเองว่า โซเฟีย"
-          : "Answer the user's actual question concisely from the observations only. Include key facts and the source URL. Never reply with the generic phrase Task completed. Never treat a CAPTCHA, Google sorry, consent, or Cloudflare challenge page as the result."),
+          ? "ตอบเป็นภาษาไทยอย่างกระชับ โดยใช้เฉพาะหลักฐานจาก observations และภาพที่แนบ ใส่ตัวเลขสำคัญและ URL แหล่งที่มา ห้ามตอบว่า Task completed ใช้คำลงท้ายผู้หญิง ค่ะ/คะ และเรียกตัวเองว่า โซเฟีย"
+          : "Answer the user's actual question concisely from the observations and attached image only. Include key facts and the source URL. Never reply with the generic phrase Task completed. Never treat a CAPTCHA, Google sorry, consent, or Cloudflare challenge page as the result."),
+      }, {
+        ...(latestScreenshot ? {
+          images: [{ mediaType: "image/png", base64: latestScreenshot.bytes.toString("base64") }],
+        } : {}),
       });
       const response = value && typeof value === "object" && !Array.isArray(value)
         ? (value as Record<string, unknown>).response
