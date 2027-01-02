@@ -52,3 +52,14 @@ Configure these Railway secrets (do not put PEM keys in Git):
 - `SOFIA_AGENT_IDENTITY_AUDIENCE`: optional default audience label (default `sofia-api`).
 
 The API validates the configured key pair at startup and fails closed if the pair does not match. Consumers must pin the public key through a separate trusted provisioning channel; a public key returned by the same untrusted connection is not, by itself, a trust anchor.
+
+## Live browser tab and screencast behavior
+
+The browser computer surface treats the selected Playwright page as the single source of truth for action execution, DOM observation, screenshots, and Live View frames.
+
+- Tab indexes are zero-based and listed in the planner observation with an explicit active marker.
+- `tab_switch` changes the active page and keeps that selection stable across later observations; newly opened popup pages can still become active.
+- `tab_close` closes the requested tab (or the active tab when no index is supplied) and refuses to close the final browser tab.
+- Live View/Screencast captures from the currently selected page rather than a CDP session permanently attached to the page that was active when the session started.
+
+This is a Playwright browser-surface implementation. Desktop surface tab management and real Railway browser smoke verification remain separate validation items.
