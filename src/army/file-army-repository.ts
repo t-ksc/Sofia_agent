@@ -6,7 +6,7 @@ import type { ArmyDefinition, ArmyId, ArmyRepository } from "./types.js";
 function validId(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= 128 && value.trim() === value;
 }
-const MAX_RECORD_BYTES = 2_000_000;
+const MAX_RECORD_BYTES = 20_000_000;
 
 function digest(value: string): string {
   return createHash("sha256").update(value).digest("hex");
@@ -22,7 +22,7 @@ function validDefinition(value: unknown, expectedId?: string): value is ArmyDefi
   if (typeof army.createdAt !== "string" || !Number.isFinite(Date.parse(army.createdAt))) return false;
   if (typeof army.updatedAt !== "string" || !Number.isFinite(Date.parse(army.updatedAt))) return false;
   if (army.archivedAt !== undefined && (typeof army.archivedAt !== "string" || !Number.isFinite(Date.parse(army.archivedAt)))) return false;
-  if (army.agents.length > 100 || army.childArmyIds.length > 25) return false;
+  if (army.agents.length > 10_000 || army.childArmyIds.length > 10_000) return false;
   return army.agents.every((agent) => !!agent && typeof agent === "object" &&
     validId(agent.id) &&
     typeof agent.name === "string" && typeof agent.role === "string" &&
