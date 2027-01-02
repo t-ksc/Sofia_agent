@@ -428,7 +428,7 @@ class FileJobStateStore {
         if (hasUnresolvedSideEffects(record)) {
           record.status = "reconciling";
           record.error = "Job interrupted by a process restart while a tool outcome was still unconfirmed; reconcile the saved snapshot before any retry.";
-        } else if ((record.autoResumeAttempts ?? 0) < 1) {
+        } else if ((record.autoResumeAttempts ?? 0) < MAX_AUTOMATIC_RESUME_ATTEMPTS) {
           record.status = "queued";
           record.error = "Job interrupted by a process restart; automatic resume is pending.";
         } else {
