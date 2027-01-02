@@ -85,7 +85,7 @@ export interface ComputerRecoveryEvent {
   actionFingerprint: string;
   evidenceFingerprint: string;
   strategy: string;
-  outcome: "replanned" | "stopped";
+  outcome: "replanned" | "stopped" | "verified";
   attempt: number;
   at: string;
 }
