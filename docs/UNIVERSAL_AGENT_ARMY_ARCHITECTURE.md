@@ -70,7 +70,8 @@ Rattle is currently a research preview. The upstream project says it is not secu
 - [x] Commander-first, stable dependency-aware member ordering.
 - [x] Per-member execution through the existing Sofia Job Runtime, Brain, Tool Gateway, approvals, and audit path.
 - [x] API and domain regression tests added; PR CI is being enabled for TypeScript, Python, Rust, and CodeQL.
-- [ ] Parallel worker-pool execution with per-agent isolation and resource scheduling.
+- [x] Bounded dependency-aware parallel scheduling in the TypeScript coordinator, with up to four active child jobs per Army run, durable per-member checkpoints, restart reconciliation, and parent cancellation fan-out.
+- [ ] Rust-owned production worker pool, per-agent isolation, and resource scheduling.
 - [ ] Durable authenticated Agent Message Bus, shared-memory scopes, and cross-agent message recovery.
 - [ ] Rust runtime integration as the authoritative scheduler/contract enforcement boundary.
 - [ ] Versioned TypeScript/Rust Contract Gateway and fail-closed compatibility checks.
