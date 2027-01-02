@@ -19,16 +19,65 @@ export interface SubagentCoordinatorOptions {
 }
 export type SubagentRuntimeFactory = (task: Readonly<SubagentTask>) => SubagentRuntime;
 
+function compactContextValue(value: unknown, maxStringChars: number, maxCollectionItems: number, depth = 0): unknown {
+  if (depth > 8) return "[depth truncated]";
+  if (typeof value === "string") {
+    return value.length > maxStringChars ? value.slice(0, maxStringChars) + "…[truncated]" : value;
+  }
+  if (value === null || typeof value === "number" || typeof value === "boolean") return value;
+  if (Array.isArray(value)) {
+    const items = value.slice(0, maxCollectionItems).map((item) =>
+      compactContextValue(item, maxStringChars, maxCollectionItems, depth + 1));
+    if (value.length > maxCollectionItems) items.push("[… " + (value.length - maxCollectionItems) + " items omitted]");
+    return items;
+  }
+  if (value && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>);
+    const output: Record<string, unknown> = {};
+    for (const [key, item] of entries.slice(0, maxCollectionItems)) {
+      output[key] = compactContextValue(item, maxStringChars, maxCollectionItems, depth + 1);
+    }
+    if (entries.length > maxCollectionItems) {
+      output.__sofia_context_compacted__ = (entries.length - maxCollectionItems) + " fields omitted";
+    }
+    return output;
+  }
+  return String(value);
+}
+
 function cloneBoundedContext(context: Record<string, unknown> | undefined, maxBytes: number): Record<string, unknown> {
   if (context === undefined) return {};
   let serialized: string;
   try { serialized = JSON.stringify(context); }
   catch { throw new Error("Subagent context must be JSON-serializable"); }
   if (typeof serialized !== "string") throw new Error("Subagent context must be JSON-serializable");
-  if (Buffer.byteLength(serialized, "utf8") > maxBytes) throw new Error("Subagent context exceeds configured size limit");
-  const cloned: unknown = JSON.parse(serialized);
-  if (!cloned || typeof cloned !== "object" || Array.isArray(cloned)) throw new Error("Subagent context must be a JSON object");
-  return cloned as Record<string, unknown>;
+  if (Buffer.byteLength(serialized, "utf8") <= maxBytes) {
+    const cloned: unknown = JSON.parse(serialized);
+    if (!cloned || typeof cloned !== "object" || Array.isArray(cloned)) throw new Error("Subagent context must be a JSON object");
+    return cloned as Record<string, unknown>;
+  }
+
+  // Context overflow must not take down the parent Brain. Preserve the object
+  // shape and the earliest/highest-priority evidence first, progressively
+  // compacting long strings and collections until the configured byte budget fits.
+  const attempts: Array<[number, number]> = [
+    [8192, 64], [4096, 48], [2048, 32], [1024, 24], [512, 16],
+    [256, 12], [128, 8], [64, 4], [32, 2], [16, 1],
+  ];
+  for (const [maxStringChars, maxCollectionItems] of attempts) {
+    const compacted = compactContextValue(context, maxStringChars, maxCollectionItems);
+    const candidate = JSON.stringify(compacted);
+    if (typeof candidate === "string" && Buffer.byteLength(candidate, "utf8") <= maxBytes) {
+      const cloned: unknown = JSON.parse(candidate);
+      if (cloned && typeof cloned === "object" && !Array.isArray(cloned)) {
+        return { ...(cloned as Record<string, unknown>), __sofia_context_compacted__: true };
+      }
+    }
+  }
+
+  // Last-resort minimal context: the specialist still receives a valid request
+  // and can work from the delegated task instead of failing the whole job.
+  return { __sofia_context_compacted__: true, note: "Context was too large; use the delegated task and request only missing evidence." };
 }
 
 /**
