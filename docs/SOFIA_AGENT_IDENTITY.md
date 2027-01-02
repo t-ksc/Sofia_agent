@@ -69,3 +69,9 @@ This is a Playwright browser-surface implementation. Desktop surface tab managem
 Computer control and interactive browser actions use the same explicit owner-principal registry as the rest of Sofia. Ordinary Telegram/Discord allowlists never grant owner privileges. Explicit owner IDs are supported through the owner variables above.
 
 For a verified owner, routine reversible browser actions are auto-approved by default and recorded in the security audit trail. Set `SOFIA_OWNER_AUTO_APPROVE=off` to restore per-action prompts for routine interactive browser actions. Sensitive credential fields still require review unless the separately configured sensitive-auto-approve policy is enabled. Sending messages, purchases/payments, permanent deletion, CAPTCHA, bot challenges, and third-party authentication/access-control checks are not auto-approved or bypassed. Sofia should observe, execute, verify, and recover independently for ordinary tasks; it must not grant itself new owner identities or expand its own policy.
+
+### Automatic owner operation
+
+The API entrypoint loads the same explicit owner registry for computer sessions and chat approvals. `DISCORD_ALLOWED_USER_IDS` and `TELEGRAM_ALLOWED_USER_IDS` authorize normal bot use only; use `SOFIA_OWNER_DISCORD_USER_IDS`, `SOFIA_OWNER_TELEGRAM_USER_IDS`, or `SOFIA_OWNER_PRINCIPALS` for owner identity. A dedicated `SOFIA_OWNER_API_KEY` is the preferred API owner credential. A general `SOFIA_API_KEY` is not an owner identity unless the separate owner-full-access / legacy owner-auto-approve mode explicitly opts into that behavior.
+
+Routine reversible browser interactions for verified owners are automatically approved by default and written to the security audit log. `SOFIA_OWNER_AUTO_APPROVE=off` disables that convenience; the legacy `SOFIA_BROWSER_AUTO_APPROVE` remains supported. This policy does not grant owner identity and does not auto-approve sensitive credentials or irreversible operations.
