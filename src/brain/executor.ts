@@ -1195,11 +1195,15 @@ export class SofiaBrain {
       // A failed read must never be fed to a success evaluator: adapters may
       // return partial/stale data on failure, and evaluators are not required
       // to treat that data as trustworthy.
-      if (!result.ok && !disabledUnrequired) {
+      const confirmedOutcome = result.outcome === undefined || result.outcome === "completed";
+      if ((!result.ok || !confirmedOutcome) && !disabledUnrequired) {
         results.push({
           criterionId: criterion.id,
           passed: false,
-          detail: result.error?.message ?? "Verification probe failed",
+          detail: result.error?.message
+            ?? (result.outcome
+              ? `Verification probe outcome was not confirmed: ${result.outcome}`
+              : "Verification probe failed"),
           evidenceIds: [result.evidenceId],
           workspaceRevision: snapshot.revision,
         });
