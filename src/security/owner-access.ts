@@ -4,6 +4,7 @@ import type { ToolEffect } from "./policy.js";
 export interface OwnerAccessConfig {
   ownerPrincipals: string[];
   ownerFullAccess: boolean;
+  ownerAutoApprove: boolean;
   enforceOwnerGating: boolean;
 }
 
@@ -60,6 +61,7 @@ export function loadOwnerAccessConfig(env: NodeJS.ProcessEnv = process.env): Own
   return {
     ownerPrincipals,
     ownerFullAccess: ownerFullAccessEnabled(env),
+    ownerAutoApprove: (env.SOFIA_OWNER_AUTO_APPROVE ?? "owner").trim().toLowerCase() !== "off",
     enforceOwnerGating: ownerPrincipals.length > 0 || ownerFullAccessEnabled(env),
   };
 }
