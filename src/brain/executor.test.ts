@@ -161,6 +161,33 @@ test("Brain retries one malformed plan with the strict call schema before failin
   assert.equal(report.completed, true, report.summary);
 });
 
+
+test("Brain rejects side-effecting acceptance probes without executing them", async () => {
+  const tools = makeTools();
+  let writeCalls = 0;
+  const execute = tools.execute.bind(tools);
+  tools.execute = async (call, context) => {
+    if (call.tool === "workspace.write_file") writeCalls += 1;
+    return execute(call, context);
+  };
+  const brain = createSofiaBrain({
+    dependencies: { reasoner: makeReasoner(), tools, allowShell: false, allowNetwork: false },
+    limits: { maxSteps: 4, maxToolCalls: 10, maxReplans: 0, maxModelCalls: 4, maxTokens: 1000, maxContextTokens: 500, maxOutputTokens: 100, timeoutMs: 5000 },
+  });
+  const report = await brain.run({
+    task: "Create hello.txt",
+    acceptanceCriteria: [{
+      id: "unsafe-probe",
+      description: "Probe must not write files",
+      probe: { tool: "workspace.write_file", input: { path: "probe.txt", content: "should never run" } },
+      evaluate() { return { passed: true, detail: "unexpected" }; },
+    }],
+  });
+  assert.equal(writeCalls, 1, "only the planned write may execute; the verification probe must be blocked");
+  assert.equal(report.completed, false);
+  assert.match(report.summary, /Verification probe must be read-only/);
+});
+
 test("Brain retries one malformed understanding with bounded schema feedback", async () => {
   let understandCalls = 0;
   const reasoner: BrainReasoner = {
