@@ -216,6 +216,39 @@ function abortable<T>(
   });
 }
 
+function compactSubagentContext(context: Record<string, unknown>, maxBytes = 24 * 1024): Record<string, unknown> {
+  const compactValue = (value: unknown, depth = 0): unknown => {
+    if (typeof value === "string") return value.length > 1_200 ? value.slice(0, 1_200) + "…[trimmed]" : value;
+    if (value === null || typeof value !== "object") return value;
+    if (depth >= 5) return "[nested context omitted]";
+    if (Array.isArray(value)) return value.slice(-6).map((item) => compactValue(item, depth + 1));
+    const entries = Object.entries(value as Record<string, unknown>).slice(0, 32);
+    return Object.fromEntries(entries.map(([key, item]) => [key, compactValue(item, depth + 1)]));
+  };
+
+  let compacted = compactValue(context) as Record<string, unknown>;
+  const fits = () => Buffer.byteLength(JSON.stringify(compacted), "utf8") <= maxBytes;
+  if (fits()) return compacted;
+
+  // Keep the diagnosis and current plan, but progressively reduce historical evidence.
+  const reduced = { ...compacted };
+  if (Array.isArray(reduced.observations)) reduced.observations = reduced.observations.slice(-2);
+  if (reduced.previousPlan && typeof reduced.previousPlan === "object") {
+    const plan = reduced.previousPlan as Record<string, unknown>;
+    reduced.previousPlan = { ...plan, steps: Array.isArray(plan.steps) ? plan.steps.slice(0, 4) : [] };
+  }
+  compacted = reduced;
+  if (fits()) return compacted;
+
+  const minimal: Record<string, unknown> = {};
+  for (const key of ["diagnosis", "previousPlan", "understanding", "phase"]) {
+    if (key in compacted) minimal[key] = compacted[key];
+  }
+  minimal.contextCompacted = true;
+  if (Buffer.byteLength(JSON.stringify(minimal), "utf8") <= maxBytes) return minimal;
+  return { contextCompacted: true, diagnosis: "Failure evidence exceeded the subagent context budget; inspect the primary Brain trace." };
+}
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -666,6 +699,7 @@ export class SofiaBrain {
     }
 
     const firstRole = roleForTask(task, failureCategory);
+    const boundedContext = compactSubagentContext(context);
     const availableTools = subagentToolCatalog(this.dependencies.tools);
     const runRole = async (role: ReturnType<typeof roleForTask>, delegatedTask: string) => {
       if (this.usage.modelCalls >= this.limits.maxModelCalls) {
@@ -675,7 +709,7 @@ export class SofiaBrain {
       return await this.wait(() => runtime.run({
         role,
         task: delegatedTask,
-        context,
+        context: boundedContext,
         availableTools,
         signal: this.signal,
       }));
