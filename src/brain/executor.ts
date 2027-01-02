@@ -1970,7 +1970,7 @@ export class SofiaBrain {
             this.emit({
               type: "brain.recovery.stopped",
               category: "permission_error",
-              recoveryStrategy: "respect_permission_boundary",
+              recoveryStrategy: "stop_permission_boundary",
               recoveryOutcome: "stopped",
             });
             throw new Stop("Recovery stopped at a permission or safety boundary.");
