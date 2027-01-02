@@ -10,6 +10,7 @@ import { browserScreenshotStore } from "../../browser/screenshot-store.js";
 import type { DiscordOutboundPayload } from "./discord-multipart.js";
 import type { ConversationMemoryService } from "../../memory/service.js";
 import { conversationMemoryKey } from "../../memory/conversation-key.js";
+import { splitMessage } from "./format.js";
 
 export interface DiscordChatSender {
   sendMessage(channelId: string, text: string, replyToMessageId?: string, interactionId?: string): Promise<{ messageId: string }>;
@@ -36,22 +37,38 @@ function sanitizeDiscordReply(text: string): string {
     .replace(/\bimageBase64\b/g, "screenshot");
 }
 
+function formatDiscordJobReply(status: string, jobId: string, summary: string): string {
+  const answer = sanitizeDiscordReply(summary).trim();
+  if (status === "reconciling") return answer;
+  if (status === "completed") {
+    return answer + (jobId ? "\n\n`" + jobId + "`" : "");
+  }
+  return (answer || ("Sofia job " + status + ".")) + (jobId ? "\n\n`" + jobId + "`" : "");
+}
+
 async function deliverDiscordResult(
   sender: DiscordChatSender,
   channelId: string,
   text: string,
-  screenshot?: { bytes: Uint8Array; contentType: string },
+  screenshots: Array<{ bytes: Uint8Array; contentType: string }> = [],
 ): Promise<void> {
-  const content = sanitizeDiscordReply(text);
-  const clipped = content.length > 1_700 ? content.slice(0, 1_690) + "… (truncated)" : content;
-  if (screenshot && sender.sendPayload) {
+  const chunks = splitMessage(sanitizeDiscordReply(text), 1_900);
+  const first = chunks[0] ?? "";
+  if (screenshots.length && sender.sendPayload) {
     await sender.sendPayload(channelId, {
-      content: clipped,
-      files: [{ filename: "sofia-screenshot.png", contentType: screenshot.contentType, bytes: screenshot.bytes }],
+      content: first,
+      files: screenshots.slice(0, 5).map((screenshot, index) => ({
+        filename: "sofia-screenshot-" + (index + 1) + ".png",
+        contentType: screenshot.contentType,
+        bytes: screenshot.bytes,
+      })),
     });
-    return;
+  } else {
+    await sender.sendMessage(channelId, first);
   }
-  await sender.sendMessage(channelId, clipped);
+  for (const chunk of chunks.slice(1)) {
+    await sender.sendMessage(channelId, chunk);
+  }
 }
 
 /**
@@ -135,12 +152,8 @@ export function createDiscordSharedChatHandler(options: DiscordSharedChatHandler
       onAccepted: ({ runId }) => {
         void waitForDiscordTask({ id: runId, runtime: options.runtime }, { signal: options.signal, pollIntervalMs: options.pollIntervalMs })
           .then(async (result) => {
-            const response = result.status === "reconciling"
-              ? result.summary
-              : (result.status === "completed"
-                ? "Sofia completed the task."
-                : "Sofia job " + result.status + ".") + "\nJob ID: " + result.id + "\n" + result.summary;
             const job = await options.runtime.get(result.id);
+            const response = formatDiscordJobReply(result.status, result.id, result.summary);
             if (options.conversationMemory?.enabled) {
               await options.conversationMemory.recordAssistantTurn({
                 conversationKey: memoryKey,
@@ -152,16 +165,14 @@ export function createDiscordSharedChatHandler(options: DiscordSharedChatHandler
               }).catch(() => undefined);
             }
             const brainRunId = job?.snapshot?.runId;
-            const screenshot = brainRunId ? browserScreenshotStore.take(brainRunId, principalId) : undefined;
+            const screenshots = brainRunId ? browserScreenshotStore.takeAll(brainRunId, principalId) : [];
             try {
-              await deliverDiscordResult(options.sender, channelId, response, screenshot
-                ? { bytes: screenshot.bytes, contentType: screenshot.contentType }
-                : undefined);
+              await deliverDiscordResult(options.sender, channelId, response, screenshots);
             } catch {
               options.onError?.("screenshot_delivery_failed");
               await options.sender.sendMessage(
                 channelId,
-                sanitizeDiscordReply(response).slice(0, 1_500) + "\nSofia could not attach the screenshot to this channel.",
+                sanitizeDiscordReply(response).slice(0, 1_800) + "\nSofia could not attach the screenshot to this channel.",
               );
             }
             await options.runtime.markNotificationDelivered?.(result.id);

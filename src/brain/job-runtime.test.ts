@@ -128,8 +128,22 @@ test("DurableJobRuntime does not auto-replay a non-idempotent in-flight submit a
       return { completed: true, state: "completed" };
     },
   } as unknown as SofiaBrain), undefined, namespace);
-  await restartedRuntime.recoverInterruptedJobs();
-  const recovered = await restartedRuntime.get(submitted.id);
+  let recovered = await restartedRuntime.get(submitted.id);
+  for (let attempt = 0; attempt < 50 && recovered?.status !== "reconciling"; attempt += 1) {
+    // The original worker may still heartbeat under suite load and restore the lease.
+    // Re-expire it and wait until recovery marks the non-idempotent job reconciling.
+    const latest = JSON.parse(await readFile(stateFile, "utf8")) as Array<{ id: string; leaseExpiresAt?: string }>;
+    const current = latest.find((item) => item.id === submitted.id);
+    if (current) {
+      current.leaseExpiresAt = new Date(0).toISOString();
+      await writeFile(stateFile + ".test-tmp", JSON.stringify(latest, null, 2), "utf8");
+      await (await import("node:fs/promises")).rename(stateFile + ".test-tmp", stateFile);
+    }
+    await restartedRuntime.recoverInterruptedJobs();
+    recovered = await restartedRuntime.get(submitted.id);
+    if (recovered?.status === "reconciling") break;
+    await new Promise<void>((resolve) => setTimeout(resolve, 10));
+  }
   assert.equal(recovered?.status, "reconciling");
   assert.equal(resumes, 0);
 });

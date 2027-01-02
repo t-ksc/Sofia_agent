@@ -82,8 +82,8 @@ test("Telegram run completion sends the real completed output to the originating
   });
   assert.equal(sent.length, 1);
   assert.equal(sent[0]?.conversationId, "chat-456");
-  assert.match(sent[0]?.text ?? "", /Sofia completed the task/);
-  assert.match(sent[0]?.text ?? "", /สวัสดีจาก Sofia/);
+  assert.equal(sent[0]?.text, "สวัสดีจาก Sofia");
+  assert.doesNotMatch(sent[0]?.text ?? "", /Sofia completed the task|Task completed/);
   assert.deepEqual(warnings, []);
   assert.deepEqual(events, [
     "telegram_run_terminal run_id=run-123 status=completed",
