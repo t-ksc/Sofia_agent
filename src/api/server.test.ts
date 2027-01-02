@@ -187,12 +187,34 @@ test("API exposes a pinned-key-verifiable Sofia identity and signs verifier chal
     assert.equal(proofPayload.proof.audience, "verifier:customer-42");
     assert.equal(proofPayload.proof.challenge, challenge);
     assert.equal(proofPayload.proof.agentId, "sofia:test");
+
     assert.equal(verifyAgentIdentityProof({
       proof: proofPayload.proof,
       identity: identityPayload.identity,
       audience: "verifier:customer-42",
       challengeStore: verifierChallenges,
     }), true);
+
+    const challengeResponse = await fetch(base + "/v1/identity/challenge", { headers });
+    assert.equal(challengeResponse.status, 200);
+    const challengePayload = await challengeResponse.json() as { audience: string; challenge: string };
+    const { proveAgentIdentity } = await import("../security/agent-identity.js");
+    const apiProof = proveAgentIdentity({
+      identity: identityPayload.identity,
+      privateKey: keys.privateKey,
+      audience: challengePayload.audience,
+      challenge: challengePayload.challenge,
+    });
+    const verifiedResponse = await fetch(base + "/v1/identity/verify", {
+      method: "POST", headers, body: JSON.stringify({ proof: apiProof }),
+    });
+    assert.equal(verifiedResponse.status, 200);
+    assert.deepEqual(await verifiedResponse.json(), { verified: true });
+    const replayResponse = await fetch(base + "/v1/identity/verify", {
+      method: "POST", headers, body: JSON.stringify({ proof: apiProof }),
+    });
+    assert.equal(replayResponse.status, 401);
+    assert.deepEqual(await replayResponse.json(), { verified: false });
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     if (previous.id === undefined) delete process.env.SOFIA_AGENT_ID; else process.env.SOFIA_AGENT_ID = previous.id;
