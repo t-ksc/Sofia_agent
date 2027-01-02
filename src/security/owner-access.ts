@@ -80,7 +80,13 @@ export function isReadOnlyTool(name: string, effects: readonly ToolEffect[] = []
   return effects.length > 0 && effects.every((effect) => effect === "read");
 }
 
-export function isSideEffectingTool(name: string, effects: readonly ToolEffect[] = []): boolean {
+export function isSideEffectingTool(name: string, effects: readonly ToolEffect[] = [], input: Record<string, unknown> = {}): boolean {
+  // http.fetch is a public read tool for GET/HEAD. Its network effect is not a
+  // mutation; keep POST owner-gated because it can change remote state.
+  if (name === "http.fetch") {
+    const method = String(input.method ?? "GET").toUpperCase();
+    return method !== "GET" && method !== "HEAD";
+  }
   if (isReadOnlyTool(name, effects)) return false;
   if (effects.some((effect) => effect === "write" || effect === "shell" || effect === "network" || effect === "destructive" || effect === "browser")) {
     return true;
