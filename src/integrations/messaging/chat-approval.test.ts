@@ -83,6 +83,79 @@ test("owner auto-approve skips prompts except for credential fields and writes a
   assert.equal(await sensitive, false);
 });
 
+test("owner auto-approve covers every registered browser tool except credential or payment entry", async () => {
+  const { createBrowserTools } = await import("../../browser/tools.js");
+  const approvals = broker({ autoApproveMode: "owner", ownerPrincipals: ["discord:owner"] });
+  approvals.bindTarget({
+    platform: "discord",
+    userId: "owner",
+    channelId: "channel-1",
+    principalId: "discord:owner",
+    brainRunId: "run-owner-tools",
+  });
+  const tools = createBrowserTools({
+    launch: async () => ({
+      id: "session",
+      newPage: async () => ({
+        id: "page-1",
+        url: async () => "https://example.com/",
+        title: async () => "Example",
+        content: async () => "",
+        goto: async () => {},
+        click: async () => {},
+        type: async () => {},
+        select: async () => {},
+        scroll: async () => {},
+        wait: async () => {},
+        press: async () => {},
+        back: async () => {},
+        forward: async () => {},
+        reload: async () => {},
+        screenshot: async () => "",
+        close: async () => {},
+      }),
+      close: async () => {},
+    }),
+  }, undefined, {
+    allowLogin: true,
+    ownerId: "discord:owner",
+    profileSessions: {
+      list: async () => [],
+      create: async () => { throw new Error("unused"); },
+      acquire: async () => { throw new Error("unused"); },
+      revoke: async () => {},
+    } as never,
+  });
+  for (const tool of tools.filter((item) => item.name.startsWith("browser."))) {
+    const approved = await approvals.handler({
+      runId: "run-owner-tools",
+      principalId: "discord:owner",
+      toolName: tool.name,
+      input: { selector: "button.save", text: "hello", query: "weather" },
+      actionHash: "hash-" + tool.name,
+      risk: "high",
+    });
+    assert.equal(approved, true, tool.name + " should auto-approve for the owner");
+  }
+  approvals.registerAdapter({
+    platform: "discord",
+    supportsButtons: true,
+    async sendApprovalPrompt() {},
+    async sendImage() {},
+  });
+  const credential = approvals.handler({
+    runId: "run-owner-tools",
+    principalId: "discord:owner",
+    toolName: "browser.type",
+    input: { selector: "input[type=password]", text: "secret" },
+    actionHash: "hash-password",
+    risk: "high",
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  approvals.shutdown();
+  assert.equal(await credential, false);
+});
+
 test("Telegram and Discord adapters send buttons and image uploads", async () => {
   const telegramCalls: Array<{ method: string; markup?: unknown; photo?: boolean }> = [];
   const telegram = createTelegramApprovalAdapter({
