@@ -21,6 +21,13 @@ export interface DiscordTransport {
   start(signal: AbortSignal, onMessage: (message: VerifiedDiscordMessage) => Promise<void>): Promise<void>;
   sendMessage(channelId: string, text: string, replyToMessageId?: string, interactionId?: string): Promise<{ messageId: string }>;
   sendPayload?(channelId: string, payload: DiscordOutboundPayload, replyToMessageId?: string, interactionId?: string): Promise<{ messageId: string }>;
+  status?(): {
+    configured: boolean;
+    connected: boolean;
+    reconnects: number;
+    lastReadyAt?: string;
+    lastDisconnectAt?: string;
+  };
   stop(): Promise<void>;
 }
 /** Adapter for a Discord transport that verifies the provider request before emitting events. */

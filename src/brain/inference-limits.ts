@@ -3,7 +3,8 @@
 export const UNLIMITED_TOKENS = Number.MAX_SAFE_INTEGER;
 export const DEFAULT_CONTEXT_TOKENS = 128_000;
 export const DEFAULT_PROVIDER_TIMEOUT_MS = 300_000;
-export const DEFAULT_BRAIN_TIMEOUT_MS = 900_000;
+/** Safety ceiling only. Long-running jobs are not killed by a short wall clock. */
+export const DEFAULT_BRAIN_TIMEOUT_MS = 24 * 60 * 60_000;
 export const DEFAULT_ANTHROPIC_MAX_TOKENS = 64_000;
 export const DEFAULT_JOB_LEASE_MS = 120_000;
 export const DEFAULT_EMPTY_OUTPUT_RETRIES = 2;

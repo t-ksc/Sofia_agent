@@ -12,6 +12,9 @@ import type { ConversationMemoryService } from "../memory/service.js";
 import { conversationMemoryKey } from "../memory/conversation-key.js";
 import { handleVaultCommand } from "../security/vault.js";
 import { isOwnerPrincipal, loadOwnerPrincipals } from "../security/owner-access.js";
+import { handleAssistantChat } from "../scheduler/commands.js";
+import { getAssistantScheduler } from "../scheduler/runtime.js";
+import type { AssistantScheduler } from "../scheduler/assistant-scheduler.js";
 
 export interface DiscordMessageHandlerOptions {
   jobRuntime: JobRuntime;
@@ -23,6 +26,7 @@ export interface DiscordMessageHandlerOptions {
   securityController?: { assertRunning(): void };
   approvalBroker?: DiscordApprovalBroker;
   conversationMemory?: ConversationMemoryService;
+  assistantScheduler?: AssistantScheduler;
   pollIntervalMs?: number;
   onHandlerError?: (error: unknown) => void;
   onChatError?: (kind: "completion_delivery_failed" | "completion_wait_failed" | "screenshot_delivery_failed") => void;
@@ -119,6 +123,22 @@ export function createDiscordMessageHandler(options: DiscordMessageHandlerOption
         });
         if (memoryReply) {
           await options.sender.sendMessage(message.channelId, memoryReply, undefined, message.id);
+          return;
+        }
+      }
+      const assistantScheduler = options.assistantScheduler ?? getAssistantScheduler();
+      if (assistantScheduler) {
+        const assistantReply = await handleAssistantChat({
+          text: message.content,
+          destination: {
+            platform: "discord",
+            channelId: message.channelId,
+            ownerKeyId: principalId,
+          },
+          scheduler: assistantScheduler,
+        });
+        if (assistantReply) {
+          await options.sender.sendMessage(message.channelId, assistantReply, undefined, message.id);
           return;
         }
       }

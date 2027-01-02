@@ -214,7 +214,11 @@ export function createDiscordInteractionTransport(options: DiscordInteractionTra
             ? "approval_id"
             : incomingCommand === "join" || incomingCommand === "leave"
               ? ""
-              : "job_id";
+              : incomingCommand === "unschedule" || incomingCommand === "pause" || incomingCommand === "unpause"
+                ? "schedule_id"
+                : incomingCommand === "schedules" || incomingCommand === "monitors"
+                  ? undefined
+                  : "job_id";
         const optionValue = optionName
           ? interaction.data?.options?.find((option) => option.name === optionName)?.value
           : undefined;

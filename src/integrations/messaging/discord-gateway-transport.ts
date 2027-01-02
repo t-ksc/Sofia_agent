@@ -57,6 +57,10 @@ export function createDiscordGatewayTransport(options: DiscordGatewayTransportOp
   const voiceStates = new Map<string, Map<string, string>>();
   const voiceAdapters = new Map<string, DiscordVoiceAdapterLibraryMethods>();
   const voiceDispatchHandlers = new Set<(event: string, data: any) => void>();
+  let connected = false;
+  let reconnects = 0;
+  let lastReadyAt: string | undefined;
+  let lastDisconnectAt: string | undefined;
 
   function rememberVoiceState(guildId: string, userId: string, channelId: string | null | undefined): void {
     if (!/^\d{1,24}$/.test(guildId) || !/^\d{1,24}$/.test(userId)) return;
@@ -140,6 +144,8 @@ export function createDiscordGatewayTransport(options: DiscordGatewayTransportOp
         if (code === 4007 || code === 4009) {
           sequence = null;
         }
+        connected = false;
+        lastDisconnectAt = new Date().toISOString();
         notify("gateway_disconnected", code);
         destroyVoiceAdapters();
         finish("reconnect");
@@ -192,6 +198,8 @@ export function createDiscordGatewayTransport(options: DiscordGatewayTransportOp
         if (payload.op !== 0 || !identified) return;
         if (payload.t === "READY") {
           botUserId = typeof payload.d?.user?.id === "string" ? payload.d.user.id : undefined;
+          connected = true;
+          lastReadyAt = new Date().toISOString();
           notify("gateway_ready");
           return;
         }
@@ -295,12 +303,23 @@ export function createDiscordGatewayTransport(options: DiscordGatewayTransportOp
       if (reason === "stopped" || signal.aborted || stopped) break;
       if (reason === "invalid_session") await wait(2_500 + Math.floor(Math.random() * 2_500), signal);
       else await wait(backoffMs, signal);
+      reconnects += 1;
+      connected = false;
       if (reason === "reconnect") backoffMs = Math.min(30_000, backoffMs * 2);
       else backoffMs = 1_000;
     }
   }
 
   return {
+    status() {
+      return {
+        configured: true,
+        connected,
+        reconnects,
+        ...(lastReadyAt ? { lastReadyAt } : {}),
+        ...(lastDisconnectAt ? { lastDisconnectAt } : {}),
+      };
+    },
     async start(signal, onMessage) {
       if (!stopped) return;
       stopped = false;
@@ -363,6 +382,7 @@ export function createDiscordGatewayTransport(options: DiscordGatewayTransportOp
       sequence = null;
       botUserId = undefined;
       voiceStates.clear();
+      connected = false;
     },
     getBotUserId() { return botUserId; },
     getUserVoiceChannelId(guildId, userId) {
