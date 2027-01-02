@@ -347,16 +347,22 @@ test("Brain feeds a failed verification into a specialist and executes its valid
     return originalExecute(call, context);
   };
 
+  let specialistCalls = 0;
   const subagents: SubagentRuntime = {
     async run(request) {
-      assert.equal(request.role, "debugger");
+      specialistCalls += 1;
+      if (specialistCalls === 1) {
+        assert.equal(request.role, "debugger");
+        throw new Error("debugger model provider timed out");
+      }
+      assert.equal(request.role, "explorer");
       assert.equal(request.context && typeof request.context === "object", true);
       assert.deepEqual(request.availableTools?.map((tool) => tool.name), [
         "workspace.write_file",
         "workspace.list_files",
       ]);
       return {
-        role: "debugger",
+        role: request.role,
         summary: "Retry the file write.",
         output: "validated recovery proposal",
         proposedAction: {
@@ -408,7 +414,7 @@ test("Brain feeds a failed verification into a specialist and executes its valid
 
   assert.equal(report.completed, true, report.summary);
   assert.equal(report.state, "completed", report.summary);
-  assert.equal(writes, 2, report.summary);
+  assert.equal(writes, 2, report.summary);\n  assert.equal(specialistCalls, 2);
   assert.ok(events.includes("brain.subagent.completed"));
   assert.equal(events.includes("brain.replan.started"), false);
   assert.ok(events.includes("brain.verification.completed"));
