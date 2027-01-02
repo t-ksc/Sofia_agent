@@ -646,24 +646,24 @@ export async function clickWithFallback(
         return;
       } catch { /* try Enter for submit-like targets */ }
     }
-    try {
-      const visible = locator.filter ? locator.filter({ visible: true }) : locator;
-      const candidate = visible.first ? visible.first() : visible;
-      await candidate.click({ timeout: PAGE_TIMEOUT_MS, force: true });
-      return;
-    } catch { /* try Enter for submit-like targets */ }
-    if (isSubmitLikeTarget(target) || isStrictModeViolation(error)) {
+    // Never force-click an element that Playwright considers hidden, covered,
+    // detached, or otherwise non-interactable. A forced click can activate the
+    // wrong control and makes recovery evidence unreliable.
+    if (isSubmitLikeTarget(target)) {
       try {
-        if (target.selector) await page.locator(target.selector).first?.().press("Enter", { timeout: PAGE_TIMEOUT_MS });
-        else if (page.keyboard) await page.keyboard.press("Enter");
-        else await page.locator("body").press("Enter", { timeout: PAGE_TIMEOUT_MS });
+        if (target.selector) {
+          const submitTarget = page.locator(target.selector).first?.() ?? page.locator(target.selector);
+          await submitTarget.press("Enter", { timeout: PAGE_TIMEOUT_MS });
+        } else if (page.keyboard) {
+          await page.keyboard.press("Enter");
+        } else {
+          throw error;
+        }
         return;
       } catch { /* surface the original click failure */ }
     }
-    if (typeof target.x === "number" && typeof target.y === "number" && page.mouse.click) {
-      await page.mouse.click(target.x, target.y);
-      return;
-    }
+    // Coordinates are only valid when they were the original target. Do not
+    // reuse potentially stale coordinates after a semantic locator failed.
     throw error;
   }
 }
