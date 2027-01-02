@@ -30,7 +30,8 @@ ENV LD_LIBRARY_PATH=/opt/whisper
 ENV SOFIA_WHISPER_CLI=/opt/whisper/whisper-cli
 
 COPY package.json package-lock.json ./
-RUN npm ci --no-audit --no-fund
+RUN npm ci --no-audit --no-fund \
+ && ln -sf "$(node -e 'process.stdout.write(require(\"playwright\").chromium.executablePath())')" /usr/local/bin/chromium
 
 COPY . .
 RUN npm run build \
@@ -41,7 +42,7 @@ ENV NODE_ENV=production
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 ENV PORT=8080
 ENV SOFIA_LIVE_CU=true
-ENV SOFIA_CU_DESKTOP=false
+ENV SOFIA_CU_DESKTOP=true
 ENV SOFIA_CU_SPEED=normal
 
 EXPOSE 8080
