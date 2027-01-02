@@ -4,7 +4,7 @@ import path from "node:path";
 import type { ArmyRunRecord, ArmyRunRepository } from "./army-run-types.js";
 import { redactSecrets } from "../security/guard.js";
 
-const MAX_RECORD_BYTES = 2_000_000;
+const MAX_RECORD_BYTES = 20_000_000;
 const digest = (value: string): string => createHash("sha256").update(value).digest("hex");
 
 function validRecord(value: unknown, ownerId?: string, runId?: string): value is ArmyRunRecord {
