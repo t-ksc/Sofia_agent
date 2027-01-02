@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { deflateSync } from "node:zlib";
-import { readFileSync, mkdtempSync, rmSync } from "node:fs";
+import { readFileSync, readdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compactEvidenceText, compactEvidenceValue, EVIDENCE_MAX_CHARS } from "./evidence-compact.js";
@@ -159,10 +159,12 @@ test("consuming one principal's screenshots preserves another principal's captur
     assert.ok(store.captureFromToolResult("shared-run", "user-b", { imageBase64: contentBytes.toString("base64") }));
 
     assert.equal(store.takeAll("shared-run", "user-a").length, 1);
+    assert.equal(readdirSync(directory).filter((name) => name.endsWith(".png")).length, 1);
     const restarted = new BrowserScreenshotStore(8 * 1024 * 1024, directory);
     assert.equal(restarted.peekAll("shared-run", "user-a").length, 0);
     assert.equal(restarted.peekAll("shared-run", "user-b").length, 1);
     assert.equal(restarted.takeAll("shared-run", "user-b").length, 1);
+    assert.equal(readdirSync(directory).filter((name) => name.endsWith(".png")).length, 0);
     assert.equal(new BrowserScreenshotStore(8 * 1024 * 1024, directory).peekAll("shared-run").length, 0);
   } finally {
     rmSync(directory, { recursive: true, force: true });
