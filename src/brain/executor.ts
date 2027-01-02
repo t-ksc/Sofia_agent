@@ -1143,6 +1143,12 @@ export class SofiaBrain {
         tool: criterion.probe.tool,
         input: this.resolveStepInput(criterion.probe.tool, criterion.probe.input),
       };
+      const probeEffects = this.dependencies.tools.describe(probe.tool)?.effects ?? [];
+      // Acceptance probes are observations, never an alternate path for writes,
+      // shell commands, destructive actions, or browser mutations without approval.
+      if (probeEffects.some((effect) => effect !== "read")) {
+        throw new Stop(`Verification probe must be read-only: ${probe.tool}`);
+      }
       const result = await this.io(() =>
         this.dependencies.tools.execute(probe, {
           runId: this.runId,
