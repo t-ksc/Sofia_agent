@@ -660,6 +660,22 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
 
       const adminScope = config.securityAdminScope ?? "security:admin";
       const isSecurityAdmin = auth.scopes.includes(adminScope);
+      if (req.method === "GET" && req.url === "/v1/tools") {
+        if (!auth.scopes.includes("agent:read") && !auth.scopes.includes("agent:run")) {
+          return json(res, 403, { error: "forbidden", requiredScope: "agent:read" }, origin, config);
+        }
+        const tools = deps.tools?.list() ?? [];
+        return json(res, 200, {
+          available: Boolean(deps.tools),
+          count: tools.length,
+          tools: tools.map((tool) => ({
+            name: tool.name,
+            description: tool.description,
+            inputSchema: tool.inputSchema,
+            effects: tool.effects ? [...tool.effects] : [],
+          })),
+        }, origin, config);
+      }
       if (req.method === "GET" && req.url === "/v1/models") {
         const routes = deps.router.listRoutes?.();
         if (!routes) return json(res, 503, { error: "model_selection_unavailable" }, origin, config);
