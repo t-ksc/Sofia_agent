@@ -900,28 +900,65 @@ export class SofiaBrain {
 
     if (!result.ok) {
       const message = result.error?.message ?? "Tool execution failed";
+      const category = result.error?.category ?? "tool_error";
+      const outcome = result.outcome ?? (retrySafeCall ? "safe_to_retry" : "uncertain");
+      const recoveryFingerprint = createHash("sha256")
+        .update(JSON.stringify({ category, tool: call.tool, outcome, message: message.toLowerCase().replace(/\\s+/g, " ").slice(0, 240) }))
+        .digest("hex")
+        .slice(0, 16);
       logSofia("brain.tool.failed", {
         runId: this.runId,
         stepId: step.id,
         tool: step.call.tool,
-        outcome: result.outcome ?? (retrySafeCall ? "safe_to_retry" : "uncertain"),
+        outcome,
         error: message.slice(0, 500),
+      });
+      this.emit({
+        type: "brain.recovery.started",
+        stepId: step.id,
+        category,
+        recoveryStrategy: "classify_tool_failure",
+        recoveryOutcome: "started",
+        recoveryFingerprint,
       });
       if (call.tool.startsWith("browser.") && call.tool !== "browser.observe") {
         await this.observeBrowserAfterFailure({ ...step, call }, principalId, message);
       }
-      const definitive = result.outcome === "not_started" ||
-        result.outcome === "safe_to_retry" ||
-        result.outcome === "failed" ||
+      const definitive = outcome === "not_started" ||
+        outcome === "safe_to_retry" ||
+        outcome === "failed" ||
         retrySafeCall;
-      if (result.outcome === "not_started" && isPolicyBlockedFailure(message)) {
+      if (category === "permission_error" || (outcome === "not_started" && isPolicyBlockedFailure(message))) {
+        this.emit({
+          type: "brain.recovery.stopped",
+          stepId: step.id,
+          category,
+          recoveryStrategy: "stop_permission_boundary",
+          recoveryOutcome: "stopped",
+          recoveryFingerprint,
+        });
         throw new Stop(userFacingBrainFailure(message));
       }
+      // An uncertain side effect is never replayed. Reconcile observable state
+      // first, then let the planner choose a genuinely different next step.
+      const recoveryStrategy = outcome === "uncertain"
+        ? "inspect_evidence_before_any_further_action"
+        : retrySafeCall || outcome === "safe_to_retry"
+          ? "switch_tool_after_bounded_read_retry"
+          : "choose_alternative_tool_or_replan";
+      this.emit({
+        type: "brain.recovery.replanned",
+        stepId: step.id,
+        category,
+        recoveryStrategy,
+        recoveryOutcome: "replanned",
+        recoveryFingerprint,
+      });
       throw new RecoverableFailure(
-        result.error?.category ?? "tool_error",
+        category,
         message,
         definitive,
-        result.outcome ?? (definitive ? "failed" : "uncertain"),
+        outcome,
       );
     }
 
