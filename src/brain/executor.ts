@@ -324,6 +324,7 @@ export class SofiaBrain {
   private projectMemoryLoaded = false;
   private readonly selectedSkillIds = new Set<string>();
   private activeSkillId?: string;
+  private pendingToolRecovery?: { fingerprint: string; strategy: string };
 
   constructor(
     private readonly dependencies: Dependencies,
@@ -892,6 +893,16 @@ export class SofiaBrain {
       type: result.ok ? "brain.tool.completed" : "brain.tool.failed",
       stepId: step.id,
     });
+    if (result.ok && this.pendingToolRecovery) {
+      this.emit({
+        type: "brain.recovery.completed",
+        stepId: step.id,
+        recoveryStrategy: this.pendingToolRecovery.strategy,
+        recoveryOutcome: "completed",
+        recoveryFingerprint: this.pendingToolRecovery.fingerprint,
+      });
+      this.pendingToolRecovery = undefined;
+    }
 
     this.emit({
       type: "brain.observation.created",
@@ -954,6 +965,7 @@ export class SofiaBrain {
         recoveryOutcome: "replanned",
         recoveryFingerprint,
       });
+      this.pendingToolRecovery = { fingerprint: recoveryFingerprint, strategy: recoveryStrategy };
       throw new RecoverableFailure(
         category,
         message,
