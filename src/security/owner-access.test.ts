@@ -93,3 +93,12 @@ test("only explicitly configured Telegram owner IDs receive owner identity", asy
   } as NodeJS.ProcessEnv);
   assert.deepEqual(principals, ["telegram:999", "telegram:888"]);
 });
+
+test("Discord allowlist users are not implicitly promoted to Sofia owners", async () => {
+  const { loadOwnerPrincipals } = await import("./owner-access.js");
+  const principals = loadOwnerPrincipals({
+    DISCORD_ALLOWED_USER_IDS: "111,222",
+    DISCORD_BOT_TOKEN: "configured",
+  } as NodeJS.ProcessEnv);
+  assert.deepEqual(principals, []);
+});
