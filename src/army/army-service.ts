@@ -63,6 +63,7 @@ function validateAgent(agent: ArmyAgentDefinition, limits: ArmyLimits): ArmyAgen
   if (agent.modelRouteId !== undefined) requiredText(agent.modelRouteId, "Model route ID", 128);
   return {
     id, role, name, objective, capabilityLabels: labels,
+    ...(agent.dependsOnAgentIds !== undefined ? { dependsOnAgentIds: [...agent.dependsOnAgentIds] } : {}),
     ...(agent.modelRouteId ? { modelRouteId: agent.modelRouteId } : {}),
   };
 }
@@ -83,6 +84,30 @@ function validateDefinition(
   const ids = agents.map((agent) => agent.id);
   if (new Set(ids).size !== ids.length) throw new ArmyValidationError("Agent IDs must be unique within an army.");
   if (!ids.includes(value.commanderAgentId)) throw new ArmyValidationError("Commander must reference an agent in this army.");
+  const byId = new Map(agents.map((agent) => [agent.id, agent]));
+  for (const agent of agents) {
+    const dependencies = agent.dependsOnAgentIds ?? [];
+    if (!Array.isArray(dependencies) || dependencies.length > limits.maxAgentsPerArmy) {
+      throw new ArmyValidationError("Agent dependencies exceed the configured limit.");
+    }
+    if (new Set(dependencies).size !== dependencies.length || dependencies.includes(agent.id)) {
+      throw new ArmyValidationError("Agent dependencies must be unique and cannot include the agent itself.");
+    }
+    for (const dependencyId of dependencies) {
+      if (!byId.has(dependencyId)) throw new ArmyValidationError("Agent dependency " + dependencyId + " is not a member of this army.");
+    }
+  }
+  if ((byId.get(value.commanderAgentId)?.dependsOnAgentIds?.length ?? 0) > 0) {
+    throw new ArmyValidationError("The commander cannot depend on another agent.");
+  }
+  const completed = new Set<string>();
+  while (completed.size < agents.length) {
+    const ready = agents.find((agent) =>
+      !completed.has(agent.id) && (agent.dependsOnAgentIds ?? []).every((dependency) => completed.has(dependency))
+    );
+    if (!ready) throw new ArmyValidationError("Agent dependencies contain a cycle.");
+    completed.add(ready.id);
+  }
   if (!Array.isArray(value.childArmyIds) || value.childArmyIds.length > limits.maxChildrenPerArmy) {
     throw new ArmyValidationError("Army child references exceed the configured limit.");
   }
