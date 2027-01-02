@@ -431,6 +431,31 @@ test("fill and press fall back to the first visible enabled search box after a s
   assert.deepEqual(actions, ["fill-searchbox:__nichchaphxt", "press-searchbox:Enter"]);
 });
 
+test("ambiguous non-search fields are not filled or pressed by guessing", async () => {
+  const actions: string[] = [];
+  const locator: PlaywrightLocatorHandle = {
+    click: async () => { throw new Error("strict mode violation: locator resolved to 2 elements"); },
+    fill: async () => { throw new Error("strict mode violation: locator resolved to 2 elements"); },
+    press: async () => { throw new Error("strict mode violation: locator resolved to 2 elements"); },
+    isVisible: async () => true,
+    isEnabled: async () => true,
+    first: () => locator,
+    filter: () => locator,
+  };
+  const page = {
+    locator: () => locator,
+    getByRole: () => locator,
+    mouse: { wheel: async () => {} },
+  } as unknown as PlaywrightPageHandle;
+  const selector = "input[type='text']";
+  await assert.rejects(
+    fillWithFallback(page, { selector }, "wrong-field", (handle, target) => handle.locator(target.selector || "body")),
+    /strict mode violation/,
+  );
+  await assert.rejects(pressWithFallback(page, selector, "Enter"), /strict mode violation/);
+  assert.deepEqual(actions, []);
+});
+
 test("click recovery does not choose an arbitrary visible match after a strict mode violation", async () => {
   const clicks: string[] = [];
   const locator: PlaywrightLocatorHandle = {
