@@ -77,11 +77,42 @@ export class BrowserScreenshotStore {
     }
   }
 
+  private manifestFiles(runId: string): string[] {
+    if (!this.storageDir) return [];
+    try {
+      const value = JSON.parse(readFileSync(join(this.storageDir, this.key(runId) + ".json"), "utf8")) as unknown;
+      if (!Array.isArray(value)) return [];
+      return value
+        .map((item) => item && typeof item === "object" ? (item as { file?: unknown }).file : undefined)
+        .filter((file): file is string => typeof file === "string" && /^[a-f0-9]{64}\\.png$/.test(file));
+    } catch {
+      return [];
+    }
+  }
+
+  private removeFiles(files: string[]): void {
+    if (!this.storageDir) return;
+    for (const file of files) {
+      if (!/^[a-f0-9]{64}\\.png$/.test(file)) continue;
+      try { unlinkSync(join(this.storageDir, file)); } catch { /* best effort */ }
+    }
+  }
+
+  private removePersistedRun(runId: string): void {
+    if (!this.storageDir) return;
+    const files = this.manifestFiles(runId);
+    try { unlinkSync(join(this.storageDir, this.key(runId) + ".json")); } catch { /* best effort */ }
+    this.removeFiles(files);
+  }
+
   private persist(runId: string, entries: CapturedScreenshot[]): void {
     if (!this.storageDir) return;
     const key = this.key(runId);
+    const previousFiles = this.manifestFiles(runId);
     const manifest = entries.slice(-5).map((item) => {
-      const file = createHash("sha256").update(key + ":" + item.capturedAt + ":" + item.bytes.length).digest("hex") + ".png";
+      const file = createHash("sha256")
+        .update(key + ":" + item.capturedAt + ":" + (item.principalId ?? "") + ":" + item.bytes.toString("base64"))
+        .digest("hex") + ".png";
       const target = join(this.storageDir!, file);
       if (!existsSync(target)) {
         const temporary = target + ".tmp";
@@ -94,6 +125,8 @@ export class BrowserScreenshotStore {
     const temporary = target + ".tmp";
     writeFileSync(temporary, JSON.stringify(manifest), { mode: 0o600 });
     renameSync(temporary, target);
+    const retainedFiles = new Set(manifest.map((item) => item.file));
+    this.removeFiles(previousFiles.filter((file) => !retainedFiles.has(file)));
   }
 
   captureFromToolResult(runId: string, principalId: string | undefined, data: unknown): ScreenshotCaptureResult | undefined {
@@ -147,15 +180,11 @@ export class BrowserScreenshotStore {
         this.persist(runId, remaining);
       } else {
         this.latest.delete(runId);
-        if (this.storageDir) {
-          try { unlinkSync(join(this.storageDir, this.key(runId) + ".json")); } catch { /* best effort */ }
-        }
+        this.removePersistedRun(runId);
       }
     } else {
       this.latest.delete(runId);
-      if (this.storageDir) {
-        try { unlinkSync(join(this.storageDir, this.key(runId) + ".json")); } catch { /* best effort */ }
-      }
+      this.removePersistedRun(runId);
     }
     return visible;
   }
@@ -168,9 +197,7 @@ export class BrowserScreenshotStore {
   clear(runId: string): void {
     this.latest.delete(runId);
     this.loaded.delete(runId);
-    if (this.storageDir) {
-      try { unlinkSync(join(this.storageDir, this.key(runId) + ".json")); } catch { /* best effort */ }
-    }
+    this.removePersistedRun(runId);
   }
 }
 
