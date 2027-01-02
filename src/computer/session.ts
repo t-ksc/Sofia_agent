@@ -341,7 +341,10 @@ export class LiveComputerSession {
           );
         }
       }
-      if (this.status === "running") this.status = "completed";
+      if (this.status === "running") {
+        this.status = "failed";
+        this.lastMessage = "Sofia ใช้งานครบจำนวนขั้นตอนที่กำหนดแล้ว แต่ยังไม่มีหลักฐานยืนยันว่าเป้าหมายสำเร็จค่ะ";
+      }
     } finally {
       await stopCast?.();
       this.metrics.log();
