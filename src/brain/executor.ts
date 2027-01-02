@@ -1964,6 +1964,13 @@ export class SofiaBrain {
               const effects = this.dependencies.tools.describe(step.call.tool)?.effects;
               return isIdempotentRetryableCall(step.call.tool, step.call.input, effects);
             },
+            // Parallelism is restricted to tools explicitly classified as read-only.
+            // Browser, shell, network, write, and destructive effects stay sequential.
+            canRunInParallel: (step) => {
+              const effects = this.dependencies.tools.describe(step.call.tool)?.effects;
+              return effects?.length === 1 && effects[0] === "read";
+            },
+            maxConcurrency: 4,
             execute: async (step) => {
               // All side effects remain inside Brain.executeStep -> ToolGateway.
               try {
