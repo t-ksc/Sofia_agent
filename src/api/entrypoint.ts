@@ -50,7 +50,7 @@ const chatApprovals = new ChatApprovalBroker({
   ...(Number.isSafeInteger(discordApprovalTimeoutMs) && discordApprovalTimeoutMs >= 1_000
     ? { timeoutMs: discordApprovalTimeoutMs }
     : {}),
-  autoApproveMode: ownerFullAccessEnabled() ? "owner" : process.env.SOFIA_BROWSER_AUTO_APPROVE,
+  autoApproveMode: ownerFullAccessEnabled() ? "owner" : (process.env.SOFIA_OWNER_AUTO_APPROVE ?? process.env.SOFIA_BROWSER_AUTO_APPROVE ?? "owner"),
   allowSensitiveAutoApprove: process.env.SOFIA_BROWSER_AUTO_APPROVE_SECRETS === "true",
   ownerPrincipals: [...ownerPrincipalsFromEnv(), ...loadOwnerPrincipals()],
   onDeliveryError: (platform) => console.error("Chat approval prompt delivery failed:", platform),
