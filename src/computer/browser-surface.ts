@@ -163,12 +163,12 @@ export class BrowserComputerSurface implements ComputerSurface {
         'button, a[href], input, textarea, select, [role="button"], [role="link"], [role="menuitem"], [role="option"], [role="tab"]'
       ));
       return nodes.slice(0, 100).flatMap((node) => {
-        const el = node as HTMLElement;
+        const el = node;
         const rect = el.getBoundingClientRect();
         const style = getComputedStyle(el);
         if (rect.width < 2 || rect.height < 2 || style.visibility === 'hidden' ||
             style.display === 'none' || Number(style.opacity) === 0) return [];
-        const input = el as HTMLInputElement;
+        const input = el;
         const name = (el.getAttribute('aria-label') || el.getAttribute('title') ||
           el.innerText || input.placeholder || input.value || '').trim().replace(/\\s+/g, ' ').slice(0, 160);
         const role = el.getAttribute('role') ||
@@ -184,12 +184,12 @@ export class BrowserComputerSurface implements ComputerSurface {
         return [{ tag: el.tagName.toLowerCase(), role, name, selector,
           x: Math.round(rect.x), y: Math.round(rect.y),
           width: Math.round(rect.width), height: Math.round(rect.height),
-          disabled: Boolean((el as HTMLButtonElement).disabled || el.getAttribute('aria-disabled') === 'true') }];
+          disabled: Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true') }];
       });
     })()`).catch(() => []);
     if (controls.length) {
-      tree += "\\nINTERACTIVE CONTROLS (visible viewport coordinates):\\n" +
-        controls.map((item) => JSON.stringify(item)).join("\\n");
+      tree += "\nINTERACTIVE CONTROLS (visible viewport coordinates):\n" +
+        controls.map((item) => JSON.stringify(item)).join("\n");
     }
     return { url: page.url(), title, tree: tree.slice(0, 12_000) };
   }
@@ -211,20 +211,42 @@ export class BrowserComputerSurface implements ComputerSurface {
       return;
     }
     if (action.type === "click") {
+      let semanticError: unknown;
       if (action.selector) {
-        await page.click(action.selector);
-        return;
+        try {
+          await page.click(action.selector);
+          return;
+        } catch (error) {
+          semanticError = error;
+        }
       }
       if (action.role && page.getByRole) {
-        await page.getByRole(action.role, action.name ? { name: action.name } : {}).click();
+        try {
+          await page.getByRole(action.role, action.name ? { name: action.name } : {}).click();
+          return;
+        } catch (error) {
+          semanticError = error;
+        }
+      }
+      if (action.name) {
+        try {
+          await page.locator('text=' + JSON.stringify(action.name)).click();
+          return;
+        } catch (error) {
+          semanticError = error;
+        }
+      }
+      if (typeof action.x === "number" && typeof action.y === "number") {
+        const point = scaleComputerCoordinates(
+          action.x, action.y,
+          this.frameWidth, this.frameHeight,
+          this.config.screen.width, this.config.screen.height,
+        );
+        await page.mouse.click(point.x, point.y, { button: action.button ?? "left" });
         return;
       }
-      const point = scaleComputerCoordinates(
-        action.x ?? 0, action.y ?? 0,
-        this.frameWidth, this.frameHeight,
-        this.config.screen.width, this.config.screen.height,
-      );
-      await page.mouse.click(point.x, point.y, { button: action.button ?? "left" });
+      if (semanticError instanceof Error) throw semanticError;
+      throw new Error("Click requires a selector, role/name, or screenshot coordinates.");
       return;
     }
     if (action.type === "type") {
@@ -270,7 +292,7 @@ export class BrowserComputerSurface implements ComputerSurface {
       // CDP encodes the screencast at maxWidth/maxHeight. deviceWidth and
       // deviceHeight describe the original viewport, not the encoded frame.
       // Keep the actual frame dimensions so click coordinates can be scaled.
-      const width = this.config.frameMaxWidth;
+      const width = Math.min(this.config.frameMaxWidth, this.config.screen.width);
       const height = Math.round(width * this.config.screen.height / this.config.screen.width);
       this.frameWidth = width;
       this.frameHeight = height;
