@@ -19,16 +19,76 @@ export interface SubagentCoordinatorOptions {
 }
 export type SubagentRuntimeFactory = (task: Readonly<SubagentTask>) => SubagentRuntime;
 
+const CONTEXT_KEY_PRIORITY = [
+  "task", "goal", "objective", "instructions", "constraints", "requirements",
+  "error", "failure", "summary", "result", "status", "evidence", "files",
+  "workspaceEvidence", "history", "logs", "output",
+];
+
+function compactValue(value: unknown, budget: number, depth = 0): unknown {
+  if (depth >= 7) return "[nested context omitted]";
+  if (value === null || typeof value === "boolean" || typeof value === "number") return value;
+  if (typeof value === "string") {
+    const maxChars = Math.max(24, Math.floor(budget * 0.55));
+    return value.length > maxChars ? value.slice(0, maxChars) + "…[truncated]" : value;
+  }
+  if (Array.isArray(value)) {
+    const items = value.slice(0, 20);
+    const childBudget = Math.max(24, Math.floor(budget / Math.max(1, items.length)));
+    const compacted = items.map((item) => compactValue(item, childBudget, depth + 1));
+    if (value.length > items.length) compacted.push(`[+${value.length - items.length} items omitted]`);
+    return compacted;
+  }
+  if (typeof value === "object" && value !== null) {
+    const entries = Object.entries(value as Record<string, unknown>);
+    const priority = (key: string) => {
+      const index = CONTEXT_KEY_PRIORITY.indexOf(key);
+      return index < 0 ? CONTEXT_KEY_PRIORITY.length : index;
+    };
+    entries.sort((a, b) => priority(a[0]) - priority(b[0]));
+    const selected = entries.slice(0, 40);
+    const childBudget = Math.max(24, Math.floor((budget - 64) / Math.max(1, selected.length)));
+    const result: Record<string, unknown> = {};
+    for (const [key, child] of selected) {
+      result[key] = compactValue(child, childBudget, depth + 1);
+    }
+    if (entries.length > selected.length) result._omittedKeys = entries.length - selected.length;
+    return result;
+  }
+  return String(value);
+}
+
 function cloneBoundedContext(context: Record<string, unknown> | undefined, maxBytes: number): Record<string, unknown> {
   if (context === undefined) return {};
   let serialized: string;
   try { serialized = JSON.stringify(context); }
   catch { throw new Error("Subagent context must be JSON-serializable"); }
   if (typeof serialized !== "string") throw new Error("Subagent context must be JSON-serializable");
-  if (Buffer.byteLength(serialized, "utf8") > maxBytes) throw new Error("Subagent context exceeds configured size limit");
-  const cloned: unknown = JSON.parse(serialized);
-  if (!cloned || typeof cloned !== "object" || Array.isArray(cloned)) throw new Error("Subagent context must be a JSON object");
-  return cloned as Record<string, unknown>;
+  if (Buffer.byteLength(serialized, "utf8") <= maxBytes) {
+    return JSON.parse(serialized) as Record<string, unknown>;
+  }
+
+  // Compact progressively until the UTF-8 byte limit is met. Keep task/goal/error
+  // fields ahead of bulky logs, history and tool output; never pass malformed JSON.
+  for (let budget = Math.floor(maxBytes * 0.7); budget >= 128; budget = Math.floor(budget * 0.7)) {
+    const compacted = compactValue(context, budget);
+    const candidate = JSON.stringify({
+      ...((compacted && typeof compacted === "object" && !Array.isArray(compacted))
+        ? compacted as Record<string, unknown>
+        : { value: compacted }),
+      _contextCompacted: true,
+    });
+    if (Buffer.byteLength(candidate, "utf8") <= maxBytes) {
+      return JSON.parse(candidate) as Record<string, unknown>;
+    }
+  }
+
+  const fallback = JSON.stringify({
+    _contextCompacted: true,
+    _contextTruncated: true,
+    summary: "Context exceeded the subagent size budget; non-essential details were omitted.",
+  });
+  return JSON.parse(fallback) as Record<string, unknown>;
 }
 
 /**
