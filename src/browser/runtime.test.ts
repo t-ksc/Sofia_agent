@@ -459,3 +459,42 @@ test("click fallback uses the first visible enabled match after a strict mode vi
   await clickWithFallback(page, { selector: 'input[name="btnK"]' }, (handle, target) => handle.locator(target.selector || "body"));
   assert.deepEqual(clicks, ["visible"]);
 });
+
+
+test("click recovery never force-clicks or presses Enter after a non-submit target fails", async () => {
+  const actions: string[] = [];
+  const locator: PlaywrightLocatorHandle = {
+    click: async (options?: Record<string, unknown>) => {
+      actions.push(options?.force === true ? "force-click" : "click");
+      throw new Error("element is covered by another element");
+    },
+    fill: async () => {},
+    press: async () => { actions.push("enter"); },
+  };
+  const page = {
+    locator: () => locator,
+    mouse: { wheel: async () => {} },
+  } as unknown as PlaywrightPageHandle;
+
+  await assert.rejects(
+    () => clickWithFallback(page, { selector: "#menu-item" }, (handle, target) => handle.locator(target.selector || "body")),
+    /covered by another element/,
+  );
+  assert.deepEqual(actions, ["click"]);
+});
+
+test("click recovery uses Enter only for a submit-like target after click failure", async () => {
+  const actions: string[] = [];
+  const locator: PlaywrightLocatorHandle = {
+    click: async () => { throw new Error("element is covered by another element"); },
+    fill: async () => {},
+    press: async (key: string) => { actions.push("press:" + key); },
+  };
+  const page = {
+    locator: () => locator,
+    mouse: { wheel: async () => {} },
+  } as unknown as PlaywrightPageHandle;
+
+  await clickWithFallback(page, { selector: "button[type='submit']" }, (handle, target) => handle.locator(target.selector || "body"));
+  assert.deepEqual(actions, ["press:Enter"]);
+});
