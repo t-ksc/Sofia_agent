@@ -1823,3 +1823,51 @@ test("Brain observes the page after a browser tool failure and does not repeat t
 });
 
 
+
+
+test("Brain emits a stopped recovery event and never replans across a permission boundary", async () => {
+  const tools = makeTools();
+  const events: Array<{ type: string; recoveryStrategy?: string; recoveryOutcome?: string }> = [];
+  let executions = 0;
+  let replans = 0;
+  tools.listTools = () => [
+    { name: "browser.goto", description: "Navigate", effects: ["browser", "read"] as const },
+  ];
+  tools.describe = (name) => name === "browser.goto" ? { effects: ["browser", "read"] } : undefined;
+  tools.execute = async () => {
+    executions += 1;
+    return {
+      ok: false,
+      outcome: "not_started",
+      data: null,
+      evidenceId: "permission-denied",
+      error: { category: "permission_error", message: "Permission denied by the target service." },
+    };
+  };
+  const brain = createSofiaBrain({
+    dependencies: {
+      reasoner: makeReasoner((request) => {
+        if ((JSON.parse(request) as { phase?: string }).phase === "replan") replans += 1;
+      }),
+      tools,
+      allowShell: false,
+      allowNetwork: false,
+      onEvent: (event) => events.push(event),
+      onRunSnapshot() {},
+    },
+    limits: { maxSteps: 4, maxToolCalls: 8, maxReplans: 3, maxModelCalls: 6, maxTokens: 1000, maxContextTokens: 500, maxOutputTokens: 100, timeoutMs: 5000 },
+  });
+  const report = await brain.run({
+    task: "Open the protected page",
+    plan: {
+      strategy: "initial",
+      reason: "Open the requested page.",
+      steps: [{ id: "open-protected", objective: "Open page", dependencies: [], call: { tool: "browser.goto", input: { pageId: "page-1", url: "https://example.com/protected" } } }],
+    },
+  });
+  assert.equal(executions, 1);
+  assert.equal(replans, 0);
+  assert.equal(report.completed, false);
+  assert.ok(events.some((event) => event.type === "brain.recovery.started" && event.recoveryOutcome === "started"));
+  assert.ok(events.some((event) => event.type === "brain.recovery.stopped" && event.recoveryStrategy === "stop_permission_boundary"));
+});
