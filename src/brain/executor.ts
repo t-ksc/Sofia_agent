@@ -850,7 +850,12 @@ export class SofiaBrain {
         if (confirmed) result = confirmed;
       }
       if (result && !result.ok && (call.tool === "browser.click" || call.tool === "browser.search" || isSearchSubmitBrowserCall(call.tool, call.input))) {
-        const confirmed = await this.confirmBrowserActionAfterTimeout({ ...step, call }, principalId, result.error?.message ?? "");
+        const confirmed = await this.confirmBrowserActionAfterTimeout(
+          { ...step, call },
+          principalId,
+          result.error?.message ?? "",
+          result.outcome,
+        );
         if (confirmed) result = confirmed;
       }
 
@@ -1000,8 +1005,10 @@ export class SofiaBrain {
     step: ExecutionPlan["steps"][number],
     principalId: string | undefined,
     failureMessage: string,
+    outcome?: ToolResult["outcome"],
   ): Promise<ToolResult | undefined> {
-    if (!/timed?\s*out|timeout/i.test(failureMessage)) return undefined;
+    // Gateways can report an uncertain side effect without calling it a timeout.
+    if (outcome !== "uncertain" && !/timed?\s*out|timeout/i.test(failureMessage)) return undefined;
     if (isHighRiskBrowserCall(step.call.tool, step.call.input)) return undefined;
     try {
       const pageId = step.call.input.pageId ?? step.call.input.page_id;
