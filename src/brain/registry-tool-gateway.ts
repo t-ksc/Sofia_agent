@@ -15,6 +15,8 @@ import { RuntimeCheckpointManager, type CheckpointManager } from "./checkpoint.j
 import { browserScreenshotStore, redactScreenshotPayload } from "../browser/screenshot-store.js";
 import { isAmbiguousToolFailure, isIdempotentRetryableCall } from "./tool-retry.js";
 import { logSofia } from "./runtime-log.js";
+import { redactEnvSecretsDeep } from "../security/env-redact.js";
+import { isIrreversibleAction, isOwnerPrincipal, isSideEffectingTool, loadOwnerAccessConfig, ownerFullAccessEnabled, type OwnerAccessConfig } from "../security/owner-access.js";
 
 function digest(value:string){return createHash("sha256").update(value).digest("hex");}
 function deepFreeze<T>(value:T):T {
@@ -36,6 +38,7 @@ export class RegistryToolGateway implements ToolGateway {
     checkpoints?:CheckpointManager,
     private readonly security:SecurityController=new SecurityController(),
     private readonly audit?:SecurityAuditSink,
+    private readonly ownerAccess:OwnerAccessConfig=loadOwnerAccessConfig(),
   ){this.checkpoints=checkpoints??new RuntimeCheckpointManager(dependencies.runtime);}
   listTools(){return this.dependencies.tools.list().map((tool)=>({name:tool.name,description:tool.description,effects:effectiveToolEffects(tool.name,tool.effects),inputSchema:tool.inputSchema}));}
   describe(name:string){
@@ -66,6 +69,9 @@ export class RegistryToolGateway implements ToolGateway {
     const permission=toolPermission(this.policy,call.tool,descriptor.effects);
     const canonicalPermission=canonicalName===call.tool?permission:toolPermission(this.policy,canonicalName,descriptor.effects);
     if(permission.allow===false||canonicalPermission.allow===false)return{ok:false,outcome:"not_started",data:null,evidenceId,error:{category:"permission_error",message:`Tool execution is disabled by policy: ${call.tool}`}};
+    if(this.ownerAccess.enforceOwnerGating && isSideEffectingTool(canonicalName, descriptor.effects) && !isOwnerPrincipal(context.principalId, this.ownerAccess.ownerPrincipals)){
+      return{ok:false,outcome:"not_started",data:null,evidenceId,error:{category:"permission_error",message:"Only the owner can run side-effecting tools. Other users get read-only web answers."}};
+    }
     let assessment: ReturnType<typeof assessAction>;
     try {
       assessment=assessAction({runId:context.runId,principalId:context.principalId,toolName:call.tool,input:input,effects:descriptor.effects},this.policy.blockedPaths,this.policy.allowedHosts,this.policy.browserAllowedHosts??[]);
@@ -117,10 +123,16 @@ export class RegistryToolGateway implements ToolGateway {
       && descriptor.effects.length === 1
       && descriptor.effects[0] === "shell"
       && ["typecheck", "test", "build"].includes(String(input.kind));
-    const requiresApproval = permission.requireApproval === true
-      || canonicalPermission.requireApproval === true
-      || (assessment.requireApproval && !(scopedWorkspaceWrite && assessment.risk === "medium") && !scopedBrowserRead && !scopedProjectVerification)
-      || descriptor.effects.some((effect) => (effect === "shell" && !scopedProjectVerification) || effect === "destructive" || (effect === "browser" && !scopedBrowserRead));
+    const ownerPrincipal = isOwnerPrincipal(context.principalId, this.ownerAccess.ownerPrincipals);
+    const irreversible = isIrreversibleAction(canonicalName, input as Record<string, unknown>);
+    const ownerAutonomous = (this.ownerAccess.ownerFullAccess || ownerFullAccessEnabled()) && ownerPrincipal && !irreversible;
+    const requiresApproval = irreversible
+      || (!ownerAutonomous && (
+        permission.requireApproval === true
+        || canonicalPermission.requireApproval === true
+        || (assessment.requireApproval && !(scopedWorkspaceWrite && assessment.risk === "medium") && !scopedBrowserRead && !scopedProjectVerification)
+        || descriptor.effects.some((effect) => (effect === "shell" && !scopedProjectVerification) || effect === "destructive" || (effect === "browser" && !scopedBrowserRead))
+      ));
     const capabilitySecret=this.policy.capabilitySecret;
     const capability=capabilitySecret?issueCapability({principalId:context.principalId??"anonymous",runId:context.runId,tool:call.tool,effects:descriptor.effects,risk:assessment.risk},capabilitySecret):undefined;
     if(capabilitySecret && capability && !verifyCapability(capability,{principalId:context.principalId??"anonymous",runId:context.runId,tool:call.tool,effects:descriptor.effects,risk:assessment.risk},capabilitySecret)) return{ok:false,outcome:"not_started",data:null,evidenceId,error:{category:"permission_error",message:"Capability verification failed."}};
@@ -162,7 +174,7 @@ export class RegistryToolGateway implements ToolGateway {
         const captured = browserScreenshotStore.captureFromToolResult(context.runId, context.principalId, data);
         data = captured ?? redactScreenshotPayload(data);
       }
-      const safeData = redactSecrets(data);
+      const safeData = redactEnvSecretsDeep(redactSecrets(data));
       await this.audit?.record({id:randomUUID(),at:new Date().toISOString(),runId:context.runId,principalId:context.principalId,toolName:call.tool,actionHash:assessment.actionHash,risk:assessment.risk,decision:"completed",input:redactSecrets(input),result:safeData});
       return{ok:true,outcome:"completed",data:safeData,evidenceId};
     }catch(error){

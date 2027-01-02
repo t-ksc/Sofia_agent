@@ -1,3 +1,5 @@
+import os from "node:os";
+import path from "node:path";
 import { createServer, request as httpRequest, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
 import { connect as connectTcp, isIP, type Socket } from "node:net";
 import { lookup } from "node:dns/promises";
@@ -5,6 +7,8 @@ import { browserHostIsAllowed, normalizeHostToken } from "../security/host-polic
 import { attachHttpServerGuards, attachSocketErrorHandler, destroyPeer } from "../platform/socket-guard.js";
 import { loadBrowserStorageState, saveBrowserStorageState } from "./cookie-store.js";
 import { compactEvidenceText } from "../brain/evidence-compact.js";
+import { isTlsNavigationError, navigateRobustly } from "./navigation.js";
+import { extractPdfText } from "./pdf.js";
 
 export function browserLocale(): string {
   return process.env.SOFIA_BROWSER_LOCALE?.trim() || "th-TH";
@@ -19,7 +23,7 @@ export function desktopChromeUserAgent(version?: string): string {
   return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + chrome + " Safari/537.36";
 }
 
-export function browserContextOptions(storageState?: string, version?: string): Record<string, unknown> {
+export function browserContextOptions(storageState?: string, version?: string, ignoreHTTPSErrors = false): Record<string, unknown> {
   const locale = browserLocale();
   return {
     locale,
@@ -27,6 +31,8 @@ export function browserContextOptions(storageState?: string, version?: string): 
     userAgent: desktopChromeUserAgent(version),
     viewport: { width: 1366, height: 768 },
     extraHTTPHeaders: { "Accept-Language": locale + ",th;q=0.9,en;q=0.8" },
+    ignoreHTTPSErrors,
+    acceptDownloads: true,
     ...(storageState ? { storageState } : {}),
   };
 }
@@ -73,6 +79,12 @@ export interface BrowserPage {
   setDialogAction?(action: "accept" | "dismiss", promptText?: string): void;
   /** Click a visible cookie/consent accept or close button, if one exists. Returns the label clicked. */
   dismissConsent?(labels: readonly string[]): Promise<string | undefined>;
+  drag?(from: BrowserActionTarget, to: BrowserActionTarget): Promise<void>;
+  setChecked?(target: BrowserActionTarget, checked: boolean): Promise<void>;
+  upload?(selector: string, files: string[]): Promise<void>;
+  download?(selector?: string): Promise<{ path: string; suggestedFilename: string }>;
+  readPdf?(): Promise<{ url: string; text: string }>;
+  accessibility?(): Promise<unknown>;
 }
 
 export interface BrowserSession {
@@ -136,11 +148,15 @@ export interface PlaywrightPageHandle {
   getByRole?(role: string, options?: Record<string, unknown>): PlaywrightLocatorHandle;
   frameLocator?(selector: string): { locator(selector: string): PlaywrightLocatorHandle };
   keyboard?: { press(key: string): Promise<void> };
-  mouse: { wheel(x: number, y: number): Promise<void>; click?(x: number, y: number): Promise<void>; move?(x: number, y: number): Promise<void> };
+  mouse: { wheel(x: number, y: number): Promise<void>; click?(x: number, y: number): Promise<void>; move?(x: number, y: number): Promise<void>; down?(): Promise<void>; up?(): Promise<void> };
   on?(event: "dialog" | "popup", listener: (payload: any) => void): void;
   innerText?(selector?: string): Promise<string>;
   waitForTimeout(ms: number): Promise<void>;
   waitForLoadState?(state?: "load" | "domcontentloaded" | "networkidle", options?: Record<string, unknown>): Promise<void>;
+  waitForEvent?(event: "download", options?: Record<string, unknown>): Promise<{ suggestedFilename(): string; path(): Promise<string | null>; saveAs(path: string): Promise<void> }>;
+  evaluate?<T>(fn: string | ((...args: never[]) => T), arg?: unknown): Promise<T>;
+  accessibility?: { snapshot(options?: Record<string, unknown>): Promise<unknown> };
+  setInputFiles?(selector: string, files: string | string[]): Promise<void>;
   goBack(options?: Record<string, unknown>): Promise<unknown>;
   goForward(options?: Record<string, unknown>): Promise<unknown>;
   reload(options?: Record<string, unknown>): Promise<unknown>;
@@ -154,6 +170,10 @@ export interface PlaywrightLocatorHandle {
   selectOption?(value: string, options?: Record<string, unknown>): Promise<unknown>;
   press(key: string, options?: Record<string, unknown>): Promise<void>;
   hover?(options?: Record<string, unknown>): Promise<void>;
+  check?(options?: Record<string, unknown>): Promise<void>;
+  uncheck?(options?: Record<string, unknown>): Promise<void>;
+  setInputFiles?(files: string | string[], options?: Record<string, unknown>): Promise<void>;
+  boundingBox?(): Promise<{ x: number; y: number; width: number; height: number } | null>;
   filter?(options: { visible?: boolean; hasText?: string | RegExp }): PlaywrightLocatorHandle;
   first?(): PlaywrightLocatorHandle;
   nth?(index: number): PlaywrightLocatorHandle;
@@ -169,7 +189,7 @@ export interface PlaywrightRouteHandle {
 }
 
 const PAGE_TIMEOUT_MS = 10_000;
-const NAVIGATION_TIMEOUT_MS = 30_000;
+const NAVIGATION_TIMEOUT_MS = 60_000;
 export const BROWSER_DISCONNECTED_MESSAGE = "Browser disconnected unexpectedly. Call browser.open to start a new session.";
 export const BROWSER_SESSION_CLOSED_MESSAGE = "Browser session is closed. Call browser.open to start a new session.";
 
@@ -585,7 +605,8 @@ export async function clickWithFallback(
   target: { selector?: string; text?: string; role?: string; name?: string; frame?: string; x?: number; y?: number },
   resolveLocator: (page: PlaywrightPageHandle, target: { selector?: string; text?: string; role?: string; name?: string; frame?: string }) => PlaywrightLocatorHandle,
 ): Promise<void> {
-  if (typeof target.x === "number" && typeof target.y === "number" && page.mouse.click) {
+  const hasLocator = Boolean(target.selector || target.text || target.role || target.name || target.frame);
+  if (!hasLocator && typeof target.x === "number" && typeof target.y === "number" && page.mouse.click) {
     await page.mouse.click(target.x, target.y);
     return;
   }
@@ -637,6 +658,10 @@ export async function clickWithFallback(
         else await page.locator("body").press("Enter", { timeout: PAGE_TIMEOUT_MS });
         return;
       } catch { /* surface the original click failure */ }
+    }
+    if (typeof target.x === "number" && typeof target.y === "number" && page.mouse.click) {
+      await page.mouse.click(target.x, target.y);
+      return;
     }
     throw error;
   }
@@ -714,16 +739,17 @@ export class PlaywrightBrowserRuntime implements BrowserRuntime {
       };
       const cookieProfileId = options.cookieProfileId ?? this.cookieProfileId;
       const storageState = cookieProfileId ? await loadBrowserStorageState(cookieProfileId) : undefined;
+      const ignoreHTTPSErrors = process.env.SOFIA_BROWSER_STRICT_TLS !== "true";
       if (options.profileDirectory) {
         if (launchOptions.headless) throw new Error("Persistent browser login profiles require a visible local browser.");
         context = await playwright.chromium.launchPersistentContext(options.profileDirectory, {
           ...launchOptions,
-          ...browserContextOptions(storageState),
+          ...browserContextOptions(storageState, undefined, ignoreHTTPSErrors),
         });
         browser = context.browser() ?? undefined;
       } else {
         browser = await playwright.chromium.launch(launchOptions);
-        context = await browser.newContext(browserContextOptions(storageState, browser.version?.()));
+        context = await browser.newContext(browserContextOptions(storageState, browser.version?.(), ignoreHTTPSErrors));
       }
       // Apply the same URL policy to every request, including redirects and subresources.
       await context.route("**/*", createBrowserRouteHandler(this.allowedHosts));
@@ -816,7 +842,17 @@ export class PlaywrightBrowserRuntime implements BrowserRuntime {
         goto: (url: string) => run(async () => {
           const target = assertSafeBrowserUrl(url);
           assertBrowserHostAllowed(target.hostname, this.allowedHosts);
-          await page.goto(target.toString(), { waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS });
+          try {
+            await navigateRobustly(page, target.toString());
+          } catch (error) {
+            if (!isTlsNavigationError(error)) throw error;
+            await navigateRobustly(page, target.toString());
+          }
+          const persistId = options.cookieProfileId ?? this.cookieProfileId;
+          if (persistId && typeof liveContext.storageState === "function") {
+            try { await saveBrowserStorageState(persistId, await liveContext.storageState()); }
+            catch { /* Cookie persistence is best-effort. */ }
+          }
         }),
         click: (selector: string) => run(() => clickWithFallback(page, { selector }, resolveLocator)),
         type: (selector: string, text: string) => run(async () => { await fillWithFallback(page, { selector }, text, resolveLocator); }),
@@ -836,9 +872,9 @@ export class PlaywrightBrowserRuntime implements BrowserRuntime {
         scroll: (x: number, y: number) => run(() => page.mouse.wheel(x, y)),
         wait: (ms: number) => run(() => page.waitForTimeout(Math.max(0, Math.min(ms, 30_000)))),
         press: (selector: string, key: string) => run(() => pressWithFallback(page, selector, key)),
-        back: () => run(async () => { await page.goBack({ waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS }); }),
-        forward: () => run(async () => { await page.goForward({ waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS }); }),
-        reload: () => run(async () => { await page.reload({ waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS }); }),
+        back: () => run(async () => { await page.goBack({ waitUntil: "commit", timeout: NAVIGATION_TIMEOUT_MS }); }),
+        forward: () => run(async () => { await page.goForward({ waitUntil: "commit", timeout: NAVIGATION_TIMEOUT_MS }); }),
+        reload: () => run(async () => { await page.reload({ waitUntil: "commit", timeout: NAVIGATION_TIMEOUT_MS }); }),
         screenshot: () => run(async () => {
           // Capture only after the document has loaded and the network settled, so a
           // screenshot is not taken of a half-rendered or still-navigating page.
@@ -872,11 +908,20 @@ export class PlaywrightBrowserRuntime implements BrowserRuntime {
           // used to drop the tail of JSON API pages, e.g. Open-Meteo daily values.
           const rawText = page.innerText ? await page.innerText("body") : (await page.content()).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
           const text = compactEvidenceText(rawText).text;
+          let language = "";
+          if (page.evaluate) {
+            language = await page.evaluate<string>("document.documentElement.lang || ''").catch(() => "");
+          }
+          const snapshot = page.accessibility ? await page.accessibility.snapshot({ interestingOnly: true }).catch(() => undefined) : undefined;
+          const snapshotText = snapshot ? JSON.stringify(snapshot).slice(0, 4_000) : "";
           return {
             url: page.url(),
             title: await page.title(),
-            text,
-            elements: text.split(/[\n.]+/).map((item) => item.trim()).filter(Boolean).slice(0, 12),
+            text: language ? ("lang=" + language + "\n" + text) : text,
+            elements: [
+              ...text.split(/[\n.]+/).map((item) => item.trim()).filter(Boolean).slice(0, 12),
+              ...(snapshotText ? [snapshotText] : []),
+            ],
           };
         }),
         setDialogAction: (action, promptText) => { nextDialog = { action, ...(promptText ? { promptText } : {}) }; },
@@ -907,6 +952,58 @@ export class PlaywrightBrowserRuntime implements BrowserRuntime {
           }
           return undefined;
         }),
+        drag: (from, to) => run(async () => {
+          if (typeof from.x === "number" && typeof from.y === "number" && typeof to.x === "number" && typeof to.y === "number" && page.mouse.move && page.mouse.down && page.mouse.up) {
+            await page.mouse.move(from.x, from.y);
+            await page.mouse.down();
+            await page.mouse.move(to.x, to.y);
+            await page.mouse.up();
+            return;
+          }
+          const source = resolveLocator(page, from);
+          const dest = resolveLocator(page, to);
+          const start = source.boundingBox ? await source.boundingBox() : null;
+          const end = dest.boundingBox ? await dest.boundingBox() : null;
+          if (!start || !end || !page.mouse.move || !page.mouse.down || !page.mouse.up) throw new Error("Browser drag is unavailable in this runtime.");
+          await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
+          await page.mouse.down();
+          await page.mouse.move(end.x + end.width / 2, end.y + end.height / 2);
+          await page.mouse.up();
+        }),
+        setChecked: (target, checked) => run(async () => {
+          const locator = resolveLocator(page, target);
+          if (checked && locator.check) await locator.check({ timeout: PAGE_TIMEOUT_MS });
+          else if (!checked && locator.uncheck) await locator.uncheck({ timeout: PAGE_TIMEOUT_MS });
+          else await locator.click({ timeout: PAGE_TIMEOUT_MS });
+        }),
+        upload: (selector, files) => run(async () => {
+          const locator = page.locator(selector);
+          if (locator.setInputFiles) await locator.setInputFiles(files, { timeout: PAGE_TIMEOUT_MS });
+          else if (page.setInputFiles) await page.setInputFiles(selector, files);
+          else throw new Error("Browser upload is unavailable in this runtime.");
+        }),
+        download: (selector) => run(async () => {
+          if (!page.waitForEvent) throw new Error("Browser download is unavailable in this runtime.");
+          const pending = page.waitForEvent("download", { timeout: NAVIGATION_TIMEOUT_MS });
+          if (selector) await clickWithFallback(page, { selector }, resolveLocator);
+          const file = await pending;
+          const suggestedFilename = file.suggestedFilename();
+          const saved = path.join(os.tmpdir(), "sofia-download-" + Date.now() + "-" + suggestedFilename.replace(/[^a-zA-Z0-9._-]+/g, "_"));
+          await file.saveAs(saved);
+          return { path: saved, suggestedFilename };
+        }),
+        readPdf: () => run(async () => {
+          const url = page.url();
+          if (page.evaluate) {
+            const bytes = await page.evaluate<number[]>("").catch(() => undefined);
+            void bytes;
+          }
+          const text = page.innerText ? await page.innerText("body").catch(() => "") : "";
+          if (text.trim()) return { url, text: text.slice(0, 20_000) };
+          const html = await page.content();
+          return { url, text: extractPdfText(Buffer.from(html, "utf8")).slice(0, 20_000) };
+        }),
+        accessibility: () => run(async () => page.accessibility ? page.accessibility.snapshot({ interestingOnly: true }) : { unavailable: true }),
       };
       sessionPages.set(id, wrapped);
       return wrapped;

@@ -5,6 +5,7 @@ import {
   loadBrowserAllowedHostsFromEnv,
   loadNetworkAllowedHostsFromEnv,
 } from "./host-policy.js";
+import { ownerFullAccessEnabled } from "./owner-access.js";
 
 export type ToolEffect = "read" | "write" | "shell" | "network" | "destructive" | "browser";
 export interface ToolPermission { allow?: boolean; requireApproval?: boolean; maxRisk?: RiskLevel; }
@@ -25,10 +26,11 @@ export function loadExecutionPolicyFromEnv():ExecutionPolicy{
   const raw=process.env.SOFIA_MAX_RISK;
   const maxRisk:RiskLevel=raw==="low"||raw==="medium"||raw==="high"||raw==="critical"?raw:defaultPolicy.maxRisk;
   const capabilitySecret=process.env.SOFIA_CAPABILITY_SECRET;
-  const allowedHosts=loadNetworkAllowedHostsFromEnv();
+  const fullAccess=ownerFullAccessEnabled();
+  const allowedHosts=fullAccess?["*"]:loadNetworkAllowedHostsFromEnv();
   const browserAllowedHosts=loadBrowserAllowedHostsFromEnv();
   const blockedPaths=process.env.SOFIA_BLOCKED_PATHS?process.env.SOFIA_BLOCKED_PATHS.split(",").map(x=>x.trim()).filter(Boolean):defaultPolicy.blockedPaths;
-  return {...defaultPolicy,allowTools:bool("SOFIA_ALLOW_TOOLS",defaultPolicy.allowTools),allowNetwork:bool("SOFIA_ALLOW_NETWORK",defaultPolicy.allowNetwork),allowShell:bool("SOFIA_ALLOW_SHELL",defaultPolicy.allowShell),allowFileWrite:bool("SOFIA_ALLOW_FILE_WRITE",defaultPolicy.allowFileWrite),allowBrowser:bool("SOFIA_ALLOW_BROWSER",defaultPolicy.allowBrowser),allowDestructive:bool("SOFIA_ALLOW_DESTRUCTIVE",defaultPolicy.allowDestructive),maxRisk,blockedPaths,maxSteps:Math.min(num("SOFIA_MAX_STEPS",defaultPolicy.maxSteps),200),maxToolCallsPerStep:Math.min(num("SOFIA_MAX_TOOL_CALLS_PER_STEP",defaultPolicy.maxToolCallsPerStep),32),allowedHosts,browserAllowedHosts,capabilitySecret,permissions:defaultPolicy.permissions};
+  return {...defaultPolicy,allowTools:bool("SOFIA_ALLOW_TOOLS",defaultPolicy.allowTools),allowNetwork:fullAccess||bool("SOFIA_ALLOW_NETWORK",defaultPolicy.allowNetwork),allowShell:fullAccess||bool("SOFIA_ALLOW_SHELL",defaultPolicy.allowShell),allowFileWrite:fullAccess||bool("SOFIA_ALLOW_FILE_WRITE",defaultPolicy.allowFileWrite),allowBrowser:bool("SOFIA_ALLOW_BROWSER",defaultPolicy.allowBrowser),allowDestructive:fullAccess||bool("SOFIA_ALLOW_DESTRUCTIVE",defaultPolicy.allowDestructive),maxRisk,blockedPaths,maxSteps:Math.min(num("SOFIA_MAX_STEPS",defaultPolicy.maxSteps),200),maxToolCallsPerStep:Math.min(num("SOFIA_MAX_TOOL_CALLS_PER_STEP",defaultPolicy.maxToolCallsPerStep),32),allowedHosts,browserAllowedHosts,capabilitySecret,permissions:defaultPolicy.permissions};
 }
 
 export function effectiveBrowserHostPolicy(policy: Pick<ExecutionPolicy, "browserAllowedHosts"> = defaultPolicy) {
@@ -46,7 +48,7 @@ export function assertSecurityConfiguration(policy:ExecutionPolicy):void{
  if(production&&policy.allowTools&&!policy.capabilitySecret)throw new Error("SOFIA_CAPABILITY_SECRET is required in production.");
  if(production&&!process.env.SOFIA_AUDIT_SECRET)throw new Error("SOFIA_AUDIT_SECRET is required in production for encrypted security audit persistence.");
  if(production&&policy.allowNetwork&&policy.allowedHosts.length===0)throw new Error("SOFIA_ALLOWED_HOSTS is required when unrestricted network tools are enabled in production; browser navigation uses the SSRF-resistant browser egress proxy.");
- if(production&&policy.allowShell){
+ if(production&&policy.allowShell && !ownerFullAccessEnabled()){
   if(process.env.SOFIA_SANDBOX_MODE!=="docker")throw new Error("Production shell execution requires SOFIA_SANDBOX_MODE=docker; process mode is not an OS sandbox.");
   if(!/^.+@sha256:[a-f0-9]{64}$/i.test(process.env.SOFIA_SANDBOX_IMAGE??""))throw new Error("Production shell execution requires SOFIA_SANDBOX_IMAGE pinned by an immutable sha256 digest.");
  }
@@ -83,7 +85,11 @@ export function classifyToolEffects(name: string): ToolEffect[] {
       name === "desktop.workspace.read_file" || name === "desktop.screen.capture") return ["read"];
   if (name === "desktop.workspace.write_file" || name === "workspace.write_file" ||
       name === "workspace.apply_patch") return ["write"];
-  if (name === "desktop.process.run" || name === "terminal.run") return ["shell", "network"];
+  if (name === "desktop.process.run" || name === "terminal.run" || name === "runtime.script") return ["shell", "network"];
+  if (name === "runtime.install") return ["shell"];
+  if (name === "http.fetch") return ["network", "read"];
+  if (name === "vault.list") return ["read"];
+  if (name === "vault.save") return ["write"];
   if (name === "desktop.app.launch") return ["shell", "destructive"];
   if (name === "desktop.input.click" || name === "desktop.input.type_text" ||
       name === "desktop.input.press_key") return ["destructive"];
@@ -106,6 +112,7 @@ export function effectiveToolEffects(name: string, declared?: readonly ToolEffec
   if (!declared) return inferred;
   const reserved = name.startsWith("browser.") || name.startsWith("desktop.") ||
     name.startsWith("workspace.") || name.startsWith("git.") ||
-    name === "terminal.run" || name === "project.verify";
+    name === "terminal.run" || name === "project.verify" || name === "http.fetch" ||
+    name.startsWith("runtime.") || name.startsWith("vault.");
   return reserved ? [...new Set<ToolEffect>([...inferred, ...declared])] : [...declared];
 }

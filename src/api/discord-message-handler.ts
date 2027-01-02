@@ -10,6 +10,8 @@ import {
 } from "../integrations/messaging/discord-approval.js";
 import type { ConversationMemoryService } from "../memory/service.js";
 import { conversationMemoryKey } from "../memory/conversation-key.js";
+import { handleVaultCommand } from "../security/vault.js";
+import { isOwnerPrincipal, loadOwnerPrincipals } from "../security/owner-access.js";
 
 export interface DiscordMessageHandlerOptions {
   jobRuntime: JobRuntime;
@@ -74,6 +76,31 @@ export function createDiscordMessageHandler(options: DiscordMessageHandlerOption
             : "This approval cannot be accepted. / ไม่สามารถใช้คำขอนุมัตินี้ได้";
         await options.sender.sendMessage(message.channelId, reply, undefined, message.componentCustomId ? undefined : message.id);
         return;
+      }
+      if (options.approvalBroker && "consumeOwnerText" in options.approvalBroker && typeof (options.approvalBroker as { consumeOwnerText?: unknown }).consumeOwnerText === "function") {
+        const consumed = (options.approvalBroker as { consumeOwnerText: (input: { platform: string; userId: string; channelId: string; principalId?: string; text: string }) => boolean }).consumeOwnerText({
+          platform: "discord",
+          userId: message.author.id,
+          channelId: message.channelId,
+          principalId,
+          text: message.content,
+        });
+        if (consumed) {
+          await options.sender.sendMessage(message.channelId, "ได้รับคำตอบแล้ว / Reply received. Sofia will continue.", undefined, message.id);
+          return;
+        }
+      }
+      if (isOwnerPrincipal(principalId, loadOwnerPrincipals())) {
+        try {
+          const vaultReply = await handleVaultCommand(principalId, message.content);
+          if (vaultReply) {
+            await options.sender.sendMessage(message.channelId, vaultReply, undefined, message.id);
+            return;
+          }
+        } catch (error) {
+          await options.sender.sendMessage(message.channelId, error instanceof Error ? error.message : "Vault command failed.", undefined, message.id);
+          return;
+        }
       }
       const command = message.content.trim().split(/\s+/, 1)[0] ?? "";
       const argument = message.content.trim().slice(command.length).trim();

@@ -3,6 +3,7 @@ import type { ApprovalHandler, ApprovalRequest } from "../../agent/approval.js";
 import type { JobRuntime } from "../../brain/job-runtime.js";
 import { redactSecrets } from "../../security/guard.js";
 import type { SecurityAuditSink } from "../../security/audit.js";
+import { isIrreversibleAction, ownerFullAccessEnabled } from "../../security/owner-access.js";
 
 export const READ_ONLY_BROWSER_TOOLS = new Set([
   "browser.open",
@@ -23,6 +24,10 @@ export const INTERACTIVE_BROWSER_TOOLS = new Set([
   "browser.hover",
   "browser.search",
   "browser.profile.revoke",
+  "browser.pdf",
+  "browser.ask",
+  "browser.otp",
+  "browser.vault.fill",
 ]);
 
 const APPROVAL_ID_PATTERN = /^[a-f0-9]{16,32}$/;
@@ -93,6 +98,16 @@ interface PendingApproval {
   timer: ReturnType<typeof setTimeout>;
 }
 
+interface PendingOwnerText {
+  principalId: string;
+  platform?: string;
+  userId?: string;
+  channelId?: string;
+  resolve: (text: string) => void;
+  reject: (error: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
 export function isInteractiveBrowserTool(toolName: string): boolean {
   if (INTERACTIVE_BROWSER_TOOLS.has(toolName)) return true;
   return toolName.startsWith("browser.") && !READ_ONLY_BROWSER_TOOLS.has(toolName);
@@ -156,6 +171,7 @@ export function formatChatApprovalMessage(request: ApprovalRequest, approvalId: 
  */
 export class ChatApprovalBroker {
   private readonly pending = new Map<string, PendingApproval>();
+  private readonly pendingText = new Map<string, PendingOwnerText>();
   private readonly used = new Set<string>();
   private readonly adapters = new Map<string, ChatApprovalAdapter>();
   private readonly targets = new Map<string, ChatRunTarget>();
@@ -176,7 +192,7 @@ export class ChatApprovalBroker {
     }
     this.timeoutMs = timeoutMs;
     this.now = options.now ?? Date.now;
-    this.autoApproveOwner = (options.autoApproveMode ?? "").trim().toLowerCase() === "owner";
+    this.autoApproveOwner = (options.autoApproveMode ?? "").trim().toLowerCase() === "owner" || ownerFullAccessEnabled();
     this.allowSensitiveAutoApprove = options.allowSensitiveAutoApprove === true;
     this.audit = options.audit;
     if (options.onApprovalWait) this.waitListeners.add(options.onApprovalWait);
@@ -313,7 +329,7 @@ export class ChatApprovalBroker {
 
   async requestApproval(request: ApprovalRequest): Promise<boolean> {
     if (this.closed) return false;
-    if (!isInteractiveBrowserTool(request.toolName) && !request.toolName.startsWith("browser.")) return false;
+    if (!isInteractiveBrowserTool(request.toolName) && !request.toolName.startsWith("browser.") && !isIrreversibleAction(request.toolName, request.input)) return false;
     if (!isInteractiveBrowserTool(request.toolName) && request.toolName.startsWith("browser.")) {
       // Read-only browser tools should not reach approval; if they do, owners may proceed.
     }
@@ -446,13 +462,62 @@ export class ChatApprovalBroker {
   shutdown(): void {
     this.closed = true;
     for (const pending of [...this.pending.values()]) this.settle(pending.id, false);
+    for (const pending of [...this.pendingText.values()]) {
+      clearTimeout(pending.timer);
+      pending.reject(new Error("Owner reply waiter shut down."));
+    }
+    this.pendingText.clear();
     this.targets.clear();
   }
 
   private canAutoApprove(request: ApprovalRequest, target: ChatRunTarget): boolean {
     if (!this.autoApproveOwner) return false;
-    if (isSensitiveBrowserAction(request) && !this.allowSensitiveAutoApprove) return false;
+    if (isIrreversibleAction(request.toolName, request.input)) return false;
+    if (isSensitiveBrowserAction(request) && !this.allowSensitiveAutoApprove && !ownerFullAccessEnabled()) return false;
     return this.owners.has(target.principalId) || this.owners.has(target.platform + ":" + target.userId);
+  }
+
+  async waitForOwnerText(input: { principalId?: string; prompt: string; runId?: string }): Promise<string> {
+    const principalId = input.principalId ?? "";
+    const target = [...this.targets.values()].find((item) => item.principalId === principalId)
+      ?? [...this.targets.values()].find((item) => item.principalId === principalId || (input.runId && item.brainRunId === input.runId));
+    if (target) {
+      const adapter = this.adapters.get(target.platform);
+      if (adapter) {
+        await adapter.sendApprovalPrompt({
+          target,
+          approvalId: "otp",
+          text: input.prompt + "\nReply in this chat with the code or answer. Sofia will not repeat secrets.",
+          buttons: [],
+        });
+      }
+    }
+    return await new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingText.delete(principalId);
+        reject(new Error("Owner reply timed out."));
+      }, this.timeoutMs);
+      timer.unref?.();
+      this.pendingText.set(principalId, {
+        principalId,
+        ...(target ? { platform: target.platform, userId: target.userId, channelId: target.channelId } : {}),
+        resolve,
+        reject,
+        timer,
+      });
+    });
+  }
+
+  consumeOwnerText(input: { platform: string; userId: string; channelId: string; principalId?: string; text: string }): boolean {
+    const pending = [...this.pendingText.values()].find((item) =>
+      (input.principalId && item.principalId === input.principalId) ||
+      (item.userId === input.userId && item.channelId === input.channelId),
+    );
+    if (!pending) return false;
+    this.pendingText.delete(pending.principalId);
+    clearTimeout(pending.timer);
+    pending.resolve(input.text);
+    return true;
   }
 
   private settle(approvalId: string, approved: boolean): void {

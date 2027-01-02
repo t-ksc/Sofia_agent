@@ -216,7 +216,9 @@ export function createBuiltinTools(): SofiaTool[] {
       async execute(input, { runtime }) {
         const command = String(input.command);
         const args = Array.isArray(input.args) ? input.args.map(String) : [];
-        return runtime.run(command, args);
+        const result = await runtime.run(command, args);
+        const { redactEnvSecrets } = await import("../security/env-redact.js");
+        return { ...result, stdout: redactEnvSecrets(result.stdout), stderr: redactEnvSecrets(result.stderr) };
       },
     },
   ];

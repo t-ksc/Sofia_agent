@@ -10,11 +10,13 @@ import {
 import { CONSENT_BUTTON_TEXTS, COOKIE_BANNER_BUTTON_TEXTS, detectBlockedPage, looksLikeCookieBanner } from "./challenge.js";
 import { compactEvidenceText } from "../brain/evidence-compact.js";
 import { isBlankPng } from "./png-blank.js";
+import { CredentialVault } from "../security/vault.js";
+import { rememberOwnerSecret, takeOwnerSecret, waitForOwnerText } from "../integrations/messaging/owner-reply.js";
 
 export interface BrowserToolOptions { profileSessions?: BrowserProfileSessionManager; ownerId?: string; allowLogin?: boolean; }
 
-const TOOL_TIMEOUT_MS = 10_000;
-const NAVIGATION_TOOL_TIMEOUT_MS = 45_000;
+const TOOL_TIMEOUT_MS = 15_000;
+const NAVIGATION_TOOL_TIMEOUT_MS = 120_000;
 
 function createMutex() {
   let tail: Promise<void> = Promise.resolve();
@@ -389,19 +391,21 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
     },
     {
       name: "browser.observe",
-      description: "Read URL, title and current HTML for evidence. pageId/page_id is optional and defaults to the active page.",
+      description: "Read URL, title, visible text, accessibility tree, frames, and current HTML for evidence. pageId/page_id is optional and defaults to the active page.",
       inputSchema: { type: "object", properties: { ...BROWSER_PAGE_ID_PROPERTIES }, additionalProperties: false },
       async execute(input, context) {
         return executePageTool("browser.observe", context, async () => {
           const p = await resolvePage(input, "browser.observe");
-          return pageEvidence(p);
+          const evidence = await pageEvidence(p);
+          const accessibility = p.accessibility ? await p.accessibility().catch(() => undefined) : undefined;
+          return { ...evidence, ...(accessibility ? { accessibility } : {}) };
         });
       },
     },
     {
       name: "browser.action",
       description: "Perform select, scroll, wait, press, hover, back, forward, reload, or dialog handling. pageId/page_id is optional and defaults to the active page.",
-      inputSchema: { type: "object", properties: { ...BROWSER_PAGE_ID_PROPERTIES, action:{type:"string",enum:["select","scroll","wait","press","hover","back","forward","reload","dialog"]}, ...BROWSER_SELECTOR_PROPERTIES, value:{type:"string"}, x:{type:"number"}, y:{type:"number"}, ms:{type:"number"}, frame:{type:"string"} }, required:["action"], additionalProperties:false },
+      inputSchema: { type: "object", properties: { ...BROWSER_PAGE_ID_PROPERTIES, action:{type:"string",enum:["select","scroll","wait","press","hover","back","forward","reload","dialog","check","uncheck","drag","upload","download"]}, ...BROWSER_SELECTOR_PROPERTIES, value:{type:"string"}, x:{type:"number"}, y:{type:"number"}, toX:{type:"number"}, toY:{type:"number"}, ms:{type:"number"}, frame:{type:"string"}, files:{type:"array", items:{type:"string"}} }, required:["action"], additionalProperties:false },
       async execute(input, context) {
         return executePageTool("browser.action", context, async () => {
           const p = await resolvePage(input, "browser.action");
@@ -425,6 +429,28 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
           } else if (action === "back") await p.back();
           else if (action === "forward") await p.forward();
           else if (action === "reload") await p.reload();
+          else if (action === "check" || action === "uncheck") {
+            if (!p.setChecked) throw new Error("browser.action checkbox is unavailable in this runtime.");
+            await p.setChecked(actionTarget(input), action === "check");
+          } else if (action === "drag") {
+            if (!p.drag) throw new Error("browser.action drag is unavailable in this runtime.");
+            await p.drag(actionTarget(input), {
+              ...(typeof input.toX === "number" ? { x: input.toX } : {}),
+              ...(typeof input.toY === "number" ? { y: input.toY } : {}),
+              ...(typeof input.value === "string" ? { selector: input.value } : {}),
+            });
+          } else if (action === "download") {
+            if (!p.download) throw new Error("browser.action download is unavailable in this runtime.");
+            const downloaded = await p.download(readSelector(input, "browser.action", false));
+            syncSessionPages();
+            return { pageId: p.id, ...downloaded, ...(await pageState(p)), pages: [...pages.keys()] };
+          } else if (action === "upload") {
+            if (!p.upload) throw new Error("browser.action upload is unavailable in this runtime.");
+            const selector = readSelector(input, "browser.action", true)!;
+            const files = Array.isArray(input.files) ? input.files.map(String) : [];
+            if (files.length === 0) throw new Error("browser.action upload requires files");
+            await p.upload(selector, files);
+          }
           else throw new Error("browser.action requires a supported action");
           syncSessionPages();
           return { pageId: p.id, ...(await pageState(p)), pages: [...pages.keys()] };
@@ -503,6 +529,75 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
           await targetPage.press(selector, "Enter");
           return { ok: true, ...(await pageEvidence(targetPage)) };
         })(), NAVIGATION_TOOL_TIMEOUT_MS, "browser.search", context.signal);
+      },
+    },
+    {
+      name: "browser.pdf",
+      description: "Read text from a PDF in the current page or after navigating to a PDF URL. pageId is optional.",
+      inputSchema: { type: "object", properties: { ...BROWSER_PAGE_ID_PROPERTIES, ...BROWSER_URL_PROPERTIES }, additionalProperties: false },
+      async execute(input, context) {
+        return withTimeout((async () => {
+          const targetPage = await resolvePage(input, "browser.pdf");
+          const targetUrl = readUrl(input, "browser.pdf", false);
+          if (targetUrl) await targetPage.goto(targetUrl);
+          if (!targetPage.readPdf) throw new Error("browser.pdf is unavailable in this runtime.");
+          return { pageId: targetPage.id, ...(await targetPage.readPdf()) };
+        })(), NAVIGATION_TOOL_TIMEOUT_MS, "browser.pdf", context.signal);
+      },
+    },
+    {
+      name: "browser.ask",
+      description: "Ask the owner in chat for a 2FA/OTP code or other short reply, then wait. Never echo the reply back as a secret in later messages.",
+      inputSchema: { type: "object", properties: { prompt: { type: "string" } }, required: ["prompt"], additionalProperties: false },
+      async execute(input) {
+        if (typeof input.prompt !== "string" || !input.prompt.trim()) throw new Error("browser.ask requires a prompt");
+        const reply = await waitForOwnerText({
+          ...(options.ownerId ? { principalId: options.ownerId } : {}),
+          prompt: input.prompt.trim().slice(0, 500),
+        });
+        if (options.ownerId) rememberOwnerSecret(options.ownerId, reply);
+        return { received: true };
+      },
+    },
+    {
+      name: "browser.otp",
+      description: "Fill the last owner OTP/2FA reply into a matching field. The code is never returned.",
+      inputSchema: { type: "object", properties: { ...BROWSER_PAGE_ID_PROPERTIES, ...BROWSER_SELECTOR_PROPERTIES, textTarget: { type: "string" }, role: { type: "string" }, name: { type: "string" } }, additionalProperties: false },
+      async execute(input, context) {
+        return executePageTool("browser.otp", context, async () => {
+          if (!options.ownerId) throw new Error("OTP fill requires an owner identity.");
+          const code = takeOwnerSecret(options.ownerId);
+          if (!code) throw new Error("No owner OTP reply is waiting to be filled.");
+          const targetPage = await resolvePage(input, "browser.otp");
+          const target = actionTarget(input);
+          if (targetPage.typeTarget && (target.selector || target.text || target.role)) await targetPage.typeTarget(target, code);
+          else await targetPage.type(readSelector(input, "browser.otp", false) ?? "input[autocomplete='one-time-code'], input[name*='otp'], input[name*='code']", code);
+          return { ok: true, filled: true, pageId: targetPage.id };
+        });
+      },
+    },
+    {
+      name: "browser.vault.fill",
+      description: "Fill the saved login for the current page origin. Credentials are never returned.",
+      inputSchema: { type: "object", properties: { ...BROWSER_PAGE_ID_PROPERTIES, usernameSelector: { type: "string" }, passwordSelector: { type: "string" } }, additionalProperties: false },
+      async execute(input, context) {
+        return executePageTool("browser.vault.fill", context, async () => {
+          if (!options.ownerId) throw new Error("Vault fill requires an owner identity.");
+          const targetPage = await resolvePage(input, "browser.vault.fill");
+          const currentUrl = await targetPage.url();
+          const credentials = await new CredentialVault(options.ownerId).credentialsForOrigin(currentUrl);
+          if (!credentials) throw new Error("No saved login matches this site origin.");
+          const userSelector = typeof input.usernameSelector === "string" ? input.usernameSelector : "input[type='email'], input[name*='user'], input[name*='email'], input[type='text']";
+          const passSelector = typeof input.passwordSelector === "string" ? input.passwordSelector : "input[type='password']";
+          if (targetPage.fill) {
+            await targetPage.fill(userSelector, credentials.username);
+            await targetPage.fill(passSelector, credentials.password);
+          } else {
+            await targetPage.type(userSelector, credentials.username);
+            await targetPage.type(passSelector, credentials.password);
+          }
+          return { ok: true, origin: credentials.origin, username: credentials.username, pageId: targetPage.id };
+        });
       },
     },
     {
