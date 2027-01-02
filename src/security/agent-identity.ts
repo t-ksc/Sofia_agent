@@ -1,9 +1,11 @@
 import {
   createHash,
   generateKeyPairSync,
+  randomBytes,
   sign as cryptoSign,
   verify as cryptoVerify,
   type KeyObject,
+  createPublicKey,
 } from "node:crypto";
 
 export interface AgentIdentity {
@@ -40,7 +42,7 @@ function fingerprint(publicKey: string): string {
 }
 
 function publicKeyObject(value: string): KeyObject {
-  return (awaitlessCreatePublicKey)(value);
+  return createPublicKey(value);
 }
 
 // Kept as a direct import alias so all key parsing is centralized.
