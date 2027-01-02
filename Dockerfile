@@ -31,7 +31,8 @@ ENV SOFIA_WHISPER_CLI=/opt/whisper/whisper-cli
 
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund \
- && ln -sf "$(node -e 'process.stdout.write(require(\"playwright\").chromium.executablePath())')" /usr/local/bin/chromium
+ && PLAYWRIGHT_CHROMIUM="$(node -p 'require("playwright").chromium.executablePath()')" \
+ && ln -sf "$PLAYWRIGHT_CHROMIUM" /usr/local/bin/chromium
 
 COPY . .
 RUN npm run build \
