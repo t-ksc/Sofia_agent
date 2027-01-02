@@ -233,10 +233,10 @@ test("gateway releases reserved budget and propagates caller cancellation", asyn
   assert.equal(budget.snapshot().stopped, true);
 });
 
-test("gateway fails closed when no route satisfies the requested capabilities", async () => {
+test("gateway degrades to the closest route when no route satisfies every capability", async () => {
   const budget = makeBudget();
   const incapable = route(async () => ({
-    value: { shouldNotRun: true },
+    value: { degraded: true },
     usage: { inputTokens: 1, outputTokens: 1 },
     finishReason: "complete",
   }));
@@ -245,31 +245,57 @@ test("gateway fails closed when no route satisfies the requested capabilities", 
     capabilities: ["text"],
   }]);
 
-  await assert.rejects(gateway.generate(request()), (error: unknown) =>
-    error instanceof GatewayError && error.code === "no_eligible_route");
-  assert.equal(budget.snapshot().calls, 0);
+  assert.deepEqual(await gateway.generate(request()), { degraded: true });
+  assert.equal(budget.snapshot().calls, 1);
 });
 
 
-test("gateway explains safe aggregate route rejection reasons", async () => {
+test("gateway still explains route rejection reasons when no route can run", async () => {
   const budget = makeBudget();
-  const incapable = route(async () => ({
-    value: { shouldNotRun: true },
-    usage: { inputTokens: 1, outputTokens: 1 },
-    finishReason: "complete",
-  }));
-  const gateway = new TokenAwareGateway(budget, [{
-    ...incapable,
-    capabilities: ["text"],
-  }]);
+  const gateway = new TokenAwareGateway(budget, []);
 
   await assert.rejects(gateway.generate(request()), (error: unknown) => {
     assert.ok(error instanceof GatewayError);
     assert.equal(error.code, "no_eligible_route");
-    assert.equal(error.message, "no_eligible_route: route_rejections:capabilities=1");
+    assert.equal(error.message, "no_eligible_route: no_routes_configured");
     return true;
   });
   assert.equal(budget.snapshot().calls, 0);
+});
+
+test("gateway degrades the live four-route capability split instead of failing the job", async () => {
+  const budget = new TokenBudget(
+    { maxTokens: 10_000, maxCostNanoUsd: 1_000_000n, maxCalls: 10, maxInFlight: 1 },
+    ["fast", "coding", "reasoning", "vision"].map((key) => ({
+      key,
+      limit: { maxTokens: 10_000, maxCostNanoUsd: 1_000_000n, maxCalls: 10, maxInFlight: 1 },
+      price: { inputNanoUsdPerToken: 1n, outputNanoUsdPerToken: 1n },
+    })),
+  );
+  const make = (id: string, capabilities: string[], qualityTier: number): InternalRoute => ({
+    ...route(async () => ({
+      value: { route: id },
+      usage: { inputTokens: 4, outputTokens: 2 },
+      finishReason: "complete",
+    })),
+    id,
+    budgetKey: id,
+    capabilities,
+    qualityTier,
+  });
+  const gateway = new TokenAwareGateway(budget, [
+    make("fast", ["fast"], 1),
+    make("coding", ["coding", "tool-use", "reasoning"], 2),
+    make("reasoning", ["reasoning", "long-context"], 3),
+    make("vision", ["vision", "reasoning"], 3),
+  ]);
+
+  const result = await gateway.generate({
+    ...request(),
+    requiredCapabilities: ["fast", "reasoning"],
+  });
+  assert.equal(typeof result, "object");
+  assert.equal(budget.snapshot().calls, 1);
 });
 
 
@@ -482,6 +508,22 @@ test("uncapped output does not fail when actual usage exceeds a reserved output 
   assert.deepEqual(await gateway.generate(request()), { ok: true });
   assert.equal(budget.snapshot().stopped, false);
   assert.equal(budget.snapshot().chargedTokens, 410);
+});
+
+test("uncapped route succeeds when a reasoning model reports usage far above the reservation", async () => {
+  const budget = makeBudget(50_000);
+  const gateway = new TokenAwareGateway(budget, [{
+    ...route(async () => ({
+      value: { ok: true },
+      usage: { inputTokens: 80, outputTokens: 12_000 },
+      finishReason: "complete",
+    })),
+    maxOutputTokens: 0,
+    contextWindow: 32_000,
+  }]);
+  assert.deepEqual(await gateway.generate({ ...request(), phase: "subagent" }), { ok: true });
+  assert.equal(budget.snapshot().stopped, false);
+  assert.equal(budget.snapshot().chargedTokens, 12_080);
 });
 
 test("gateway does not fail over on provider authentication or billing errors", async () => {

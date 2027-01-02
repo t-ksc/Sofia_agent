@@ -163,6 +163,27 @@ test("understand phase uses the fast route for low-latency intent and response g
   assert.deepEqual(captured?.requiredCapabilities, ["fast"]);
 });
 
+test("weather and Thai lookup labels do not request capabilities no route can satisfy", async () => {
+  let captured: InferenceRequest | undefined;
+  const gateway = {
+    async generateMetered(input: InferenceRequest) {
+      captured = input;
+      return { value: {}, usage: { inputTokens: 1, outputTokens: 1 } };
+    },
+  } as unknown as TokenAwareGateway;
+  const reasoner = new TokenAwareBrainReasoner(gateway);
+  const controller = new AbortController();
+  const prepared = await reasoner.prepare(JSON.stringify({
+    phase: "plan",
+    payload: {
+      task: "สภาพอากาศระยองล่าสุด",
+      understanding: { requiredCapabilities: ["fast", "thai", "tools", "json", "long_context", "search"] },
+    },
+  }), { signal: controller.signal, maxContextTokens: 16_000 });
+  await prepared.invoke({ signal: controller.signal, maxOutputTokens: 700 });
+  assert.deepEqual(captured?.requiredCapabilities, ["reasoning", "fast", "tool-use", "long-context"]);
+});
+
 test("implementation and response phases request their matching route capabilities", async () => {
   for (const [phase, expected] of [["implement", ["coding"]], ["respond", ["fast"]]] as const) {
     let captured: InferenceRequest | undefined;

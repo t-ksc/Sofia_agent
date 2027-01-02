@@ -152,6 +152,7 @@ export interface PlaywrightLocatorHandle {
   hover?(options?: Record<string, unknown>): Promise<void>;
   filter?(options: { visible?: boolean }): PlaywrightLocatorHandle;
   first?(): PlaywrightLocatorHandle;
+  nth?(index: number): PlaywrightLocatorHandle;
   count?(): Promise<number>;
   isVisible?(): Promise<boolean>;
   isEnabled?(): Promise<boolean>;
@@ -519,11 +520,58 @@ function isSubmitLikeTarget(target: { selector?: string; text?: string; role?: s
   return /btnk|submit|search|google search|button\[type=.?submit/.test(haystack);
 }
 
-async function clickFirstVisibleEnabled(locator: PlaywrightLocatorHandle): Promise<boolean> {
+async function locatorIsUsable(locator: PlaywrightLocatorHandle): Promise<boolean> {
+  if (locator.isVisible && !(await locator.isVisible().catch(() => false))) return false;
+  if (locator.isEnabled && !(await locator.isEnabled().catch(() => true))) return false;
+  return true;
+}
+
+async function firstVisibleEnabled(locator: PlaywrightLocatorHandle): Promise<PlaywrightLocatorHandle | undefined> {
   const visible = locator.filter ? locator.filter({ visible: true }) : locator;
+  if (visible.count && visible.nth) {
+    const total = await visible.count().catch(() => 0);
+    for (let index = 0; index < total; index += 1) {
+      const candidate = visible.nth(index);
+      if (await locatorIsUsable(candidate)) return candidate;
+    }
+  }
   const candidate = visible.first ? visible.first() : visible;
-  if (candidate.isVisible && !(await candidate.isVisible().catch(() => false))) return false;
-  if (candidate.isEnabled && !(await candidate.isEnabled().catch(() => true))) return false;
+  return (await locatorIsUsable(candidate)) ? candidate : undefined;
+}
+
+function isSearchBoxSelector(selector?: string): boolean {
+  if (!selector) return true;
+  return /name=['"]?q\b|type=['"]?search|name=['"]?search|combobox|searchbox|textarea\[name=['"]q['"]\]/i.test(selector);
+}
+
+async function preferredSearchLocator(
+  page: PlaywrightPageHandle,
+  selector?: string,
+): Promise<PlaywrightLocatorHandle | undefined> {
+  if (!page.getByRole || !isSearchBoxSelector(selector)) return undefined;
+  for (const role of ["searchbox", "combobox"] as const) {
+    const match = await firstVisibleEnabled(page.getByRole(role));
+    if (match) return match;
+  }
+  return undefined;
+}
+
+async function resolveStrictModeLocator(
+  page: PlaywrightPageHandle,
+  locator: PlaywrightLocatorHandle,
+  selector?: string,
+): Promise<PlaywrightLocatorHandle> {
+  const preferred = await preferredSearchLocator(page, selector);
+  if (preferred) return preferred;
+  const fallback = await firstVisibleEnabled(locator);
+  if (fallback) return fallback;
+  const visible = locator.filter ? locator.filter({ visible: true }) : locator;
+  return visible.first ? visible.first() : visible;
+}
+
+async function clickFirstVisibleEnabled(locator: PlaywrightLocatorHandle): Promise<boolean> {
+  const candidate = await firstVisibleEnabled(locator);
+  if (!candidate) return false;
   await candidate.click({ timeout: PAGE_TIMEOUT_MS });
   return true;
 }
@@ -544,6 +592,11 @@ export async function clickWithFallback(
   } catch (error) {
     if (isStrictModeViolation(error)) {
       try {
+        const preferred = await preferredSearchLocator(page, target.selector);
+        if (preferred) {
+          await preferred.click({ timeout: PAGE_TIMEOUT_MS });
+          return;
+        }
         if (await clickFirstVisibleEnabled(locator)) return;
       } catch { /* try the next fallback */ }
     }
@@ -585,7 +638,7 @@ export async function clickWithFallback(
   }
 }
 
-async function fillWithFallback(
+export async function fillWithFallback(
   page: PlaywrightPageHandle,
   target: { selector?: string; text?: string; role?: string; name?: string; frame?: string },
   text: string,
@@ -598,11 +651,25 @@ async function fillWithFallback(
     return locator;
   } catch (error) {
     if (!isStrictModeViolation(error)) throw error;
-    const visible = locator.filter ? locator.filter({ visible: true }) : locator;
-    const candidate = visible.first ? visible.first() : visible;
+    const candidate = await resolveStrictModeLocator(page, locator, target.selector);
     if (!candidate.fill) throw error;
     await candidate.fill(text, { timeout: PAGE_TIMEOUT_MS });
     return candidate;
+  }
+}
+
+export async function pressWithFallback(
+  page: PlaywrightPageHandle,
+  selector: string,
+  key: string,
+): Promise<void> {
+  const locator = page.locator(selector);
+  try {
+    await locator.press(key, { timeout: PAGE_TIMEOUT_MS });
+  } catch (error) {
+    if (!isStrictModeViolation(error)) throw error;
+    const candidate = await resolveStrictModeLocator(page, locator, selector);
+    await candidate.press(key, { timeout: PAGE_TIMEOUT_MS });
   }
 }
 
@@ -753,11 +820,18 @@ export class PlaywrightBrowserRuntime implements BrowserRuntime {
         select: (selector: string, value: string) => run(async () => {
           const locator = page.locator(selector);
           if (!locator.selectOption) throw new Error("Browser select is unavailable in this runtime.");
-          await locator.selectOption(value, { timeout: PAGE_TIMEOUT_MS });
+          try {
+            await locator.selectOption(value, { timeout: PAGE_TIMEOUT_MS });
+          } catch (error) {
+            if (!isStrictModeViolation(error)) throw error;
+            const candidate = await resolveStrictModeLocator(page, locator, selector);
+            if (!candidate.selectOption) throw error;
+            await candidate.selectOption(value, { timeout: PAGE_TIMEOUT_MS });
+          }
         }),
         scroll: (x: number, y: number) => run(() => page.mouse.wheel(x, y)),
         wait: (ms: number) => run(() => page.waitForTimeout(Math.max(0, Math.min(ms, 30_000)))),
-        press: (selector: string, key: string) => run(() => page.locator(selector).press(key, { timeout: PAGE_TIMEOUT_MS })),
+        press: (selector: string, key: string) => run(() => pressWithFallback(page, selector, key)),
         back: () => run(async () => { await page.goBack({ waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS }); }),
         forward: () => run(async () => { await page.goForward({ waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS }); }),
         reload: () => run(async () => { await page.reload({ waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS }); }),
@@ -769,8 +843,15 @@ export class PlaywrightBrowserRuntime implements BrowserRuntime {
             return;
           }
           const locator = resolveLocator(page, target);
-          if (locator.hover) await locator.hover({ timeout: PAGE_TIMEOUT_MS });
-          else await locator.click({ timeout: PAGE_TIMEOUT_MS, trial: true });
+          try {
+            if (locator.hover) await locator.hover({ timeout: PAGE_TIMEOUT_MS });
+            else await locator.click({ timeout: PAGE_TIMEOUT_MS, trial: true });
+          } catch (error) {
+            if (!isStrictModeViolation(error)) throw error;
+            const candidate = await resolveStrictModeLocator(page, locator, target.selector);
+            if (candidate.hover) await candidate.hover({ timeout: PAGE_TIMEOUT_MS });
+            else await candidate.click({ timeout: PAGE_TIMEOUT_MS, trial: true });
+          }
         }),
         clickTarget: (target) => run(() => clickWithFallback(page, target, resolveLocator)),
         typeTarget: (target, text) => run(async () => {

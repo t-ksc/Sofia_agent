@@ -38,6 +38,14 @@ const names = [
   "SOFIA_CODING_MODEL",
   "SOFIA_REASONING_MODEL",
   "SOFIA_VISION_MODEL",
+  "SOFIA_FAST_CAPABILITIES",
+  "SOFIA_CODING_CAPABILITIES",
+  "SOFIA_REASONING_CAPABILITIES",
+  "SOFIA_VISION_CAPABILITIES",
+  "SOFIA_FAST_DISABLED_CAPABILITIES",
+  "SOFIA_CODING_DISABLED_CAPABILITIES",
+  "SOFIA_REASONING_DISABLED_CAPABILITIES",
+  "SOFIA_VISION_DISABLED_CAPABILITIES",
   "SOFIA_AI_GATEWAY_API_KEY",
   "AI_GATEWAY_API_KEY",
 ];
@@ -251,4 +259,34 @@ test("invalid SOFIA_MODEL_THINKING is rejected during model configuration startu
   process.env.GEMINI_API_KEY = "gemini-test-key";
   process.env.SOFIA_MODEL_THINKING = "sometimes";
   assert.throws(loadModelConfigFromEnv, /SOFIA_MODEL_THINKING must be enabled or disabled/);
+});
+
+test("routes that share the configured model advertise the full capability set", () => {
+  clear();
+  process.env.SOFIA_MODEL_PROVIDER = "custom";
+  process.env.SOFIA_BASE_URL = "https://llm.example.test/v1";
+  process.env.SOFIA_PROVIDER_API_KEY = "custom-provider-key";
+  process.env.SOFIA_MODEL = "vendor/reasoner";
+  const config = loadModelConfigFromEnv();
+  const expected = ["fast", "reasoning", "coding", "vision", "long-context", "tool-use"];
+  assert.equal(config.routes.length, 4);
+  for (const route of config.routes) {
+    assert.deepEqual(route.capabilities, expected);
+  }
+});
+
+test("a specialized route model keeps its narrower capabilities unless overridden", () => {
+  clear();
+  process.env.SOFIA_MODEL_PROVIDER = "custom";
+  process.env.SOFIA_BASE_URL = "https://llm.example.test/v1";
+  process.env.SOFIA_PROVIDER_API_KEY = "custom-provider-key";
+  process.env.SOFIA_MODEL = "vendor/reasoner";
+  process.env.SOFIA_FAST_MODEL = "vendor/fast-only";
+  process.env.SOFIA_VISION_DISABLED_CAPABILITIES = "vision";
+  const config = loadModelConfigFromEnv();
+  assert.deepEqual(config.routes.find((route) => route.id === "fast")?.capabilities, ["fast"]);
+  assert.deepEqual(
+    config.routes.find((route) => route.id === "vision")?.capabilities,
+    ["fast", "reasoning", "coding", "long-context", "tool-use"],
+  );
 });

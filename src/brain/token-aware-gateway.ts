@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { logSofia } from "./runtime-log.js";
 import {
   emptyOutputRetryLimit,
   packingOutputHeadroom,
@@ -296,6 +297,14 @@ export class TokenAwareGateway {
       prepared: PreparedCall;
       maxOutputTokens: number;
       score: bigint;
+      missingCapabilities: string[];
+    }> = [];
+    const degraded: Array<{
+      route: InternalRoute;
+      prepared: PreparedCall;
+      maxOutputTokens: number;
+      score: bigint;
+      missingCapabilities: string[];
     }> = [];
     // Aggregate rejection diagnostics are safe: no prompt, credentials, or provider data.
     const rejected = {
@@ -328,12 +337,9 @@ export class TokenAwareGateway {
         rejected.qualityTier += 1;
         continue;
       }
-      if (!input.requiredCapabilities.every((capability) =>
-        route.capabilities.includes(capability),
-      )) {
-        rejected.capabilities += 1;
-        continue;
-      }
+      const missingCapabilities = input.requiredCapabilities.filter((capability) =>
+        !route.capabilities.includes(capability),
+      );
 
       const maxOutputTokens = configuredPhaseOutputCap(input.phase, route.maxOutputTokens);
       if (route.maxOutputTokens < 0) {
@@ -348,16 +354,38 @@ export class TokenAwareGateway {
           outputTokens: maxOutputTokens > 0 ? maxOutputTokens : 0,
         });
 
-        candidates.push({
+        const candidate = {
           route,
           prepared,
           maxOutputTokens,
           score: estimatedCost * BigInt(1 + failures * 4),
-        });
+          missingCapabilities,
+        };
+        if (missingCapabilities.length === 0) candidates.push(candidate);
+        else {
+          rejected.capabilities += 1;
+          degraded.push(candidate);
+        }
       } catch (error: unknown) {
         if (!(error instanceof ContextTooLarge)) throw error;
         rejected.contextTooLarge += 1;
       }
+    }
+
+    if (candidates.length === 0 && degraded.length > 0) {
+      degraded.sort((a, b) =>
+        a.missingCapabilities.length - b.missingCapabilities.length ||
+        (a.score < b.score ? -1 : a.score > b.score ? 1 : 0),
+      );
+      const bestMissing = degraded[0]!.missingCapabilities.length;
+      const chosen = degraded.filter((candidate) => candidate.missingCapabilities.length === bestMissing);
+      logSofia("brain.route.capability_degraded", {
+        phase: input.phase,
+        requiredCapabilities: [...input.requiredCapabilities],
+        missingCapabilities: chosen[0]!.missingCapabilities,
+        routeId: chosen[0]!.route.id,
+      });
+      candidates.push(...chosen);
     }
 
     candidates.sort((a, b) =>
@@ -419,7 +447,18 @@ export class TokenAwareGateway {
 
           const settled = lease.settle(reply.usage);
           if (!settled.usageKnown) throw new GatewayError("invalid_usage");
+          if (settled.reservationExceeded) {
+            logSofia("brain.budget.reservation_exceeded", {
+              phase: input.phase,
+              routeId: candidate.route.id,
+              reservedOutputTokens: candidate.maxOutputTokens,
+              inputTokens: reply.usage.inputTokens,
+              outputTokens: reply.usage.outputTokens,
+              enforcedOutputCap: candidate.maxOutputTokens > 0,
+            });
+          }
           if (settled.capExceeded) throw new GatewayError("provider_cap_exceeded");
+          if (settled.budgetExceeded) throw new GatewayError("no_available_budget", "owner_budget_exhausted");
           if (reply.finishReason !== "complete") throw new GatewayError("incomplete_output");
 
           this.routeFailures.delete(candidate.route.id);

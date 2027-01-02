@@ -48,6 +48,8 @@ interface Account {
 export interface Settlement {
   readonly usageKnown: boolean;
   readonly capExceeded: boolean;
+  readonly reservationExceeded: boolean;
+  readonly budgetExceeded: boolean;
 }
 
 export interface Reservation {
@@ -189,10 +191,16 @@ export class TokenBudget {
         const charged = usageKnown ? { ...actual } : reserved;
         const chargedTokens = charged.inputTokens + charged.outputTokens;
         const chargedCost = costOf(charged, model.price);
-        const capExceeded =
+        // Input reservations are tokenizer estimates, not owner caps. Output
+        // reservations are hard caps only when the owner configured one.
+        const reservationExceeded =
           usageKnown &&
           (charged.inputTokens > reserved.inputTokens ||
-            (enforceOutputCap && charged.outputTokens > reserved.outputTokens));
+            charged.outputTokens > reserved.outputTokens);
+        const capExceeded =
+          usageKnown &&
+          enforceOutputCap &&
+          charged.outputTokens > reserved.outputTokens;
 
         for (const account of accounts) {
           account.heldTokens -= tokens;
@@ -202,10 +210,15 @@ export class TokenBudget {
           account.inFlight -= 1;
         }
 
-        if (!usageKnown) this.unmeteredCalls += 1;
-        if (!usageKnown || capExceeded) this.stop();
+        const budgetExceeded = accounts.some((account) =>
+          account.chargedTokens > account.limit.maxTokens ||
+          account.chargedCost > account.limit.maxCostNanoUsd,
+        );
 
-        settlement = Object.freeze({ usageKnown, capExceeded });
+        if (!usageKnown) this.unmeteredCalls += 1;
+        if (!usageKnown || capExceeded || budgetExceeded) this.stop();
+
+        settlement = Object.freeze({ usageKnown, capExceeded, reservationExceeded, budgetExceeded });
         return settlement;
       },
     };

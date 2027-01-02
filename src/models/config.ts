@@ -1,4 +1,13 @@
-import type { ModelRoute } from "./types.js";
+import type { ModelCapability, ModelRoute } from "./types.js";
+
+export const ALL_MODEL_CAPABILITIES: readonly ModelCapability[] = [
+  "fast",
+  "reasoning",
+  "coding",
+  "vision",
+  "long-context",
+  "tool-use",
+];
 
 export interface SofiaModelProviderConfig {
   baseUrl: string;
@@ -32,6 +41,39 @@ function firstEnv(...names: string[]): string {
     if (value) return value;
   }
   return "";
+}
+
+function normalizeCapability(value: string): ModelCapability | undefined {
+  const normalized = value.trim().toLowerCase().replaceAll("_", "-");
+  if (normalized === "tools" || normalized === "tool") return "tool-use";
+  if (normalized === "longcontext") return "long-context";
+  return (ALL_MODEL_CAPABILITIES as readonly string[]).includes(normalized)
+    ? normalized as ModelCapability
+    : undefined;
+}
+
+function parseCapabilityList(raw: string | undefined): ModelCapability[] | undefined {
+  if (!raw?.trim()) return undefined;
+  const parsed = [...new Set(raw.split(",").map(normalizeCapability).filter((value): value is ModelCapability => Boolean(value)))];
+  return parsed.length ? parsed : undefined;
+}
+
+/**
+ * Routes that share the owner-configured model advertise every Brain
+ * capability unless an operator overrides or disables some of them.
+ * Specialized route models keep their narrower default lists.
+ */
+export function capabilitiesForConfiguredRoute(
+  routeId: string,
+  specialized: readonly ModelCapability[],
+  model: string,
+  defaultModel: string,
+): ModelCapability[] {
+  const prefix = "SOFIA_" + routeId.toUpperCase();
+  const override = parseCapabilityList(process.env[prefix + "_CAPABILITIES"]);
+  const disabled = new Set(parseCapabilityList(process.env[prefix + "_DISABLED_CAPABILITIES"]) ?? []);
+  const base = override ?? (model === defaultModel ? [...ALL_MODEL_CAPABILITIES] : [...specialized]);
+  return base.filter((capability) => !disabled.has(capability));
 }
 
 function normalizeBaseUrl(value: string): string {
@@ -179,7 +221,7 @@ export function loadModelConfigFromEnv(): SofiaModelConfig {
       id,
       providerId: id,
       model,
-      capabilities: [...capabilities] as import("./types.js").ModelCapability[],
+      capabilities: capabilitiesForConfiguredRoute(id, capabilities, model, selected.defaultModel),
       costWeight: numberEnv("SOFIA_" + id.toUpperCase() + "_COST", cost),
       latencyWeight: numberEnv("SOFIA_" + id.toUpperCase() + "_LATENCY", latency),
       qualityWeight: numberEnv("SOFIA_" + id.toUpperCase() + "_QUALITY", quality),
