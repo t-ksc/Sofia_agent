@@ -674,12 +674,20 @@ export class DurableJobRuntime implements JobRuntime {
     for (const job of listed) {
       const record = this.jobs.get(job.id);
       if (!record) continue;
-      if (hasUnresolvedSideEffects(record)) continue;
-      if ((record.autoResumeAttempts ?? 0) >= 1) continue;
+      // A reconciling job with a durable snapshot is safe to resume: Brain first
+      // observes the external system and reconciles the uncertain step; it does
+      // not replay the original non-idempotent action. Jobs without a snapshot
+      // remain blocked because their side effect cannot be established safely.
+      const needsReconciliation = record.status === "reconciling" &&
+        hasUnresolvedSideEffects(record) && Boolean(record.snapshot);
+      if (hasUnresolvedSideEffects(record) && !needsReconciliation) continue;
+      const attempts = record.autoResumeAttempts ?? 0;
+      const retryLimit = needsReconciliation ? 3 : 1;
+      if (attempts >= retryLimit) continue;
       const interrupted = record.status === "queued" && /automatic resume is pending|process restart/i.test(record.error ?? "");
       const legacyFailed = record.status === "failed" && /lease expired|interrupted|resume it from the saved snapshot/i.test(record.error ?? "");
-      if (!interrupted && !legacyFailed) continue;
-      record.autoResumeAttempts = (record.autoResumeAttempts ?? 0) + 1;
+      if (!needsReconciliation && !interrupted && !legacyFailed) continue;
+      record.autoResumeAttempts = attempts + 1;
       record.updatedAt = new Date().toISOString();
       await this.state.save(record);
       this.emit(record);
