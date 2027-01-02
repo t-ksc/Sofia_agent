@@ -86,7 +86,11 @@ export class ArmyRunService {
       version: current.version + 1,
     };
     if (!(await this.repository.replace(next, current.version))) return false;
-    if (current.currentJobId) await this.jobs.cancel(current.currentJobId).catch(() => false);
+    const childIds = new Set<string>([
+      ...(current.currentJobId ? [current.currentJobId] : []),
+      ...Object.values(current.activeJobs ?? {}),
+    ]);
+    await Promise.all([...childIds].map((jobId) => this.jobs.cancel(jobId).catch(() => false)));
     return true;
   }
 
