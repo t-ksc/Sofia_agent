@@ -132,7 +132,7 @@ const liveComputer = new LiveComputerRuntime({
 });
 
 // Telegram is an optional, explicitly enabled bridge into the existing Sofia API/Core.
-telegramRuntime = createTelegramMessagingRuntime(process.env, workspace, undefined, chatApprovals, deps.conversationMemory);
+telegramRuntime = createTelegramMessagingRuntime(process.env, workspace, undefined, chatApprovals, deps.conversationMemory, undefined, liveComputer);
 
 const discordPublicKey = process.env.DISCORD_PUBLIC_KEY?.trim();
 const discordBotToken = process.env.DISCORD_BOT_TOKEN?.trim();
