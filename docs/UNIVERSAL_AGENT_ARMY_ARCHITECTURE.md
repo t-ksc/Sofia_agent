@@ -1,6 +1,6 @@
 # Sofia Universal Agent Army — Rattle + Rust Hybrid
 
-Status: owner-scoped API, persistent Army registry, nested execution planning, and durable sequential member runs are implemented on the integration branch. The full Rattle + Rust production runtime is not yet complete or deployed.
+Status: owner-scoped API, persistent Army registry, nested execution planning, and a bounded dependency-aware parallel TypeScript coordinator are implemented on the integration branch. The full Rattle + Rust production runtime is not yet complete or deployed.
 
 ## Goals
 
