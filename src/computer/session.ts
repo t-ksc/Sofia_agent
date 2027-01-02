@@ -225,23 +225,38 @@ export class LiveComputerSession {
           this.metrics.modelCalls += 1;
           consecutivePlannerFailures += 1;
           const message = error instanceof Error ? error.message : String(error);
-          const category = /json|parse|schema|format|response/i.test(message)
-            ? "invalid_model_output"
-            : /timeout|network|fetch|provider|rate.?limit/i.test(message)
-              ? "transient_model_failure"
+          const providerOutage = /provider|429|rate.?limit|502|503|504|upstream|econn|service unavailable|network|fetch timeout/i.test(message);
+          const invalidOutput = /json|parse|schema|format|provider_invalid_response|malformed response/i.test(message);
+          const category = providerOutage
+            ? "provider_outage"
+            : invalidOutput
+              ? "invalid_model_output"
               : "planner_failure";
+          const strategy = providerOutage
+            ? "bounded_backoff_then_configured_provider_fallback"
+            : invalidOutput
+              ? "repair_output_schema_and_replan"
+              : "refresh_observation_and_replan";
           recoveryAttempts += 1;
           const stopped = consecutivePlannerFailures >= 2 || recoveryAttempts > 8;
-          this.recordRecovery({ category, actionFingerprint: "planner", evidenceFingerprint: this.evidenceFingerprint(observation), strategy: "fresh_observation_and_bounded_replan", outcome: stopped ? "stopped" : "replanned" });
-          this.lastMessage = "Sofia กำลังวิเคราะห์ข้อผิดพลาดของโมเดลและขอแผนใหม่ค่ะ";
+          this.recordRecovery({ category, actionFingerprint: "planner", evidenceFingerprint: this.evidenceFingerprint(observation), strategy, outcome: stopped ? "stopped" : "replanned" });
+          this.lastMessage = providerOutage
+            ? "Sofia พบผู้ให้บริการโมเดลขัดข้อง กำลังลองช่องทางสำรองที่ตั้งค่าไว้ค่ะ"
+            : invalidOutput
+              ? "Sofia พบผลลัพธ์จากโมเดลผิดรูปแบบ กำลังแก้ schema และขอแผนใหม่ค่ะ"
+              : "Sofia กำลังวิเคราะห์ข้อผิดพลาดของตัววางแผนและขอแผนใหม่ค่ะ";
           if (stopped) {
             this.status = "failed";
             this.lastMessage = "Sofia ขอแผนใหม่แล้วแต่โมเดลยังล้มเหลวซ้ำ จึงหยุดอย่างปลอดภัยค่ะ: " + message.slice(0, 500);
             break;
           }
           this.steering.push(
-            "RECOVERY: Previous planner call failed (" + category + "): " + message.slice(0, 800) +
-            ". Re-read the latest screenshot and DOM observation. Return exactly one valid JSON action plan using the required schema. Do not repeat any action unless fresh evidence confirms it is still appropriate."
+            "PLANNER RECOVERY: " + JSON.stringify({ category, strategy, attempt: consecutivePlannerFailures }) + ": " + message.slice(0, 800) +
+            (providerOutage
+              ? ". Apply bounded backoff. If an already configured alternate provider/model is available, switch to it without changing the user's task; otherwise stop and report provider unavailability. Never invent credentials or provider settings."
+              : invalidOutput
+                ? ". Rebuild the response strictly to the required planner schema, validate action fields and enum values, then replan from the latest observation."
+                : ". Re-read the latest screenshot and DOM, inspect planner/tool availability, and return exactly one valid JSON action plan. Do not repeat an action without fresh evidence.")
           );
           await this.options.onStatus?.(this);
           continue;
