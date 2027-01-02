@@ -16,6 +16,8 @@ export interface VerifiedDiscordMessage {
   referencedAttachments?: Array<{ id: string; filename?: string; contentType?: string; sizeBytes?: number; url?: string }>;
   /** Present only for verified Discord message-component interactions such as approval buttons. */
   componentCustomId?: string;
+  /** True when Discord is waiting on an interaction callback or deferred original response. */
+  fromInteraction?: boolean;
 }
 export interface DiscordTransport {
   start(signal: AbortSignal, onMessage: (message: VerifiedDiscordMessage) => Promise<void>): Promise<void>;

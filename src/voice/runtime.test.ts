@@ -96,6 +96,45 @@ test("voice runtime joins the caller's current channel and shares Discord conver
   await voice.stop();
 });
 
+test("voice runtime uses REST voice-state fallback when the cache is empty", async () => {
+  const sent: string[] = [];
+  const gateway = {
+    getBotUserId: () => "999999999999999999",
+    getUserVoiceChannelId: () => undefined,
+    async resolveUserVoiceChannelId() { return "444444444444444444"; },
+    findGuildIdForUser: () => "333333333333333333",
+    listVoiceMembers: () => ["111111111111111111"],
+    sendGatewayPayload: () => true,
+    createVoiceAdapterCreator: () => () => ({ sendPayload: () => true, destroy() {} }),
+    onVoiceDispatch: () => () => undefined,
+  } as unknown as DiscordGatewayTransport;
+  const voice = await createDiscordVoiceRuntime({
+    gateway,
+    jobRuntime: { async submit() { throw new Error("no"); }, async get() { return undefined; }, async list() { return []; }, async cancel() { return false; }, async resume() { throw new Error("no"); } } as unknown as JobRuntime,
+    sender: { async sendMessage(_channelId, text) { sent.push(text); return { messageId: "1" }; } },
+    allowedUserIds: new Set(["111111111111111111"]),
+    allowedChannelIds: new Set(["222222222222222222"]),
+    signal: new AbortController().signal,
+    config: {
+      open: false,
+      autoLeave: true,
+      silenceMs: 800,
+      minUtteranceMs: 400,
+      maxUtteranceMs: 20_000,
+      spokenWaitMs: 6_000,
+      stt: { baseUrl: "https://speech.example.test/v1", apiKey: "k", model: "whisper-1" },
+      tts: { baseUrl: "https://speech.example.test/v1", apiKey: "k", model: "tts-1", voice: "alloy" },
+    },
+    speechToText: { async transcribe() { return "สวัสดี"; } },
+    textToSpeech: { async synthesize() { return { bytes: new Uint8Array([1, 2]), mimeType: "audio/mpeg" }; } },
+    connectVoice: async () => ({ async play() {}, stopPlayback() {}, destroy() {} }),
+  });
+  assert.equal(await voice.handleMessage(message("/join")), true);
+  assert.equal(voice.isSessionActive("333333333333333333"), true);
+  assert.match(sent[0] ?? "", /โซเฟียเข้าห้องเสียงแล้วค่ะ/);
+  await voice.stop();
+});
+
 test("voice runtime refuses join when the caller is not in a voice channel", async () => {
   const sent: string[] = [];
   const gateway = {
@@ -127,6 +166,7 @@ test("voice runtime refuses join when the caller is not in a voice channel", asy
     connectVoice: async () => ({ async play() {}, stopPlayback() {}, destroy() {} }),
   });
   assert.equal(await voice.handleMessage(message("/join")), true);
-  assert.match(sent[0] ?? "", /voice channel/i);
+  assert.match(sent[0] ?? "", /เข้าห้องเสียงก่อน/);
+  assert.match(sent[0] ?? "", /ค่ะ/);
   await voice.stop();
 });

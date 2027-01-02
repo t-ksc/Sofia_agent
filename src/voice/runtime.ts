@@ -16,7 +16,8 @@ import {
   createOpusDecoder,
   type DiscordVoiceSessionIo,
 } from "./session.js";
-import { VOICE_SPOKEN_STYLE_CONTEXT, looksLikeThai, normalizeSofiaSpokenThai, toSpokenReply, voiceJoinNotice, voiceLeaveNotice } from "./spoken.js";
+import { VOICE_SPOKEN_STYLE_CONTEXT, normalizeSofiaSpokenThai, toSpokenReply, voiceJoinNotice, voiceLeaveNotice } from "./spoken.js";
+import { voiceJoinFailedThai, voiceNeedChannelThai, voiceNeedGuildThai, voiceNotInChannelThai } from "../persona/i18n.js";
 import type { SpeechToTextProvider, TextToSpeechProvider } from "./workflow.js";
 
 export interface DiscordVoiceSender {
@@ -254,25 +255,39 @@ export async function createDiscordVoiceRuntime(options: DiscordVoiceRuntimeOpti
     });
   }
 
+  async function resolveCallerVoiceChannelId(guildId: string, userId: string): Promise<string | undefined> {
+    const cached = options.gateway.getUserVoiceChannelId(guildId, userId);
+    if (cached) return cached;
+    if (typeof options.gateway.resolveUserVoiceChannelId === "function") {
+      return options.gateway.resolveUserVoiceChannelId(guildId, userId);
+    }
+    return undefined;
+  }
+
   async function handleJoin(message: VerifiedDiscordMessage): Promise<void> {
-    const thai = looksLikeThai(message.content) || !/[A-Za-z]/.test(message.content);
     const guildId = resolveGuildId(message);
     if (!guildId) {
-      await options.sender.sendMessage(message.channelId, "Join a server voice channel first, then ask Sofia to join. / เข้าห้องเสียงในเซิร์ฟเวอร์ก่อน แล้วค่อยเรียก Sofia", undefined, message.id);
+      console.log("voice.join.error " + JSON.stringify({ reason: "missing_guild" }));
+      await options.sender.sendMessage(message.channelId, voiceNeedGuildThai(), undefined, message.id);
       return;
     }
-    const voiceChannelId = options.gateway.getUserVoiceChannelId(guildId, message.author.id);
+    const voiceChannelId = await resolveCallerVoiceChannelId(guildId, message.author.id);
     if (!voiceChannelId) {
-      await options.sender.sendMessage(message.channelId, "Join a voice channel first, then use /join. / เข้าห้องเสียงก่อน แล้วใช้ /join หรือพิมพ์ เข้าห้องเสียง", undefined, message.id);
+      console.log("voice.join.error " + JSON.stringify({ reason: "user_not_in_voice", guildId }));
+      await options.sender.sendMessage(message.channelId, voiceNeedChannelThai(), undefined, message.id);
       return;
     }
+    console.log("voice.join.start " + JSON.stringify({ guildId, channelId: voiceChannelId }));
     try {
       const session = await connectSession(guildId, voiceChannelId, message.channelId, message.author.id);
-      await options.sender.sendMessage(message.channelId, voiceJoinNotice(thai), undefined, message.id);
-      await session.playNotice(voiceJoinNotice(thai)).catch(() => undefined);
+      await options.sender.sendMessage(message.channelId, voiceJoinNotice(true), undefined, message.id);
+      await session.playNotice(voiceJoinNotice(true)).catch(() => undefined);
+      console.log("voice.join.ok " + JSON.stringify({ guildId, channelId: voiceChannelId }));
     } catch (error) {
+      const reason = error instanceof Error ? error.name : "UnknownError";
+      console.log("voice.join.error " + JSON.stringify({ reason, guildId, channelId: voiceChannelId }));
       options.onError?.(error);
-      await options.sender.sendMessage(message.channelId, "Sofia could not join that voice channel. Check Connect/Speak permissions and that Discord Gateway is enabled.", undefined, message.id);
+      await options.sender.sendMessage(message.channelId, voiceJoinFailedThai(), undefined, message.id);
     }
   }
 
@@ -280,12 +295,12 @@ export async function createDiscordVoiceRuntime(options: DiscordVoiceRuntimeOpti
     const guildId = resolveGuildId(message);
     const session = guildId ? sessions.get(guildId) : [...sessions.values()][0];
     if (!session) {
-      await options.sender.sendMessage(message.channelId, "Sofia is not in a voice channel. / Sofia ยังไม่ได้อยู่ในห้องเสียง", undefined, message.id);
+      await options.sender.sendMessage(message.channelId, voiceNotInChannelThai(), undefined, message.id);
       return;
     }
     session.close();
     sessions.delete(session.guildId);
-    await options.sender.sendMessage(message.channelId, voiceLeaveNotice(looksLikeThai(message.content) || !/[A-Za-z]/.test(message.content)), undefined, message.id);
+    await options.sender.sendMessage(message.channelId, voiceLeaveNotice(true), undefined, message.id);
   }
 
   return {

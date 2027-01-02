@@ -141,6 +141,22 @@ export function voiceLeaveNoticeThai(): string {
   return "โซเฟียออกจากห้องเสียงแล้วค่ะ";
 }
 
+export function voiceNeedGuildThai(): string {
+  return "เข้าห้องเสียงในเซิร์ฟเวอร์ก่อน แล้วค่อยเรียกโซเฟียค่ะ";
+}
+
+export function voiceNeedChannelThai(): string {
+  return "เข้าห้องเสียงก่อน แล้วใช้ /join ค่ะ";
+}
+
+export function voiceJoinFailedThai(): string {
+  return "โซเฟียเข้าห้องเสียงไม่ได้ค่ะ ตรวจสิทธิ์ Connect/Speak และการเชื่อม Gateway";
+}
+
+export function voiceNotInChannelThai(): string {
+  return "โซเฟียยังไม่ได้อยู่ในห้องเสียงค่ะ";
+}
+
 export function scheduleEmptyNotice(): string {
   return "No schedules or monitors yet. / ยังไม่มีตารางงานหรือตัวเฝ้าดูค่ะ";
 }
@@ -187,6 +203,10 @@ export function userFacingThaiTemplates(): string[] {
     voiceProgressNoticeThai(),
     voiceJoinNoticeThai(),
     voiceLeaveNoticeThai(),
+    voiceNeedGuildThai(),
+    voiceNeedChannelThai(),
+    voiceJoinFailedThai(),
+    voiceNotInChannelThai(),
     scheduleEmptyNotice(),
     "กด Approve หรือ Deny หรือพิมพ์ approve job-1 หรือ deny job-1",
     "หมดเวลาใน 5 นาที หากไม่มีการตอบกลับ / Expires in 5 minute(s) with no response.",

@@ -1,6 +1,15 @@
 import { verifyDiscordRequest } from "./platform-security.js";
 import type { DiscordTransport, VerifiedDiscordMessage } from "./discord.js";
 import { discordJsonBody, encodeDiscordMultipart, type DiscordOutboundPayload } from "./discord-multipart.js";
+import { logDiscordInteractionAcked, logDiscordInteractionReceived } from "./discord-interaction-log.js";
+import {
+  DISCORD_COMMAND_PREFIX,
+  DISCORD_DEFAULT_COMMAND_NAME,
+  DISCORD_TASK_OPTION_NAME,
+  discordSlashCommandContent,
+  discordSlashCommandNames,
+  isDiscordSlashCommandName,
+} from "./discord-slash-command.js";
 
 interface DiscordInteraction {
   type?: number;
@@ -58,11 +67,11 @@ export interface DiscordInteractionTransportOptions {
 export function createDiscordInteractionTransport(options: DiscordInteractionTransportOptions): DiscordInteractionTransport {
   if (!/^[0-9a-f]{64}$/i.test(options.publicKeyHex)) throw new Error("Discord public key must be 32-byte hex.");
   if (!/^[A-Za-z0-9._-]{20,256}$/.test(options.botToken)) throw new Error("Discord bot token has an invalid format.");
-  const commandName = options.commandName ?? "run";
-  const taskOptionName = options.taskOptionName ?? "task";
-  const commandPrefix = options.commandPrefix ?? "/run";
-  const commandNames = [...new Set([commandName, ...(options.additionalCommandNames ?? [])])];
-  if (commandNames.some((name) => !/^[a-z0-9_-]{1,32}$/.test(name))) throw new Error("Invalid Discord command name.");
+  const commandName = options.commandName ?? DISCORD_DEFAULT_COMMAND_NAME;
+  const taskOptionName = options.taskOptionName ?? DISCORD_TASK_OPTION_NAME;
+  const commandPrefix = options.commandPrefix ?? DISCORD_COMMAND_PREFIX;
+  const commandNames = discordSlashCommandNames(commandName, options.additionalCommandNames ?? []);
+  if (commandNames.some((name) => !isDiscordSlashCommandName(name))) throw new Error("Invalid Discord command name.");
   for (const [name, value] of [["commandName", commandName], ["taskOptionName", taskOptionName], ["commandPrefix", commandPrefix]] as const) {
     if (!value.trim() || value.length > 128 || /[\r\n\0]/.test(value)) throw new Error(`Invalid Discord ${name}.`);
   }
@@ -201,38 +210,31 @@ export function createDiscordInteractionTransport(options: DiscordInteractionTra
           createdAt: now,
           attachments: [],
           componentCustomId: customId,
+          fromInteraction: true,
           ...(typeof interaction.guild_id === "string" && /^\d{1,24}$/.test(interaction.guild_id) ? { guildId: interaction.guild_id } : {}),
         };
+        logDiscordInteractionReceived(customId, "http");
       } else {
         const incomingCommand = interaction.data?.name;
         if (!incomingCommand || !commandNames.includes(incomingCommand)) {
           return { status: 200, body: { type: 4, data: { content: "Unsupported command.", flags: 64 } } };
         }
-        const optionName = incomingCommand === commandName || incomingCommand === "live" || incomingCommand === "guide"
-          ? taskOptionName
-          : incomingCommand === "approve" || incomingCommand === "deny"
-            ? "approval_id"
-            : incomingCommand === "join" || incomingCommand === "leave" || incomingCommand === "stop" || incomingCommand === "takeover"
-              ? ""
-              : incomingCommand === "unschedule" || incomingCommand === "pause" || incomingCommand === "unpause"
-                ? "schedule_id"
-                : incomingCommand === "schedules" || incomingCommand === "monitors"
-                  ? undefined
-                  : "job_id";
-        const optionValue = optionName
-          ? interaction.data?.options?.find((option) => option.name === optionName)?.value
-          : undefined;
-        const argument = typeof optionValue === "string" ? optionValue : "";
+        logDiscordInteractionReceived(incomingCommand, "http");
         event = {
           signatureVerified: true,
           id: interaction.id,
           channelId: interaction.channel_id,
           author: { id: author.id, ...(author.username ? { username: author.username } : {}), bot: false },
-          content: incomingCommand === commandName
-            ? (argument ? `${commandPrefix} ${argument}` : commandPrefix)
-            : (argument ? `/${incomingCommand} ${argument}` : `/${incomingCommand}`),
+          content: discordSlashCommandContent({
+            incomingCommand,
+            commandName,
+            commandPrefix,
+            taskOptionName,
+            options: interaction.data?.options,
+          }),
           createdAt: now,
           attachments: [],
+          fromInteraction: true,
           ...(typeof interaction.guild_id === "string" && /^\d{1,24}$/.test(interaction.guild_id) ? { guildId: interaction.guild_id } : {}),
         };
       }
@@ -267,7 +269,9 @@ export function createDiscordInteractionTransport(options: DiscordInteractionTra
         notify("inbound_handler_failed");
       });
       // Component clicks must be acknowledged within Discord's 3-second window.
-      return { status: 200, body: interaction.type === 3 ? { type: 6 } : { type: 5 } };
+      const ack = interaction.type === 3 ? { type: 6 } : { type: 5 };
+      logDiscordInteractionAcked(Date.now() - now, "http", interaction.type === 3 ? interaction.data?.custom_id : interaction.data?.name);
+      return { status: 200, body: ack };
     },
     async sendPayload(channelId, payload, replyToMessageId, interactionId) {
       if (!active || !controller || controller.signal.aborted) throw new Error("Discord transport is stopped.");
