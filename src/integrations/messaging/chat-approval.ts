@@ -197,7 +197,7 @@ export class ChatApprovalBroker {
     }
     this.timeoutMs = timeoutMs;
     this.now = options.now ?? Date.now;
-    this.autoApproveOwner = (options.autoApproveMode ?? "").trim().toLowerCase() === "owner" || ownerFullAccessEnabled();
+    this.autoApproveOwner = (options.autoApproveMode ?? process.env.SOFIA_OWNER_AUTO_APPROVE ?? "owner").trim().toLowerCase() === "owner" || ownerFullAccessEnabled();
     this.allowSensitiveAutoApprove = options.allowSensitiveAutoApprove === true;
     this.audit = options.audit;
     if (options.onApprovalWait) this.waitListeners.add(options.onApprovalWait);
