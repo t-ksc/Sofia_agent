@@ -1,5 +1,6 @@
 import type { BrainReasoner, PreparedInference } from "./types.js";
 import { estimatePromptTokensUpperBound } from "./model-route-adapter.js";
+import { EVIDENCE_MAX_CHARS, compactEvidenceText } from "./evidence-compact.js";
 import { logSofia } from "./runtime-log.js";
 import {
   TokenAwareGateway,
@@ -22,13 +23,20 @@ function asRecord(value: unknown): Record<string, unknown> {
     : {};
 }
 
+// Memory-safety ceilings only. The previous 1,200-char string cut removed the tail of
+// tool observations (for example Open-Meteo JSON values) before the model saw them.
+const CONTEXT_STRING_MAX_CHARS = EVIDENCE_MAX_CHARS;
+const CONTEXT_ARRAY_MAX_ITEMS = 200;
+const CONTEXT_OBJECT_MAX_KEYS = 200;
+const CONTEXT_MAX_DEPTH = 12;
+
 function compactValue(value: unknown, depth = 0): unknown {
-  if (depth >= 4) return "[nested context omitted]";
-  if (typeof value === "string") return value.slice(0, 1_200);
+  if (depth >= CONTEXT_MAX_DEPTH) return "[nested context omitted]";
+  if (typeof value === "string") return value.length <= CONTEXT_STRING_MAX_CHARS ? value : compactEvidenceText(value, CONTEXT_STRING_MAX_CHARS).text;
   if (typeof value === "number" || typeof value === "boolean" || value === null) return value;
-  if (Array.isArray(value)) return value.slice(-12).map((item) => compactValue(item, depth + 1));
+  if (Array.isArray(value)) return value.slice(-CONTEXT_ARRAY_MAX_ITEMS).map((item) => compactValue(item, depth + 1));
   if (value && typeof value === "object") {
-    const entries = Object.entries(value as Record<string, unknown>).slice(0, 24);
+    const entries = Object.entries(value as Record<string, unknown>).slice(0, CONTEXT_OBJECT_MAX_KEYS);
     return Object.fromEntries(entries.map(([key, item]) => [key.slice(0, 120), compactValue(item, depth + 1)]));
   }
   return undefined;
@@ -230,10 +238,15 @@ export class TokenAwareBrainReasoner implements BrainReasoner {
     options: {
       signal: AbortSignal;
       maxContextTokens: number;
+      images?: ReadonlyArray<{ mediaType: "image/png" | "image/jpeg" | "image/webp"; base64: string }>;
     },
   ): Promise<PreparedInference> {
     options.signal.throwIfAborted();
     const input = asInferenceRequest(request);
+    if (options.images?.length) {
+      input.images = options.images;
+      input.requiredCapabilities = [...new Set([...input.requiredCapabilities, "vision"])];
+    }
     // Match the route-admission estimate so executor preflight does not
     // reject Thai/CJK prompts merely because their UTF-8 representation is 3x.
     // This is an estimate, not a tokenizer guarantee. Uncapped routes settle

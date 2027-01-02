@@ -4,6 +4,7 @@ import { lookup } from "node:dns/promises";
 import { browserHostIsAllowed, normalizeHostToken } from "../security/host-policy.js";
 import { attachHttpServerGuards, attachSocketErrorHandler, destroyPeer } from "../platform/socket-guard.js";
 import { loadBrowserStorageState, saveBrowserStorageState } from "./cookie-store.js";
+import { compactEvidenceText } from "../brain/evidence-compact.js";
 
 export function browserLocale(): string {
   return process.env.SOFIA_BROWSER_LOCALE?.trim() || "th-TH";
@@ -70,6 +71,8 @@ export interface BrowserPage {
   typeTarget?(target: BrowserActionTarget, text: string): Promise<void>;
   state?(): Promise<BrowserPageState>;
   setDialogAction?(action: "accept" | "dismiss", promptText?: string): void;
+  /** Click a visible cookie/consent accept or close button, if one exists. Returns the label clicked. */
+  dismissConsent?(labels: readonly string[]): Promise<string | undefined>;
 }
 
 export interface BrowserSession {
@@ -137,6 +140,7 @@ export interface PlaywrightPageHandle {
   on?(event: "dialog" | "popup", listener: (payload: any) => void): void;
   innerText?(selector?: string): Promise<string>;
   waitForTimeout(ms: number): Promise<void>;
+  waitForLoadState?(state?: "load" | "domcontentloaded" | "networkidle", options?: Record<string, unknown>): Promise<void>;
   goBack(options?: Record<string, unknown>): Promise<unknown>;
   goForward(options?: Record<string, unknown>): Promise<unknown>;
   reload(options?: Record<string, unknown>): Promise<unknown>;
@@ -150,7 +154,7 @@ export interface PlaywrightLocatorHandle {
   selectOption?(value: string, options?: Record<string, unknown>): Promise<unknown>;
   press(key: string, options?: Record<string, unknown>): Promise<void>;
   hover?(options?: Record<string, unknown>): Promise<void>;
-  filter?(options: { visible?: boolean }): PlaywrightLocatorHandle;
+  filter?(options: { visible?: boolean; hasText?: string | RegExp }): PlaywrightLocatorHandle;
   first?(): PlaywrightLocatorHandle;
   nth?(index: number): PlaywrightLocatorHandle;
   count?(): Promise<number>;
@@ -835,7 +839,13 @@ export class PlaywrightBrowserRuntime implements BrowserRuntime {
         back: () => run(async () => { await page.goBack({ waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS }); }),
         forward: () => run(async () => { await page.goForward({ waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS }); }),
         reload: () => run(async () => { await page.reload({ waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS }); }),
-        screenshot: () => run(async () => (await page.screenshot({ type: "png", timeout: PAGE_TIMEOUT_MS })).toString("base64")),
+        screenshot: () => run(async () => {
+          // Capture only after the document has loaded and the network settled, so a
+          // screenshot is not taken of a half-rendered or still-navigating page.
+          await page.waitForLoadState?.("load", { timeout: PAGE_TIMEOUT_MS }).catch(() => undefined);
+          await page.waitForLoadState?.("networkidle", { timeout: 5_000 }).catch(() => undefined);
+          return (await page.screenshot({ type: "png", timeout: PAGE_TIMEOUT_MS })).toString("base64");
+        }),
         close: () => run(async () => { sessionPages.delete(id); await page.close(); }),
         hover: (target) => run(async () => {
           if (typeof target.x === "number" && typeof target.y === "number" && page.mouse.move) {
@@ -858,7 +868,10 @@ export class PlaywrightBrowserRuntime implements BrowserRuntime {
           await fillWithFallback(page, target, text, resolveLocator);
         }),
         state: () => run(async () => {
-          const text = page.innerText ? (await page.innerText("body")).slice(0, 1_500) : (await page.content()).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 1_500);
+          // Keep the full visible text (memory-safety ceiling only). A 1,500-char head-cut
+          // used to drop the tail of JSON API pages, e.g. Open-Meteo daily values.
+          const rawText = page.innerText ? await page.innerText("body") : (await page.content()).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+          const text = compactEvidenceText(rawText).text;
           return {
             url: page.url(),
             title: await page.title(),
@@ -867,6 +880,33 @@ export class PlaywrightBrowserRuntime implements BrowserRuntime {
           };
         }),
         setDialogAction: (action, promptText) => { nextDialog = { action, ...(promptText ? { promptText } : {}) }; },
+        dismissConsent: (labels) => run(async () => {
+          // Only click visible buttons/links whose accessible name matches a consent label.
+          // Never type into or submit forms, and never touch CAPTCHA widgets.
+          for (const label of labels) {
+            const locators = [
+              page.getByRole?.("button", { name: label, exact: true }),
+              page.getByRole?.("link", { name: label, exact: true }),
+              page.locator("button").filter?.({ hasText: label }),
+            ];
+            for (const locator of locators) {
+              if (!locator) continue;
+              try {
+                const count = locator.count ? Math.min(await locator.count(), 5) : 1;
+                for (let index = 0; index < count; index += 1) {
+                  const candidate = locator.nth ? locator.nth(index) : locator;
+                  if (candidate.isVisible && !(await candidate.isVisible())) continue;
+                  await candidate.click({ timeout: 2_000 });
+                  await page.waitForTimeout(400);
+                  return label;
+                }
+              } catch {
+                // Try the next locator or label.
+              }
+            }
+          }
+          return undefined;
+        }),
       };
       sessionPages.set(id, wrapped);
       return wrapped;

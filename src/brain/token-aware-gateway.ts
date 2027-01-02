@@ -41,6 +41,8 @@ export interface EvidenceChunk {
 export interface PackedPrompt {
   core: PromptCore;
   evidence: readonly EvidenceChunk[];
+  /** Screenshots for visual observation; routed only to vision-capable routes. */
+  images?: ReadonlyArray<{ mediaType: "image/png" | "image/jpeg" | "image/webp"; base64: string }>;
 }
 
 export interface ProviderReply {
@@ -77,6 +79,7 @@ export interface InferenceRequest {
   requiredCapabilities: readonly string[];
   core: PromptCore;
   evidence: readonly EvidenceChunk[];
+  images?: PackedPrompt["images"];
 }
 
 export class MeteredProviderError extends Error {
@@ -182,7 +185,7 @@ function packContext(
 
   const selected: EvidenceChunk[] = [];
   const prepare = (evidence: readonly EvidenceChunk[]) =>
-    validateCount(route.prepare({ core: request.core, evidence: [...evidence] }));
+    validateCount(route.prepare({ core: request.core, evidence: [...evidence], ...(request.images?.length ? { images: request.images } : {}) }));
 
   let prepared = prepare(selected);
   if (prepared.inputTokensUpperBound > inputLimit) throw new ContextTooLarge();
@@ -340,6 +343,11 @@ export class TokenAwareGateway {
       const missingCapabilities = input.requiredCapabilities.filter((capability) =>
         !route.capabilities.includes(capability),
       );
+      // Image input must go to a route that declares vision; never silently drop it on a text-only route.
+      if (input.images?.length && !route.capabilities.includes("vision")) {
+        rejected.capabilities += 1;
+        continue;
+      }
 
       const maxOutputTokens = configuredPhaseOutputCap(input.phase, route.maxOutputTokens);
       if (route.maxOutputTokens < 0) {

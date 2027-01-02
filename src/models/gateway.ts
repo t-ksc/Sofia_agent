@@ -118,6 +118,19 @@ function usableReasoningJson(value: string | null | undefined): string | undefin
   return undefined;
 }
 
+function toOpenAiMessage(message: ChatMessage): Record<string, unknown> {
+  // Keep the existing wire shape for text-only messages.
+  if (!message.images?.length) return message as unknown as Record<string, unknown>;
+  const { images: _images, content: textContent, ...rest } = message;
+  return {
+    ...rest,
+    content: [
+      { type: "text", text: textContent },
+      ...message.images.map((image) => ({ type: "image_url", image_url: { url: "data:" + image.mediaType + ";base64," + image.base64 } })),
+    ],
+  };
+}
+
 function anthropicMessages(messages: ChatMessage[], brainStructuredOutput: boolean): {
   system: string;
   messages: Array<{ role: "user" | "assistant"; content: string | Array<Record<string, unknown>> }>;
@@ -166,6 +179,13 @@ function anthropicMessages(messages: ChatMessage[], brainStructuredOutput: boole
         blocks.push({ type: "tool_use", id: call.id, name: call.name, input: recordInput });
       }
       append("assistant", blocks);
+      return;
+    }
+    if (message.images?.length) {
+      append(message.role === "assistant" ? "assistant" : "user", [
+        { type: "text", text: message.content },
+        ...message.images.map((image) => ({ type: "image", source: { type: "base64", media_type: image.mediaType, data: image.base64 } })),
+      ]);
       return;
     }
     append(message.role === "assistant" ? "assistant" : "user", message.content);
@@ -305,7 +325,7 @@ export class SofiaModelGateway implements ModelProvider {
       throw new Error(`No provider configuration for route ${route.id}`);
     }
 
-    const messages: ChatMessage[] = request.messages?.length
+    const baseMessages: ChatMessage[] = request.messages?.length
       ? request.messages
       : [
           {
@@ -323,6 +343,22 @@ export class SofiaModelGateway implements ModelProvider {
               ]
             : []),
         ];
+
+    // Visual observation: attach screenshots to the last user message so a
+    // vision-capable route receives image parts alongside the text prompt.
+    const messages: ChatMessage[] = request.images?.length
+      ? (() => {
+          const copy = baseMessages.map((message) => ({ ...message }));
+          for (let index = copy.length - 1; index >= 0; index -= 1) {
+            if (copy[index]!.role === "user") {
+              copy[index] = { ...copy[index]!, images: [...(copy[index]!.images ?? []), ...request.images!] };
+              return copy;
+            }
+          }
+          copy.push({ role: "user", content: "Screenshot evidence", images: [...request.images!] });
+          return copy;
+        })()
+      : baseMessages;
 
     const tools: ToolDefinition[] | undefined = request.tools?.length
       ? request.tools
@@ -409,7 +445,7 @@ export class SofiaModelGateway implements ModelProvider {
       };
       body = {
         model: config.model,
-        messages: outboundMessages,
+        messages: outboundMessages.map(toOpenAiMessage),
         // Brain tool schemas are already serialized into its structured
         // context. Sending them as native tools can make providers return a
         // tool call with no JSON content, which the Brain adapter cannot parse.

@@ -81,3 +81,51 @@ export const CONSENT_BUTTON_TEXTS = [
   "ปฏิเสธทั้งหมด",
   "ยอมรับ",
 ];
+
+/** Buttons that accept or close cookie/privacy notices, Thai and English. */
+export const COOKIE_BANNER_BUTTON_TEXTS = [
+  "ยอมรับทั้งหมด",
+  "ยอมรับคุกกี้ทั้งหมด",
+  "ยอมรับคุกกี้",
+  "ยอมรับ",
+  "ตกลง",
+  "อนุญาตทั้งหมด",
+  "รับทราบ",
+  "ปิด",
+  "Accept all cookies",
+  "Accept all",
+  "Accept cookies",
+  "Allow all",
+  "I agree",
+  "Agree",
+  "Accept",
+  "Got it",
+  "OK",
+  "Close",
+] as const;
+
+const COOKIE_BANNER_HINT = /cookie|คุกกี้|privacy policy|นโยบายความเป็นส่วนตัว|consent|pdpa|คุ้มครองข้อมูลส่วนบุคคล|we use cookies|ใช้คุกกี้/i;
+
+/** True when visible text looks like a cookie/privacy notice rather than page content. */
+export function looksLikeCookieBanner(text: string): boolean {
+  return COOKIE_BANNER_HINT.test(text);
+}
+
+/** True when the readable text is sparse or dominated by a cookie/privacy notice. */
+export function isSparsePageText(text: string): boolean {
+  const cleaned = text.replace(/\s+/g, " ").trim();
+  if (cleaned.length < 200) return true;
+  if (!looksLikeCookieBanner(cleaned)) return false;
+  const withoutNotice = cleaned
+    .split(/(?<=[.!?])\s+|\n+/)
+    .filter((sentence) => !COOKIE_BANNER_HINT.test(sentence))
+    .join(" ")
+    .trim();
+  return withoutNotice.length < 200;
+}
+
+const VISUAL_TASK = /traffic|map|แผนที่|จราจร|chart|graph|กราฟ|canvas|satellite|ดาวเทียม|ภาพถ่าย|screenshot|หน้าจอ|สีของ|congestion|รถติด/i;
+
+export function isVisualTask(task: string): boolean {
+  return VISUAL_TASK.test(task);
+}

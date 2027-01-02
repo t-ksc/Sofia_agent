@@ -201,6 +201,12 @@ server.listen(port, "0.0.0.0", () => {
 });
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
+    // Mark in-flight jobs resumable before connections close, so the next deploy
+    // resumes them (or restarts them from the original request) instead of failing.
+    const persistJobs = deps.jobRuntime?.prepareForShutdown?.() ?? Promise.resolve([]);
+    void persistJobs.catch(() => console.error("Persisting interrupted jobs on shutdown failed.")).finally(() => {
+      server.close();
+    });
     discordAbort.abort();
     chatApprovals.shutdown();
     if (typeof discordRecoveryTimer !== "undefined") clearInterval(discordRecoveryTimer);
@@ -208,6 +214,5 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     void discordTransport?.stop();
     void discordGatewayTransport?.stop();
     void telegramRuntime?.stop().catch(() => console.error("Telegram integration shutdown failed."));
-    server.close();
   });
 }

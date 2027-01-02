@@ -200,6 +200,7 @@ export function createInternalRoute(
           evidence: prompt.evidence,
         }),
         tools: prompt.core.toolSchemas as ModelRequest["tools"],
+        ...(prompt.images?.length ? { images: prompt.images.map((image) => ({ ...image })) } : {}),
       };
 
       return {

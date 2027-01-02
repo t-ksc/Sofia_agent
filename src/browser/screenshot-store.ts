@@ -1,3 +1,5 @@
+import { isBlankPng } from "./png-blank.js";
+
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 export const DEFAULT_SCREENSHOT_MAX_BYTES = 8 * 1024 * 1024;
 const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -47,6 +49,8 @@ export class BrowserScreenshotStore {
     if (typeof imageBase64 !== "string") return undefined;
     const bytes = decodePngBase64(imageBase64, this.maxBytes);
     if (!bytes) return undefined;
+    // Never store or deliver a blank (single-colour) capture, e.g. about:blank or an unrendered page.
+    if (isBlankPng(bytes)) return undefined;
     const captured: CapturedScreenshot = {
       runId,
       bytes,
