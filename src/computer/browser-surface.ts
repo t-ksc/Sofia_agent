@@ -40,6 +40,7 @@ interface PageLike {
   screenshot(options?: Record<string, unknown>): Promise<Buffer>;
   waitForTimeout(ms: number): Promise<void>;
   accessibility?: { snapshot(): Promise<unknown> };
+  evaluate?<T>(expression: string): Promise<T>;
   close(): Promise<void>;
 }
 
@@ -88,11 +89,14 @@ export class BrowserComputerSurface implements ComputerSurface {
     const page = this.requirePage();
     const quality = options?.quality ?? this.config.jpegQuality;
     const bytes = await page.screenshot({ type: "jpeg", quality, fullPage: false });
+    // Playwright returns the viewport screenshot at CSS-pixel dimensions. Do not
+    // label it with frameMaxWidth unless the bytes were actually resized: the
+    // vision model uses the image dimensions to produce mouse coordinates.
     return {
       mimeType: "image/jpeg",
       bytes,
-      width: options?.maxWidth ?? this.config.frameMaxWidth,
-      height: Math.round((options?.maxWidth ?? this.config.frameMaxWidth) * this.config.screen.height / this.config.screen.width),
+      width: this.config.screen.width,
+      height: this.config.screen.height,
       hash: hashFrameBytes(bytes),
       capturedAt: Date.now(),
     };
@@ -124,7 +128,47 @@ export class BrowserComputerSurface implements ComputerSurface {
     if (!tree) {
       tree = (await page.locator("body").innerText().catch(() => "")).slice(0, 8_000);
     }
-    return { url: page.url(), title, tree };
+
+    // Give the planner actionable evidence, not only page prose. This is a
+    // read-only DOM inspection: visible controls get labels, roles and viewport
+    // coordinates so Sofia can prefer semantic clicks and recover from misses.
+    const controls = await page.evaluate?.<Array<{
+      tag: string; role: string; name: string; selector: string;
+      x: number; y: number; width: number; height: number; disabled: boolean;
+    }>>(`(() => {
+      const nodes = Array.from(document.querySelectorAll(
+        'button, a[href], input, textarea, select, [role="button"], [role="link"], [role="menuitem"], [role="option"], [role="tab"]'
+      ));
+      return nodes.slice(0, 100).flatMap((node) => {
+        const el = node as HTMLElement;
+        const rect = el.getBoundingClientRect();
+        const style = getComputedStyle(el);
+        if (rect.width < 2 || rect.height < 2 || style.visibility === 'hidden' ||
+            style.display === 'none' || Number(style.opacity) === 0) return [];
+        const input = el as HTMLInputElement;
+        const name = (el.getAttribute('aria-label') || el.getAttribute('title') ||
+          el.innerText || input.placeholder || input.value || '').trim().replace(/\\s+/g, ' ').slice(0, 160);
+        const role = el.getAttribute('role') ||
+          (el.tagName === 'A' ? 'link' : el.tagName === 'BUTTON' ? 'button' :
+          el.tagName === 'INPUT' ? (input.type === 'checkbox' ? 'checkbox' : input.type === 'radio' ? 'radio' : 'textbox') :
+          el.tagName.toLowerCase());
+        let selector = el.id ? '#' + CSS.escape(el.id) : '';
+        if (!selector && el.getAttribute('data-testid')) selector = '[data-testid="' + el.getAttribute('data-testid') + '"]';
+        if (!selector) {
+          const siblings = el.parentElement ? Array.from(el.parentElement.children).filter((item) => item.tagName === el.tagName) : [];
+          selector = el.tagName.toLowerCase() + ':nth-of-type(' + (siblings.indexOf(el) + 1) + ')';
+        }
+        return [{ tag: el.tagName.toLowerCase(), role, name, selector,
+          x: Math.round(rect.x), y: Math.round(rect.y),
+          width: Math.round(rect.width), height: Math.round(rect.height),
+          disabled: Boolean((el as HTMLButtonElement).disabled || el.getAttribute('aria-disabled') === 'true') }];
+      });
+    })()`).catch(() => []);
+    if (controls.length) {
+      tree += "\\nINTERACTIVE CONTROLS (visible viewport coordinates):\\n" +
+        controls.map((item) => JSON.stringify(item)).join("\\n");
+    }
+    return { url: page.url(), title, tree: tree.slice(0, 12_000) };
   }
 
   async fingerprint(): Promise<string> {
