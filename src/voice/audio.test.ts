@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { SilenceUtteranceDetector, encodePcmWav, pcmDurationMs, pcmRms } from "./audio.js";
+import { convertAudioForDiscordPlayback } from "./ffmpeg-audio.js";
 
 function tone(durationMs: number, amplitude = 4_000): Buffer {
   const samples = Math.round(48_000 * 2 * (durationMs / 1_000));
@@ -41,4 +42,11 @@ test("silence detector ignores tiny blips and flushes a long utterance", () => {
   assert.equal(detector.push(silence(220)), undefined);
   const long = detector.push(tone(520));
   assert.ok(long);
+});
+
+test("ffmpeg converts WAV speech into Ogg Opus for Discord playback", async () => {
+  const wav = encodePcmWav(tone(200));
+  const converted = await convertAudioForDiscordPlayback(wav, "audio/wav");
+  assert.equal(converted.mimeType, "audio/ogg");
+  assert.ok(converted.bytes.byteLength > 16);
 });

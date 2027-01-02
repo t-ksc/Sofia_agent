@@ -69,7 +69,40 @@ test("voice session barge-in stops playback when the speaker talks again", async
   }
   assert.equal(events.includes("play"), true);
   session.handlePcm("owner", tone(40));
+  assert.equal(stopCount, 0);
+  session.handlePcm("owner", tone(260));
   assert.equal(stopCount > 0, true);
+  session.close();
+});
+
+test("voice barge-in cancels playback without throwing", async () => {
+  const pipeline = new DiscordVoicePipeline({
+    speechToText: { async transcribe() { return "hello"; } },
+    textToSpeech: { async synthesize() { return { bytes: new Uint8Array([1]), mimeType: "audio/mpeg" }; } },
+    agent: { async reply() { return { spokenText: "ได้ค่ะ", detailText: "ได้ค่ะ" }; } },
+  });
+  let releasePlay: (() => void) | undefined;
+  const session = new DiscordVoiceSession({
+    guildId: "1",
+    voiceChannelId: "2",
+    textChannelId: "3",
+    pipeline,
+    silenceMs: 80,
+    minUtteranceMs: 40,
+    maxUtteranceMs: 2_000,
+    canListenTo: () => true,
+    io: {
+      async play() { await new Promise<void>((resolve) => { releasePlay = resolve; }); },
+      stopPlayback() { releasePlay?.(); },
+      destroy() {},
+    },
+  });
+  const notice = session.playNotice("โซเฟียเข้าห้องเสียงแล้วค่ะ");
+  for (let attempt = 0; attempt < 20 && !releasePlay; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.doesNotThrow(() => session.bargeIn());
+  await notice;
   session.close();
 });
 

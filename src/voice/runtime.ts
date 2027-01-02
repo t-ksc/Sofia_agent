@@ -210,6 +210,9 @@ export async function createDiscordVoiceRuntime(options: DiscordVoiceRuntimeOpti
       decodeOpus,
       onDetail: async (text) => {
         await options.sender.sendMessage(textChannelId, text.slice(0, 1_800));
+        if (voiceChannelId !== textChannelId) {
+          await options.sender.sendMessage(voiceChannelId, text.slice(0, 1_800)).catch(() => undefined);
+        }
       },
       onError: (error) => options.onError?.(error),
     });
@@ -230,9 +233,10 @@ export async function createDiscordVoiceRuntime(options: DiscordVoiceRuntimeOpti
     });
     await libraries.voice.entersState(connection, libraries.voice.VoiceConnectionStatus.Ready, 15_000);
     connection.receiver.speaking.on("start", (userId) => {
+      if (userId === options.gateway.getBotUserId()) return;
       const session = sessions.get(guildId);
-      if (!session || !canListen(userId)) return;
-      session.bargeIn();
+      if (!session || !canListen(userId) || !session.isSpeaking) return;
+      // PCM energy and duration decide barge-in; a speaking packet alone is too noisy.
     });
     return createDiscordVoiceConnectionIo(libraries, connection);
   }
@@ -304,6 +308,7 @@ export async function createDiscordVoiceRuntime(options: DiscordVoiceRuntimeOpti
       await session.playNotice(voiceJoinNotice(true)).catch((error) => {
         console.error("voice.join.greeting_failed " + JSON.stringify({
           error: error instanceof Error ? error.message : String(error),
+          stack: error instanceof Error ? error.stack?.slice(0, 1_500) : undefined,
         }));
       });
       console.log("voice.join.ok " + JSON.stringify({ guildId, channelId: voiceChannelId }));
