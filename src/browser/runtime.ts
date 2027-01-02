@@ -616,54 +616,30 @@ export async function clickWithFallback(
     await locator.click({ timeout: PAGE_TIMEOUT_MS });
     return;
   } catch (error) {
-    if (isStrictModeViolation(error)) {
-      try {
-        const preferred = await preferredSearchLocator(page, target.selector);
-        if (preferred) {
-          await preferred.click({ timeout: PAGE_TIMEOUT_MS });
-          return;
-        }
-        if (await clickFirstVisibleEnabled(locator)) return;
-      } catch { /* try the next fallback */ }
+    // Re-identify a stale target only from explicit semantic evidence.
+    const semanticLocators: PlaywrightLocatorHandle[] = [];
+    const semanticName = target.name ?? target.text;
+    if (target.role && page.getByRole) {
+      semanticLocators.push(page.getByRole(target.role, semanticName ? { name: semanticName, exact: true } : undefined));
     }
-    if (page.getByRole) {
-      const role = target.role || (isSubmitLikeTarget(target) ? "button" : undefined);
-      if (role) {
-        try {
-          const byRole = page.getByRole(role, target.name || target.text ? { name: target.name ?? target.text } : undefined);
-          await byRole.click({ timeout: PAGE_TIMEOUT_MS });
-          return;
-        } catch {
-          try {
-            if (await clickFirstVisibleEnabled(page.getByRole(role, target.name || target.text ? { name: target.name ?? target.text } : undefined))) return;
-          } catch { /* try Enter for submit-like targets */ }
-        }
-      }
+    if (target.text && page.getByText) {
+      semanticLocators.push(page.getByText(target.text, { exact: true }));
     }
-    if (target.selector && target.text && page.getByText) {
+    for (const candidate of semanticLocators) {
       try {
-        await page.getByText(target.text).click({ timeout: PAGE_TIMEOUT_MS });
+        if (!candidate.count || (await candidate.count()) !== 1) continue;
+        if (!(await locatorIsUsable(candidate))) continue;
+        await candidate.click({ timeout: PAGE_TIMEOUT_MS });
         return;
-      } catch { /* try Enter for submit-like targets */ }
+      } catch { /* ambiguous or stale: do not click another element */ }
     }
-    // Never force-click an element that Playwright considers hidden, covered,
-    // detached, or otherwise non-interactable. A forced click can activate the
-    // wrong control and makes recovery evidence unreliable.
-    if (isSubmitLikeTarget(target)) {
+    if (isSubmitLikeTarget(target) && target.selector) {
       try {
-        if (target.selector) {
-          const submitTarget = page.locator(target.selector).first?.() ?? page.locator(target.selector);
-          await submitTarget.press("Enter", { timeout: PAGE_TIMEOUT_MS });
-        } else if (page.keyboard) {
-          await page.keyboard.press("Enter");
-        } else {
-          throw error;
-        }
+        const submitTarget = page.locator(target.selector).first?.() ?? page.locator(target.selector);
+        await submitTarget.press("Enter", { timeout: PAGE_TIMEOUT_MS });
         return;
       } catch { /* surface the original click failure */ }
     }
-    // Coordinates are only valid when they were the original target. Do not
-    // reuse potentially stale coordinates after a semantic locator failed.
     throw error;
   }
 }

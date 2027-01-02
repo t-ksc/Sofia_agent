@@ -431,33 +431,52 @@ test("fill and press fall back to the first visible enabled search box after a s
   assert.deepEqual(actions, ["fill-searchbox:__nichchaphxt", "press-searchbox:Enter"]);
 });
 
-test("click fallback uses the first visible enabled match after a strict mode violation", async () => {
+test("click recovery does not choose an arbitrary visible match after a strict mode violation", async () => {
   const clicks: string[] = [];
-  const visible: PlaywrightLocatorHandle = {
-    click: async () => { clicks.push("visible"); },
-    fill: async () => {},
-    press: async () => { clicks.push("enter"); },
-    isVisible: async () => true,
-    isEnabled: async () => true,
-  };
   const locator: PlaywrightLocatorHandle = {
-    click: async () => {
-      throw new Error("locator.click: Error: strict mode violation: locator('input[name=\"btnK\"]') resolved to 2 elements");
-    },
+    click: async () => { throw new Error("strict mode violation: locator resolved to 2 elements"); },
     fill: async () => {},
     press: async () => {},
-    filter: () => ({
-      ...visible,
-      first: () => visible,
-    }),
-    first: () => visible,
+    count: async () => 2,
+    nth: () => ({ click: async () => { clicks.push("wrong"); }, fill: async () => {}, press: async () => {} }),
+  };
+  const page = { locator: () => locator, mouse: { wheel: async () => {} } } as unknown as PlaywrightPageHandle;
+  await assert.rejects(
+    () => clickWithFallback(page, { selector: 'input[name="btnK"]' }, (handle, target) => handle.locator(target.selector || "body")),
+    /strict mode violation/,
+  );
+  assert.deepEqual(clicks, []);
+});
+
+test("click recovery re-identifies a stale selector by one exact semantic match", async () => {
+  const actions: string[] = [];
+  const stale: PlaywrightLocatorHandle = { click: async () => { throw new Error("element is not attached to the DOM"); }, fill: async () => {}, press: async () => {} };
+  const fresh: PlaywrightLocatorHandle = {
+    click: async () => { actions.push("fresh-semantic-click"); }, fill: async () => {}, press: async () => {},
+    count: async () => 1, isVisible: async () => true, isEnabled: async () => true,
   };
   const page = {
-    locator: () => locator,
+    locator: () => stale,
+    getByRole: (_role: string, options?: Record<string, unknown>) => { assert.deepEqual(options, { name: "Continue", exact: true }); return fresh; },
     mouse: { wheel: async () => {} },
   } as unknown as PlaywrightPageHandle;
-  await clickWithFallback(page, { selector: 'input[name="btnK"]' }, (handle, target) => handle.locator(target.selector || "body"));
-  assert.deepEqual(clicks, ["visible"]);
+  await clickWithFallback(page, { selector: "#old-button", role: "button", name: "Continue" }, (handle, target) => handle.locator(target.selector || "body"));
+  assert.deepEqual(actions, ["fresh-semantic-click"]);
+});
+
+test("click recovery refuses ambiguous semantic matches after a page change", async () => {
+  const actions: string[] = [];
+  const stale: PlaywrightLocatorHandle = { click: async () => { throw new Error("element is not attached to the DOM"); }, fill: async () => {}, press: async () => {} };
+  const ambiguous: PlaywrightLocatorHandle = {
+    click: async () => { actions.push("wrong-click"); }, fill: async () => {}, press: async () => {},
+    count: async () => 2, isVisible: async () => true, isEnabled: async () => true,
+  };
+  const page = { locator: () => stale, getByRole: () => ambiguous, mouse: { wheel: async () => {} } } as unknown as PlaywrightPageHandle;
+  await assert.rejects(
+    () => clickWithFallback(page, { selector: "#old-button", role: "button", name: "Continue" }, (handle, target) => handle.locator(target.selector || "body")),
+    /not attached to the DOM/,
+  );
+  assert.deepEqual(actions, []);
 });
 
 
