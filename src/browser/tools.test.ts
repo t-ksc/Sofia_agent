@@ -105,7 +105,10 @@ test("browser tools report missing page, selector and closed session errors", as
   assert.equal(typeof clicked.pageId, "string");
   const opened = await harness.tool("browser.open").execute({}, {} as never) as { pageId: string };
   await assert.rejects(harness.tool("browser.click").execute({ pageId: opened.pageId }, {} as never), /non-empty selector/);
-  await assert.rejects(harness.tool("browser.observe").execute({ pageId: "missing-page" }, {} as never), /Unknown browser page/);
+  const fallback = await harness.tool("browser.observe").execute({ pageId: "missing-page" }, {} as never) as { pageId: string };
+  assert.equal(fallback.pageId, opened.pageId);
+  const templated = await harness.tool("browser.observe").execute({ pageId: "{{steps.open-google.pageId}}" }, {} as never) as { pageId: string };
+  assert.equal(templated.pageId, opened.pageId);
   await harness.tool("browser.close").execute({}, {} as never);
   await assert.rejects(harness.tool("browser.observe").execute({ pageId: opened.pageId }, {} as never), /session is closed/);
 });
@@ -262,7 +265,8 @@ test("browser.close removes a page handle even when the runtime close fails", as
   const observe = tools.find((item) => item.name === "browser.observe")!;
   await open.execute({}, {} as never);
   await assert.rejects(close.execute({ pageId: "page-failure" }, {} as never), /page close failed/);
-  await assert.rejects(observe.execute({ pageId: "page-failure" }, {} as never), /Unknown browser page/);
+  const observed = await observe.execute({}, {} as never) as { pageId: string };
+  assert.equal(typeof observed.pageId, "string");
 });
 
 test("browser.close clears a broken session handle even when session close fails", async () => {

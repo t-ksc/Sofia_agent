@@ -7,12 +7,14 @@ import {
   reconcilingChatMessage,
 } from "./tool-retry.js";
 
-test("idempotent browser actions are retry-safe while submit clicks are not", () => {
+test("idempotent browser actions and search submits are retry-safe while payment clicks are not", () => {
   assert.equal(isIdempotentRetryableCall("browser.goto", { url: "https://google.com" }, ["browser", "read"]), true);
   assert.equal(isIdempotentRetryableCall("browser.open", {}, ["browser"]), true);
   assert.equal(isIdempotentRetryableCall("browser.screenshot", { pageId: "page-1" }, ["browser"]), true);
   assert.equal(isIdempotentRetryableCall("browser.action", { action: "scroll" }, ["browser"]), true);
-  assert.equal(isIdempotentRetryableCall("browser.click", { selector: "button[type=submit]" }, ["browser"]), false);
+  assert.equal(isIdempotentRetryableCall("browser.click", { selector: "button[type=submit]" }, ["browser"]), true);
+  assert.equal(isIdempotentRetryableCall("browser.click", { selector: "button.pay", textTarget: "Purchase" }, ["browser"]), false);
+  assert.equal(isIdempotentRetryableCall("browser.search", { query: "weather" }, ["browser"]), true);
   assert.equal(isIdempotentRetryableCall("workspace.write_file", { path: "a.txt" }, ["write"]), false);
   assert.equal(isIdempotentRetryableCall("workspace.read_file", { path: "a.txt" }, ["read"]), true);
 });

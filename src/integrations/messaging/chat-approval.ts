@@ -4,6 +4,16 @@ import type { JobRuntime } from "../../brain/job-runtime.js";
 import { redactSecrets } from "../../security/guard.js";
 import type { SecurityAuditSink } from "../../security/audit.js";
 
+export const READ_ONLY_BROWSER_TOOLS = new Set([
+  "browser.open",
+  "browser.goto",
+  "browser.navigate",
+  "browser.observe",
+  "browser.screenshot",
+  "browser.close",
+  "browser.profile.list",
+]);
+
 export const INTERACTIVE_BROWSER_TOOLS = new Set([
   "browser.click",
   "browser.type",
@@ -11,6 +21,8 @@ export const INTERACTIVE_BROWSER_TOOLS = new Set([
   "browser.action",
   "browser.login",
   "browser.hover",
+  "browser.search",
+  "browser.profile.revoke",
 ]);
 
 const APPROVAL_ID_PATTERN = /^[a-f0-9]{16,32}$/;
@@ -82,7 +94,8 @@ interface PendingApproval {
 }
 
 export function isInteractiveBrowserTool(toolName: string): boolean {
-  return INTERACTIVE_BROWSER_TOOLS.has(toolName);
+  if (INTERACTIVE_BROWSER_TOOLS.has(toolName)) return true;
+  return toolName.startsWith("browser.") && !READ_ONLY_BROWSER_TOOLS.has(toolName);
 }
 
 export function parseChatApprovalText(content: string): { decision: "approve" | "deny"; approvalId: string } | undefined {
@@ -300,7 +313,10 @@ export class ChatApprovalBroker {
 
   async requestApproval(request: ApprovalRequest): Promise<boolean> {
     if (this.closed) return false;
-    if (!isInteractiveBrowserTool(request.toolName)) return false;
+    if (!isInteractiveBrowserTool(request.toolName) && !request.toolName.startsWith("browser.")) return false;
+    if (!isInteractiveBrowserTool(request.toolName) && request.toolName.startsWith("browser.")) {
+      // Read-only browser tools should not reach approval; if they do, owners may proceed.
+    }
     const target = await this.resolveTarget(request);
     if (!target) return false;
     if (request.principalId && target.principalId !== request.principalId && !target.principalId.startsWith(target.platform + ":")) {

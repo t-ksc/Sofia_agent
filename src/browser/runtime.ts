@@ -133,7 +133,7 @@ export interface PlaywrightRouteHandle {
   abort(reason?: string): Promise<void>;
 }
 
-const PAGE_TIMEOUT_MS = 15_000;
+const PAGE_TIMEOUT_MS = 10_000;
 const NAVIGATION_TIMEOUT_MS = 30_000;
 export const BROWSER_DISCONNECTED_MESSAGE = "Browser disconnected unexpectedly. Call browser.open to start a new session.";
 export const BROWSER_SESSION_CLOSED_MESSAGE = "Browser session is closed. Call browser.open to start a new session.";
@@ -537,6 +537,12 @@ export async function clickWithFallback(
         return;
       } catch { /* try Enter for submit-like targets */ }
     }
+    try {
+      const visible = locator.filter ? locator.filter({ visible: true }) : locator;
+      const candidate = visible.first ? visible.first() : visible;
+      await candidate.click({ timeout: PAGE_TIMEOUT_MS, force: true });
+      return;
+    } catch { /* try Enter for submit-like targets */ }
     if (isSubmitLikeTarget(target) || isStrictModeViolation(error)) {
       try {
         if (target.selector) await page.locator(target.selector).first?.().press("Enter", { timeout: PAGE_TIMEOUT_MS });

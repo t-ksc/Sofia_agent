@@ -38,8 +38,29 @@ export function isIdempotentRetryableCall(
     return IDEMPOTENT_BROWSER_ACTIONS.has(String(input.action ?? ""));
   }
   if (IDEMPOTENT_BROWSER_TOOLS.has(tool)) return true;
+  if (tool === "browser.search") return true;
+  if (isSearchSubmitBrowserCall(tool, input) && !isHighRiskBrowserCall(tool, input)) return true;
   if (tool.startsWith("browser.")) return false;
   return Boolean(effects?.length) && effects!.every((effect) => effect === "read");
+}
+
+const HIGH_RISK_BROWSER_PATTERN = /(?:password|passwd|secret|token|otp|pin|cvv|cvc|card|iban|ssn|payment|credential|purchase|checkout|pay now|send message|compose)/i;
+
+export function isHighRiskBrowserCall(tool: string, input: Record<string, unknown> = {}): boolean {
+  if (!tool.startsWith("browser.")) return false;
+  if (tool === "browser.login" || tool === "browser.profile.revoke") return true;
+  const haystack = [input.selector, input.text, input.value, input.query, input.name, input.textTarget, input.action]
+    .filter((value) => typeof value === "string")
+    .join(" ");
+  return HIGH_RISK_BROWSER_PATTERN.test(haystack);
+}
+
+export function isSearchSubmitBrowserCall(tool: string, input: Record<string, unknown> = {}): boolean {
+  if (tool === "browser.search") return true;
+  if (tool === "browser.type" || tool === "browser.fill") return input.pressEnter === true || input.submit === true;
+  if (tool !== "browser.click") return false;
+  const haystack = [input.selector, input.textTarget, input.name, input.role].filter((value) => typeof value === "string").join(" ").toLowerCase();
+  return /btnk|submit|search|google search|button\[type=.?submit/.test(haystack);
 }
 
 export function isBrowserSessionSetupCall(tool: string): boolean {

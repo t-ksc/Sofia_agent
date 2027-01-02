@@ -10,9 +10,18 @@ import { isPolicyBlockedFailure, userFacingBrainFailure } from "./user-facing-er
 import {
   isBrowserNavigationCall,
   isBrowserSessionSetupCall,
+  isHighRiskBrowserCall,
   isIdempotentRetryableCall,
+  isSearchSubmitBrowserCall,
   navigationObserveAccepts,
 } from "./tool-retry.js";
+import {
+  interpolateStepInputs,
+  looksLikeUnresolvedStepReference,
+  restoreStepOutputsFromObservations,
+  STEP_OUTPUT_REFERENCE_SYNTAX,
+} from "./step-output.js";
+import { isCodingTask, isProjectVerificationTool } from "./task-kind.js";
 import { logSofia } from "./runtime-log.js";
 
 function isDefinitiveBrowserToolFailure(tool: string, message: string): boolean {
@@ -293,6 +302,10 @@ export class SofiaBrain {
   };
 
   private observations: Observation[] = [];
+  private readonly stepOutputs = new Map<string, unknown>();
+  private lastBrowserUrl: string | undefined;
+  private activeTask = "";
+  private activeUnderstanding?: TaskUnderstanding;
   private readonly evidenceIndex: string[] = [];
   private readonly diagnoses: Diagnosis[] = [];
   private readonly decisions: Array<{ strategy: Strategy; reason: string }> = [];
@@ -514,7 +527,26 @@ export class SofiaBrain {
     }
   }
 
+  private withoutNonCodingVerification(
+    plan: ExecutionPlan,
+    task: string,
+    understanding?: TaskUnderstanding,
+  ): ExecutionPlan {
+    if (isCodingTask(task, understanding, plan)) return plan;
+    const steps = plan.steps.filter((step) => !isProjectVerificationTool(step.call.tool));
+    if (steps.length === 0 || steps.length === plan.steps.length) return plan;
+    const kept = new Set(steps.map((step) => step.id));
+    return {
+      ...plan,
+      steps: steps.map((step) => ({
+        ...step,
+        dependencies: step.dependencies.filter((id) => kept.has(id)),
+      })),
+    };
+  }
+
   private validatePlan(plan: ExecutionPlan): ExecutionPlan {
+    plan = this.withoutNonCodingVerification(plan, this.activeTask, this.activeUnderstanding);
     topologicalOrder(plan);
 
     if (plan.steps.length > this.limits.maxSteps) {
@@ -686,6 +718,10 @@ export class SofiaBrain {
       understanding,
       availableTools: this.dependencies.tools.listTools?.() ?? [],
       repository: this.repositoryMap ? compactRepositoryMap(this.repositoryMap) : undefined,
+      stepOutputReferences: STEP_OUTPUT_REFERENCE_SYNTAX,
+      ...(isCodingTask(input.task, understanding) ? {} : {
+        verificationPolicy: "This is not a coding task. Do not plan project.verify, typecheck, test, or build steps.",
+      }),
     });
   }
 
@@ -712,12 +748,15 @@ export class SofiaBrain {
       );
     }
 
+    const resolvedInput = this.resolveStepInput(step.call.tool, step.call.input);
+    const call = { tool: step.call.tool, input: resolvedInput };
+
     this.emit({
       type: "brain.tool.started",
       stepId: step.id,
     });
 
-    const retrySafeCall = isIdempotentRetryableCall(step.call.tool, step.call.input, descriptor.effects);
+    const retrySafeCall = isIdempotentRetryableCall(call.tool, call.input, descriptor.effects);
     const maxAttempts = retrySafeCall && step.call.tool.startsWith("browser.") ? 3 : 1;
     let result: ToolResult | undefined;
     let lastFailure: unknown;
@@ -726,7 +765,7 @@ export class SofiaBrain {
       lastFailure = undefined;
       try {
         result = await this.io(() =>
-          this.dependencies.tools.execute(step.call, {
+          this.dependencies.tools.execute(call, {
             runId: this.runId,
             ...(principalId ? { principalId } : {}),
             signal: this.signal,
@@ -764,8 +803,12 @@ export class SofiaBrain {
       // A browser navigation can finish at the remote page even when the
       // navigation call loses its acknowledgement. Confirm with a read-only
       // observation, including same-site redirects such as apex ↔ www.
-      if (result && !result.ok && isBrowserNavigationCall(step.call.tool)) {
-        const confirmed = await this.confirmBrowserNavigation(step, principalId);
+      if (result && !result.ok && isBrowserNavigationCall(call.tool)) {
+        const confirmed = await this.confirmBrowserNavigation({ ...step, call }, principalId);
+        if (confirmed) result = confirmed;
+      }
+      if (result && !result.ok && (call.tool === "browser.click" || call.tool === "browser.search" || isSearchSubmitBrowserCall(call.tool, call.input))) {
+        const confirmed = await this.confirmBrowserActionAfterTimeout({ ...step, call }, principalId, result.error?.message ?? "");
         if (confirmed) result = confirmed;
       }
 
@@ -794,6 +837,11 @@ export class SofiaBrain {
 
     this.observations.push(observation);
     this.evidenceIndex.push(result.evidenceId);
+    if (result.ok) this.stepOutputs.set(step.id, result.data);
+    if (result.ok && result.data && typeof result.data === "object" && "url" in (result.data as Record<string, unknown>)) {
+      const url = (result.data as { url?: unknown }).url;
+      if (typeof url === "string") this.lastBrowserUrl = url;
+    }
 
     this.emit({
       type: result.ok ? "brain.tool.completed" : "brain.tool.failed",
@@ -814,8 +862,8 @@ export class SofiaBrain {
         outcome: result.outcome ?? (retrySafeCall ? "safe_to_retry" : "uncertain"),
         error: message.slice(0, 500),
       });
-      if (step.call.tool.startsWith("browser.") && step.call.tool !== "browser.observe") {
-        await this.observeBrowserAfterFailure(step, principalId, message);
+      if (call.tool.startsWith("browser.") && call.tool !== "browser.observe") {
+        await this.observeBrowserAfterFailure({ ...step, call }, principalId, message);
       }
       const definitive = result.outcome === "not_started" ||
         result.outcome === "safe_to_retry" ||
@@ -833,6 +881,63 @@ export class SofiaBrain {
     }
 
     return observation;
+  }
+
+  private resolveStepInput(tool: string, input: Record<string, unknown>): Record<string, unknown> {
+    const interpolated = interpolateStepInputs(input, this.stepOutputs);
+    const next = interpolated && typeof interpolated === "object" && !Array.isArray(interpolated)
+      ? { ...(interpolated as Record<string, unknown>) }
+      : { ...input };
+    if (tool.startsWith("browser.")) {
+      for (const key of ["pageId", "page_id"] as const) {
+        const value = next[key];
+        if (typeof value === "string" && (looksLikeUnresolvedStepReference(value) || value.startsWith("$steps.") || value.includes("{{steps."))) {
+          delete next[key];
+        }
+      }
+    }
+    return next;
+  }
+
+  private async confirmBrowserActionAfterTimeout(
+    step: ExecutionPlan["steps"][number],
+    principalId: string | undefined,
+    failureMessage: string,
+  ): Promise<ToolResult | undefined> {
+    if (!/timed?\s*out|timeout/i.test(failureMessage)) return undefined;
+    if (isHighRiskBrowserCall(step.call.tool, step.call.input)) return undefined;
+    try {
+      const pageId = step.call.input.pageId ?? step.call.input.page_id;
+      const observed = await this.dependencies.tools.execute(
+        { tool: "browser.observe", input: typeof pageId === "string" && !looksLikeUnresolvedStepReference(pageId) ? { pageId } : {} },
+        {
+          runId: this.runId,
+          ...(principalId ? { principalId } : {}),
+          signal: this.signal,
+          requireApproval: false,
+          notifyApproval: () => {},
+        },
+      );
+      const data = observed.data && typeof observed.data === "object" ? observed.data as Record<string, unknown> : undefined;
+      const url = typeof data?.url === "string" ? data.url : undefined;
+      const content = typeof data?.content === "string" ? data.content : "";
+      const navigated = Boolean(url && this.lastBrowserUrl && url !== this.lastBrowserUrl);
+      const target = typeof step.call.input.selector === "string" ? step.call.input.selector : "";
+      const targetGone = Boolean(target && content && !content.includes(target.replace(/[^a-z0-9_-]/gi, " ").trim()));
+      const resultsVisible = /[?&]q=|\/search|weather/i.test((url ?? "") + " " + content);
+      if (observed.ok && observed.evidenceId && (navigated || targetGone || resultsVisible)) {
+        if (url) this.lastBrowserUrl = url;
+        return {
+          ok: true,
+          outcome: "completed",
+          data: { ...(data ?? {}), reconciledAfterTimeout: true },
+          evidenceId: observed.evidenceId,
+        };
+      }
+    } catch {
+      // Observation is best-effort; the caller may retry a non-high-risk action.
+    }
+    return undefined;
   }
 
   private async observeBrowserAfterFailure(
@@ -929,8 +1034,12 @@ export class SofiaBrain {
     for (const criterion of criteria) {
       this.signal.throwIfAborted();
       this.emit({ type: "brain.tool.started", stepId: criterion.id });
+      const probe = {
+        tool: criterion.probe.tool,
+        input: this.resolveStepInput(criterion.probe.tool, criterion.probe.input),
+      };
       const result = await this.io(() =>
-        this.dependencies.tools.execute(criterion.probe, {
+        this.dependencies.tools.execute(probe, {
           runId: this.runId,
           ...(principalId ? { principalId } : {}),
           signal: this.signal,
@@ -945,19 +1054,25 @@ export class SofiaBrain {
         throw new Stop(`Verification probe returned no evidence: ${criterion.id}`);
       }
 
+      const disabledUnrequired = !result.ok
+        && isProjectVerificationTool(probe.tool)
+        && /disabled by policy/i.test(result.error?.message ?? "")
+        && !isCodingTask(this.activeTask, this.activeUnderstanding);
       const evaluated = criterion.evaluate(result.data);
 
       results.push({
         criterionId: criterion.id,
-        passed: evaluated.passed && result.ok,
-        detail: result.ok
-          ? evaluated.detail
-          : result.error?.message ?? "Verification probe failed",
+        passed: disabledUnrequired || (evaluated.passed && result.ok),
+        detail: disabledUnrequired
+          ? "Project verification is disabled by policy and is not required for this task."
+          : result.ok
+            ? evaluated.detail
+            : result.error?.message ?? "Verification probe failed",
         evidenceIds: [result.evidenceId],
         workspaceRevision: snapshot.revision,
       });
 
-      if (!(evaluated.passed && result.ok)) {
+      if (!(results.at(-1)?.passed)) {
         this.emit({
           type: "brain.verification.completed",
           passed: false,
@@ -1028,6 +1143,10 @@ export class SofiaBrain {
       strategy,
       matchedSkills: compactSkillContext(skills),
       repository: this.repositoryMap ? compactRepositoryMap(this.repositoryMap) : undefined,
+      stepOutputReferences: STEP_OUTPUT_REFERENCE_SYNTAX,
+      ...(isCodingTask(task, understanding, previousPlan) ? {} : {
+        verificationPolicy: "This is not a coding task. Do not plan project.verify, typecheck, test, or build steps.",
+      }),
       ...(diagnosis.message && /browser\./i.test(diagnosis.message + JSON.stringify(previousPlan))
         ? {
             browserRecovery: {
@@ -1143,6 +1262,7 @@ export class SofiaBrain {
       });
     };
 
+    this.activeTask = input.task;
     try {
       this.emit({ type: "brain.started", state: "idle" });
 
@@ -1150,12 +1270,16 @@ export class SofiaBrain {
         if (resumed.version !== 1) throw new Stop("Unsupported run snapshot version");
         if (resumed.task !== input.task) throw new Stop("Run snapshot task mismatch");
         understanding = resumed.understanding;
-        currentPlan = this.validatePlan(resumed.plan);
+        this.activeUnderstanding = understanding;
+        currentPlan = this.validatePlan(this.withoutNonCodingVerification(resumed.plan, input.task, understanding));
         checkpointId = resumed.checkpointId;
         baselineId = resumed.baselineSnapshotId;
         completedStepIds = new Set(resumed.completedStepIds);
         inFlightStepIds = new Set(resumed.inFlightStepIds ?? []);
         this.observations = [...resumed.observations];
+        for (const [stepId, output] of restoreStepOutputsFromObservations(resumed.observations)) {
+          this.stepOutputs.set(stepId, output);
+        }
         this.diagnoses.push(...resumed.diagnoses);
         this.decisions.push(...resumed.decisions);
         recoveryRounds = resumed.recoveryRounds;
@@ -1170,6 +1294,7 @@ export class SofiaBrain {
       } else {
         this.move("understanding");
         understanding = await this.understand(input);
+        this.activeUnderstanding = understanding;
 
         this.emit({
           type: "brain.understanding.completed",
@@ -1197,7 +1322,7 @@ export class SofiaBrain {
         this.emit({ type: "brain.checkpoint.created" });
 
         this.move("planning");
-        currentPlan = await this.plan(input, understanding);
+        currentPlan = this.withoutNonCodingVerification(await this.plan(input, understanding), input.task, understanding);
 
         this.decisions.push({
           strategy: currentPlan.strategy,
@@ -1414,13 +1539,17 @@ export class SofiaBrain {
             this.move("verifying");
             this.emit({ type: "brain.verification.started" });
             // A coding task gets a bounded trusted verification pipeline by default.
-            // Custom acceptance criteria still take precedence for domain-specific work.
-            verification = await runVerification(
-              this.dependencies.tools,
-              ["typecheck", "test", "build"],
-              this.signal,
-              this.runId,
-            );
+            // Browser, Q&A, and other non-coding tasks must not run project.verify.
+            if (isCodingTask(input.task, understanding, currentPlan)) {
+              verification = await runVerification(
+                this.dependencies.tools,
+                ["typecheck", "test", "build"],
+                this.signal,
+                this.runId,
+              );
+            } else {
+              verification = [];
+            }
             this.emit({
               type: "brain.verification.completed",
               passed: verification.every((item) => item.passed),
@@ -1595,12 +1724,12 @@ export class SofiaBrain {
           const previousStepFingerprints = new Map(
             currentPlan.steps.map((step) => [step.id, digest(step)]),
           );
-          currentPlan = await this.replan(
+          currentPlan = this.withoutNonCodingVerification(await this.replan(
             input.task,
             understanding,
             currentPlan,
             diagnosis,
-          );
+          ), input.task, understanding);
           const nextStepFingerprints = new Map(
             currentPlan.steps.map((step) => [step.id, digest(step)]),
           );

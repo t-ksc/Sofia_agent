@@ -1647,6 +1647,9 @@ test("Brain reconciles an uncertain non-idempotent submit click instead of retry
         error: { category: "tool_error", message: "browser.click timed out after 15000ms." },
       };
     }
+    if (call.tool === "browser.observe") {
+      return { ok: true, data: { url: clicks > 0 ? "https://example.com/thanks" : "https://example.com/", title: "Example", content: "submitted" }, evidenceId: "observe" };
+    }
     return { ok: true, data: { url: "https://example.com/", title: "Example" }, evidenceId: "observe" };
   };
   const brain = createSofiaBrain({
@@ -1660,10 +1663,17 @@ test("Brain reconciles an uncertain non-idempotent submit click instead of retry
       reason: "Click submit.",
       steps: [{ id: "submit-form", objective: "Submit", dependencies: [], call: { tool: "browser.click", input: { pageId: "page-1", selector: "button[type=submit]" } } }],
     },
+    acceptanceCriteria: [{
+      id: "submitted",
+      description: "The form navigated after submit",
+      probe: { tool: "browser.observe", input: { pageId: "page-1" } },
+      evaluate(data) {
+        return { passed: !!data && typeof data === "object" && String((data as { url?: string }).url ?? "").includes("thanks"), detail: "Submit navigated." };
+      },
+    }],
   });
-  assert.equal(clicks, 1, "an uncertain submit click must not be replayed");
-  assert.equal(report.completed, false);
-  assert.match(report.summary, /outcome was not durably confirmed|cannot be replayed safely|reconcile/i);
+  assert.equal(clicks, 1, "a timed-out submit click is confirmed by observation instead of replayed");
+  assert.equal(report.completed, true, report.summary);
 });
 
 test("Brain observes the page after a browser tool failure and does not repeat the same broken call", async () => {

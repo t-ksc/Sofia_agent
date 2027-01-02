@@ -1109,7 +1109,7 @@ function uncertainSnapshot(task: string, runId: string): import("./run-state.js"
         id: "submit-form",
         objective: "Submit the form",
         dependencies: [],
-        call: { tool: "browser.click", input: { page_id: "page-1", selector: "button[type=submit]" } },
+        call: { tool: "browser.click", input: { page_id: "page-1", selector: "button.pay", textTarget: "Purchase" } },
       }],
     },
     acceptanceCriteria: [],

@@ -10,7 +10,7 @@ import {
 
 export interface BrowserToolOptions { profileSessions?: BrowserProfileSessionManager; ownerId?: string; allowLogin?: boolean; }
 
-const TOOL_TIMEOUT_MS = 30_000;
+const TOOL_TIMEOUT_MS = 10_000;
 const NAVIGATION_TOOL_TIMEOUT_MS = 45_000;
 
 function createMutex() {
@@ -148,10 +148,19 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
     return pageId;
   };
 
+  const isUnusablePageId = (pageId: string): boolean =>
+    /(?:\{\{\s*)?\$?\{?steps\.[A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+/.test(pageId);
+
   const resolvePage = async (input: Record<string, unknown>, tool: string, options: { createIfMissing?: boolean } = {}) => {
     dropDeadSession();
     const requested = readPageId(input, tool, false);
-    if (requested) return page(requested);
+    if (requested && !isUnusablePageId(requested)) {
+      try {
+        return page(requested);
+      } catch (error) {
+        if (!(error instanceof Error) || !/Unknown browser page/.test(error.message)) throw error;
+      }
+    }
     if (session) {
       syncSessionPages();
       if (activePageId && pages.has(activePageId)) return page(activePageId);
