@@ -119,6 +119,9 @@ export class LiveComputerSession {
     this.options.owners.assertOwner(this.options.principalId);
     if (this.status !== "takeover") throw new Error("Takeover is not active.");
     await this.options.surface.execute(action);
+    // Refresh the owner-visible frame synchronously after manual input so a tab
+    // switch never leaves Live View showing the previously selected page.
+    await this.captureLatest();
   }
 
   private async run(): Promise<void> {
