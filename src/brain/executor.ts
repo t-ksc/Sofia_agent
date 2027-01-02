@@ -1755,7 +1755,7 @@ export class SofiaBrain {
           const lastBrowserObservation = [...this.observations].reverse().find((item) =>
             item.ok && item.tool.startsWith("browser.") && item.tool !== "browser.screenshot",
           );
-          const observedUrl = lastBrowserObservation?.preview.match(/"url"\s*:\s*"((?:https?:\\/\\/)[^"]+)"/)?.[1];
+          const observedUrl = lastBrowserObservation?.preview.match(/"url"\s*:\s*"(https?:[^"]+)"/)?.[1];
           const hasBrowserSetup = currentPlan.steps.some((step) => isBrowserSessionSetupCall(step.call.tool));
           if (observedUrl && !hasBrowserSetup) {
             // The browser.open result becomes the fresh active page. Old pageIds
