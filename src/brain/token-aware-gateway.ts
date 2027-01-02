@@ -257,9 +257,34 @@ function observeWithAbort<T>(
   });
 }
 
+const DEFAULT_UNMEASURED_ROUTE_LATENCY_MS = 1_000;
+const LATENCY_SCORE_BUCKET_MS = 100;
+const LATENCY_EWMA_ALPHA = 0.25;
+
+function phasePrioritizesLatency(phase: BrainPhase): boolean {
+  return phase === "understand" || phase === "respond" || phase === "finalize";
+}
+
 export class TokenAwareGateway {
   private readonly routeFailures = new Map<string, number>();
   private readonly routeOpenUntil = new Map<string, number>();
+  /** Process-local EWMA; provider latency is learned from completed calls only. */
+  private readonly routeLatencyEwmaMs = new Map<string, number>();
+
+  private recordRouteLatency(routeId: string, elapsedMs: number, phase: BrainPhase): void {
+    const sample = Math.max(1, elapsedMs);
+    const previous = this.routeLatencyEwmaMs.get(routeId);
+    const next = previous === undefined
+      ? sample
+      : previous * (1 - LATENCY_EWMA_ALPHA) + sample * LATENCY_EWMA_ALPHA;
+    this.routeLatencyEwmaMs.set(routeId, next);
+    logSofia("brain.route.latency", {
+      phase,
+      routeId,
+      latencyMs: sample,
+      latencyEwmaMs: Math.round(next),
+    });
+  }
 
   constructor(
     private readonly budget: TokenBudget,
@@ -362,11 +387,18 @@ export class TokenAwareGateway {
           outputTokens: maxOutputTokens > 0 ? maxOutputTokens : 0,
         });
 
+        const latencyMs = this.routeLatencyEwmaMs.get(route.id)
+          ?? DEFAULT_UNMEASURED_ROUTE_LATENCY_MS;
+        const latencyWeight = phasePrioritizesLatency(input.phase)
+          ? BigInt(Math.max(1, Math.ceil(latencyMs / LATENCY_SCORE_BUCKET_MS)))
+          : 1n;
         const candidate = {
           route,
           prepared,
           maxOutputTokens,
-          score: estimatedCost * BigInt(1 + failures * 4),
+          // Conversational phases optimize the cost/latency product using observed
+          // provider latency. Other phases retain the existing cost-first policy.
+          score: estimatedCost * BigInt(1 + failures * 4) * latencyWeight,
           missingCapabilities,
         };
         if (missingCapabilities.length === 0) candidates.push(candidate);
@@ -435,6 +467,7 @@ export class TokenAwareGateway {
         }
 
         attempted += 1;
+        const routeStartedAt = Date.now();
         try {
           const reply = await observeWithAbort(
             candidate.prepared.invoke({
@@ -471,6 +504,7 @@ export class TokenAwareGateway {
 
           this.routeFailures.delete(candidate.route.id);
           this.routeOpenUntil.delete(candidate.route.id);
+          this.recordRouteLatency(candidate.route.id, Date.now() - routeStartedAt, input.phase);
           return { value: reply.value, usage: reply.usage };
         } catch (error: unknown) {
           const meteredUsage = error instanceof MeteredProviderError

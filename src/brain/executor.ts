@@ -418,6 +418,7 @@ export class SofiaBrain {
   private async infer(
     phase: "understand" | "respond" | "plan" | "replan" | "subagent",
     payload: Record<string, unknown>,
+    options: { images?: Array<{ mediaType: string; base64: string }>; maxOutputTokens?: number } = {},
   ): Promise<unknown> {
     if (this.usage.modelCalls >= this.limits.maxModelCalls) {
       throw new Stop("Model-call budget exhausted");
@@ -485,11 +486,15 @@ export class SofiaBrain {
 
       const attachUserImages = this.userImages.length > 0 &&
         (phase === "understand" || phase === "plan" || phase === "replan" || phase === "respond");
+      const images = [
+        ...(attachUserImages ? this.userImages : []),
+        ...(options.images ?? []),
+      ];
       const prepared = await this.wait(() =>
         this.dependencies.reasoner.prepare(request, {
           signal: this.signal,
           maxContextTokens: this.limits.maxContextTokens,
-          ...(attachUserImages ? { images: this.userImages } : {}),
+          ...(images.length > 0 ? { images } : {}),
         }),
       );
 
@@ -512,12 +517,33 @@ export class SofiaBrain {
       // Brain keeps only telemetry here to avoid double-reserving tokens.
       this.usage.modelCalls += 1;
 
-      const result = await this.wait(() =>
-        prepared.invoke({
-          signal: this.signal,
-          maxOutputTokens: this.limits.maxOutputTokens,
-        }),
-      );
+      const inferenceStartedAt = Date.now();
+      let result: Awaited<ReturnType<typeof prepared.invoke>>;
+      try {
+        result = await this.wait(() =>
+          prepared.invoke({
+            signal: this.signal,
+            maxOutputTokens: options.maxOutputTokens ?? this.limits.maxOutputTokens,
+          }),
+        );
+        logSofia("brain.inference.completed", {
+          runId: this.runId,
+          phase,
+          durationMs: Math.max(0, Date.now() - inferenceStartedAt),
+          modelCall: this.usage.modelCalls,
+          outcome: "success",
+        });
+      } catch (error: unknown) {
+        logSofia("brain.inference.completed", {
+          runId: this.runId,
+          phase,
+          durationMs: Math.max(0, Date.now() - inferenceStartedAt),
+          modelCall: this.usage.modelCalls,
+          outcome: "failure",
+          failureKind: error instanceof Stop ? "brain_stop" : error instanceof Error ? error.name.slice(0, 64) : "unknown",
+        });
+        throw error;
+      }
 
       const actual = result.usage.inputTokens + result.usage.outputTokens;
 
@@ -1467,59 +1493,6 @@ export class SofiaBrain {
     }
   }
 
-  /**
-   * Visual observation: when the task is visual (maps, traffic, charts) or the page
-   * text is sparse, send the captured screenshot to a vision-capable route and keep
-   * its description as evidence for the final answer.
-   */
-  private async describeScreenshotVisually(input: BrainRunInput): Promise<string | undefined> {
-    if (!this.browserWasUsed()) return undefined;
-    const shots = browserScreenshotStore.peekAll(this.runId, input.principalId)
-      .filter((shot) => !isBlankPng(shot.bytes));
-    const shot = shots.at(-1);
-    if (!shot) return undefined;
-    const pageObservations = this.observations.filter((item) => item.tool.startsWith("browser.") && item.tool !== "browser.screenshot" && item.ok);
-    const text = pageObservations.map((item) => item.preview).join("\n");
-    const urls = [...new Set(pageObservations.map((item) => item.preview.match(/https?:\/\/[^\s"'<>]+/)?.[0]).filter((url): url is string => Boolean(url)))];
-    if (!isVisualTask(input.task) && !isSparsePageText(text)) return undefined;
-    try {
-      const request = JSON.stringify({
-        phase: "respond",
-        payload: {
-          task: input.task,
-          referenceContext: priorReferenceContext(input.context),
-          sourceUrls: urls.slice(-4),
-          instruction: "Look at the attached browser screenshot. Describe the visible facts that answer the user's task: for maps or traffic, read road colours (green = clear, orange/yellow = slow, red/dark red = congested), place and road labels, and incidents. Transcribe visible labels exactly. If the screenshot does not show the requested information, say so. Do not guess. Reply with JSON {response: facts in the user's language}.",
-        },
-        memory: { observations: pageObservations.slice(-4) },
-      });
-      const prepared = await this.dependencies.reasoner.prepare(request, {
-        signal: this.signal,
-        maxContextTokens: this.limits.maxContextTokens,
-        images: [{ mediaType: "image/png", base64: shot.bytes.toString("base64") }],
-      });
-      const result = await prepared.invoke({ signal: this.signal, maxOutputTokens: 0 });
-      const response = result.value && typeof result.value === "object" && !Array.isArray(result.value)
-        ? (result.value as Record<string, unknown>).response
-        : result.value;
-      if (typeof response !== "string" || !response.trim()) return undefined;
-      const description = response.trim();
-      this.observations.push({
-        stepId: "visual-observation",
-        tool: "browser.screenshot.vision",
-        ok: true,
-        evidenceId: "visual-" + shot.capturedAt,
-        preview: fenceUntrustedOutput("browser.screenshot.vision", JSON.stringify({ sourceUrls: urls.slice(-4), screenshot: "attached", visualDescription: description })).text,
-        truncated: false,
-      });
-      logSofia("brain.vision.observed", { runId: this.runId, sources: urls.length });
-      return description;
-    } catch (error) {
-      logSofia("brain.vision.unavailable", { runId: this.runId, reason: error instanceof Error ? error.message.slice(0, 200) : "unknown" });
-      return undefined;
-    }
-  }
-
   private async synthesizeActionAnswer(
     input: BrainRunInput,
     understanding: TaskUnderstanding,
@@ -1534,7 +1507,19 @@ export class SofiaBrain {
     // evidence needed for a fallback answer. Production jobs still synthesize.
     if (input.plan !== undefined || isCodingTask(input.task, understanding)) return fallback;
     try {
-      const visual = await this.describeScreenshotVisually(input);
+      // Attach the latest authorized screenshot to the final response call instead
+      // of spending a separate vision inference followed by another response call.
+      // This keeps visual evidence while avoiding a duplicate model round-trip.
+      const pageObservations = this.observations.filter((item) =>
+        item.tool.startsWith("browser.") && item.tool !== "browser.screenshot" && item.ok,
+      );
+      const pageText = pageObservations.map((item) => item.preview).join("\n");
+      const needsVisualEvidence = this.browserWasUsed() &&
+        (isVisualTask(input.task) || isSparsePageText(pageText));
+      const latestScreenshot = needsVisualEvidence
+        ? browserScreenshotStore.peekAll(this.runId, input.principalId)
+            .filter((shot) => !isBlankPng(shot.bytes)).at(-1)
+        : undefined;
       const value = await this.infer("respond", {
         task: input.task,
         understanding,
@@ -1542,11 +1527,17 @@ export class SofiaBrain {
         // not only in understand/plan.
         referenceContext: priorReferenceContext(input.context),
         observations: this.observations.slice(-12),
-        ...(visual ? { visualObservation: visual } : {}),
+        ...(latestScreenshot ? {
+          visualEvidence: "A browser screenshot is attached. Inspect it directly and use only visible facts; transcribe labels exactly and do not guess.",
+        } : {}),
         ...(this.userImages.length ? { attachedImages: this.userImages.length } : {}),
         instruction: sofiaPersonaInstructions() + " " + (prefersThai(input.task)
-          ? "ตอบเป็นภาษาไทยอย่างกระชับ โดยใช้เฉพาะหลักฐานจาก observations ใส่ตัวเลขสำคัญ เช่น อุณหภูมิ สภาพอากาศ และ URL แหล่งที่มา ห้ามตอบว่า Task completed ใช้คำลงท้ายผู้หญิง ค่ะ/คะ และเรียกตัวเองว่า โซเฟีย"
-          : "Answer the user's actual question concisely from the observations only. Include key facts and the source URL. Never reply with the generic phrase Task completed. Never treat a CAPTCHA, Google sorry, consent, or Cloudflare challenge page as the result."),
+          ? "ตอบเป็นภาษาไทยอย่างกระชับ โดยใช้เฉพาะหลักฐานจาก observations และภาพที่แนบ ใส่ตัวเลขสำคัญและ URL แหล่งที่มา ห้ามตอบว่า Task completed ใช้คำลงท้ายผู้หญิง ค่ะ/คะ และเรียกตัวเองว่า โซเฟีย"
+          : "Answer the user's actual question concisely from the observations and attached image only. Include key facts and the source URL. Never reply with the generic phrase Task completed. Never treat a CAPTCHA, Google sorry, consent, or Cloudflare challenge page as the result."),
+      }, {
+        ...(latestScreenshot ? {
+          images: [{ mediaType: "image/png", base64: latestScreenshot.bytes.toString("base64") }],
+        } : {}),
       });
       const response = value && typeof value === "object" && !Array.isArray(value)
         ? (value as Record<string, unknown>).response
@@ -1964,6 +1955,13 @@ export class SofiaBrain {
               const effects = this.dependencies.tools.describe(step.call.tool)?.effects;
               return isIdempotentRetryableCall(step.call.tool, step.call.input, effects);
             },
+            // Parallelism is restricted to tools explicitly classified as read-only.
+            // Browser, shell, network, write, and destructive effects stay sequential.
+            canRunInParallel: (step) => {
+              const effects = this.dependencies.tools.describe(step.call.tool)?.effects;
+              return effects?.length === 1 && effects[0] === "read";
+            },
+            maxConcurrency: 4,
             execute: async (step) => {
               // All side effects remain inside Brain.executeStep -> ToolGateway.
               try {

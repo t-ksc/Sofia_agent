@@ -17,6 +17,10 @@ export interface GraphExecutionOptions<T extends GraphNodeLike> {
   retainInFlightOnFailure?(node: T, error: unknown): boolean;
   /** Resume may replay in-flight nodes whose tools are read-only or idempotent. */
   canReplayInFlight?(node: T): boolean;
+  /** Only explicitly classified safe nodes may share a concurrent execution batch. */
+  canRunInParallel?(node: T): boolean;
+  /** Upper bound for safe parallel batches. Defaults to 4. */
+  maxConcurrency?: number;
 }
 
 /** Stable, deterministic topological ordering. Rejects malformed DAGs before side effects. */
@@ -56,13 +60,7 @@ export function orderGraph<T extends GraphNodeLike>(nodes: readonly T[]): T[] {
   return ordered;
 }
 
-/**
- * Executes a validated DAG sequentially through the caller's existing execution
- * gateway. Completed nodes are skipped on resume. A successful side effect is
- * marked complete and passed to the checkpoint callback before cancellation is
- * observed. Durability depends on the host checkpoint implementation; callers
- * must not assume persistence succeeded unless that implementation confirms it.
- */
+/** Executes independent, explicitly safe nodes concurrently; all other nodes remain sequential. */
 export async function executeGraph<T extends GraphNodeLike>(
   options: GraphExecutionOptions<T>,
 ): Promise<Set<string>> {
@@ -70,50 +68,100 @@ export async function executeGraph<T extends GraphNodeLike>(
   const completed = new Set(options.completedNodeIds ?? []);
   const inFlight = new Set(options.inFlightNodeIds ?? []);
   const known = new Set(options.nodes.map((node) => node.id));
+  const byId = new Map(ordered.map((node) => [node.id, node]));
   for (const id of completed) {
     if (!known.has(id)) throw new Error("Completed graph node is not present in this plan: " + id);
-    const node = ordered.find((candidate) => candidate.id === id)!;
+    const node = byId.get(id)!;
     for (const dependency of node.dependencies) {
-      if (!completed.has(dependency)) {
-        throw new Error("Completed graph node has an incomplete dependency: " + id + " -> " + dependency);
-      }
+      if (!completed.has(dependency)) throw new Error("Completed graph node has an incomplete dependency: " + id + " -> " + dependency);
     }
   }
   for (const id of [...inFlight]) {
     if (!known.has(id)) throw new Error("In-flight graph node is not present in this plan: " + id);
-    const node = ordered.find((candidate) => candidate.id === id)!;
-    if (options.canReplayInFlight?.(node)) {
-      inFlight.delete(id);
-      continue;
-    }
-    throw new Error("Graph node has an uncertain in-flight outcome and requires reconciliation before resume: " + id);
+    const node = byId.get(id)!;
+    if (options.canReplayInFlight?.(node)) inFlight.delete(id);
+    else throw new Error("Graph node has an uncertain in-flight outcome and requires reconciliation before resume: " + id);
   }
 
-  for (const node of ordered) {
-    if (completed.has(node.id)) continue;
+  const concurrency = options.maxConcurrency ?? 4;
+  if (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > 16) {
+    throw new Error("Invalid graph maxConcurrency");
+  }
+  const pending = new Set(ordered.filter((node) => !completed.has(node.id)).map((node) => node.id));
+
+  const executeOne = async (node: T): Promise<void> => {
     options.signal.throwIfAborted();
-    for (const dependency of node.dependencies) {
-      if (!completed.has(dependency)) {
-        throw new Error("Graph dependency was not completed: " + dependency);
-      }
-    }
     const nextInFlight = new Set(inFlight);
     nextInFlight.add(node.id);
     await options.beforeExecute?.(node, nextInFlight, new Set(completed));
     inFlight.add(node.id);
     try {
       await options.execute(node);
+      completed.add(node.id);
+      inFlight.delete(node.id);
+      await options.checkpoint?.(node, new Set(completed), new Set(inFlight));
     } catch (error) {
-      const retain = options.retainInFlightOnFailure?.(node, error) ?? true;
-      if (!retain) {
-        inFlight.delete(node.id);
-        await options.checkpoint?.(node, new Set(completed), new Set(inFlight));
+      if (!completed.has(node.id)) {
+        const retain = options.retainInFlightOnFailure?.(node, error) ?? true;
+        if (!retain) {
+          inFlight.delete(node.id);
+          await options.checkpoint?.(node, new Set(completed), new Set(inFlight));
+        }
       }
       throw error;
     }
-    completed.add(node.id);
-    inFlight.delete(node.id);
-    await options.checkpoint?.(node, new Set(completed), new Set(inFlight));
+    options.signal.throwIfAborted();
+  };
+
+  while (pending.size > 0) {
+    options.signal.throwIfAborted();
+    const ready = ordered.filter((node) =>
+      pending.has(node.id) && node.dependencies.every((dependency) => completed.has(dependency)),
+    );
+    if (ready.length === 0) throw new Error("Graph execution stalled: no dependency-ready nodes");
+
+    const first = ready[0]!;
+    const batch = options.canRunInParallel?.(first)
+      ? ready.filter((node) => options.canRunInParallel?.(node) === true).slice(0, concurrency)
+      : [first];
+
+    if (batch.length === 1) {
+      await executeOne(first);
+      pending.delete(first.id);
+      continue;
+    }
+
+    // Persist every intent before starting any member of the batch. Serialize
+    // checkpoint writes so concurrent workers cannot overwrite one another.
+    for (const node of batch) {
+      const next = new Set(inFlight);
+      for (const item of batch) next.add(item.id);
+      await options.beforeExecute?.(node, next, new Set(completed));
+    }
+    for (const node of batch) inFlight.add(node.id);
+
+    const results = await Promise.allSettled(batch.map((node) => options.execute(node)));
+    let firstFailure: unknown;
+    for (let index = 0; index < batch.length; index += 1) {
+      const node = batch[index]!;
+      const result = results[index]!;
+      if (result.status === "fulfilled") {
+        completed.add(node.id);
+        inFlight.delete(node.id);
+        await options.checkpoint?.(node, new Set(completed), new Set(inFlight));
+        pending.delete(node.id);
+      } else {
+        const retain = options.retainInFlightOnFailure?.(node, result.reason) ?? true;
+        if (!retain) inFlight.delete(node.id);
+        if (firstFailure === undefined) firstFailure = result.reason;
+      }
+    }
+    // Persist all settled outcomes, including retained uncertain markers.
+    if (firstFailure !== undefined) {
+      const failedNode = batch[results.findIndex((result) => result.status === "rejected")]!;
+      await options.checkpoint?.(failedNode, new Set(completed), new Set(inFlight));
+      throw firstFailure;
+    }
     options.signal.throwIfAborted();
   }
   return completed;
