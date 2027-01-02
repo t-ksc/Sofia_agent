@@ -20,6 +20,7 @@ import type { ChatImage } from "../models/types.js";
 import { currentRuntimeHealth } from "../watchdog/runtime-watchdog.js";
 import { getAssistantScheduler } from "../scheduler/runtime.js";
 import { handleAssistantChat } from "../scheduler/commands.js";
+import { AgentIdentityChallengeStore, createAgentIdentity, proveAgentIdentity, verifyAgentIdentityProof, type AgentIdentityProof, verifyAgentIdentity } from "../security/agent-identity.js";
 
 async function prepareApiMedia(input: AgentRunInput): Promise<{ task: string; context?: string; images?: ChatImage[] }> {
   const media = await ingestApiImages(input.images);
@@ -174,6 +175,20 @@ function pathId(url: string): string | null {
 
 export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) {
   const agent = new SofiaAgent(deps);
+  const identityPrivateKey = process.env.SOFIA_AGENT_IDENTITY_PRIVATE_KEY?.replace(/\\n/g, "\n").trim();
+  const identityPublicKey = process.env.SOFIA_AGENT_IDENTITY_PUBLIC_KEY?.replace(/\\n/g, "\n").trim();
+  const agentIdentity = identityPrivateKey && identityPublicKey
+    ? createAgentIdentity({
+        agentId: process.env.SOFIA_AGENT_ID?.trim() || "sofia:production",
+        privateKey: identityPrivateKey,
+        publicKey: identityPublicKey,
+      })
+    : undefined;
+  if (agentIdentity && identityPublicKey && !verifyAgentIdentity(agentIdentity, identityPublicKey, agentIdentity.agentId)) {
+    throw new Error("Sofia agent identity key pair failed self-verification.");
+  }
+  const identityAudience = process.env.SOFIA_AGENT_IDENTITY_AUDIENCE?.trim() || "sofia-api";
+  const identityChallenges = new AgentIdentityChallengeStore();
   const chatApprovals = config.chatApprovals;
   if (chatApprovals) chatApprovals.registerAdapter(createApiApprovalAdapter());
   const maxBytes = integerSetting("maxBodyBytes", config.maxBodyBytes, 1_000_000, 1, 32_000_000);
@@ -386,6 +401,56 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
 
       const auth = authenticate(req, config);
       if (!auth) return json(res, 401, { error: "unauthorized" }, origin, config);
+
+      if (req.method === "GET" && (req.url === "/v1/identity" || req.url === "/v1/identity/challenge")) {
+        if (!auth.scopes.includes("agent:read") && !auth.scopes.includes("agent:run")) {
+          return json(res, 403, { error: "forbidden", requiredScope: "agent:read" }, origin, config);
+        }
+        if (!agentIdentity) return json(res, 503, { error: "agent_identity_not_configured" }, origin, config);
+        if (req.url === "/v1/identity") {
+          return json(res, 200, { identity: agentIdentity, audience: identityAudience }, origin, config);
+        }
+        const challenge = identityChallenges.issue();
+        return json(res, 200, { identity: agentIdentity, audience: identityAudience + ":" + auth.keyId, challenge }, origin, config);
+      }
+
+      if (req.method === "POST" && req.url === "/v1/identity/proof") {
+        if (!auth.scopes.includes("agent:read") && !auth.scopes.includes("agent:run")) {
+          return json(res, 403, { error: "forbidden", requiredScope: "agent:read" }, origin, config);
+        }
+        if (!agentIdentity || !identityPrivateKey) return json(res, 503, { error: "agent_identity_not_configured" }, origin, config);
+        const raw = await body(req, maxBytes);
+        const audience = raw && typeof raw === "object" ? (raw as { audience?: unknown }).audience : undefined;
+        const challenge = raw && typeof raw === "object" ? (raw as { challenge?: unknown }).challenge : undefined;
+        if (typeof audience !== "string" || !audience.trim() || audience.length > 256 ||
+            typeof challenge !== "string" || challenge.length < 16 || challenge.length > 512) {
+          return json(res, 400, { error: "valid_audience_and_challenge_required" }, origin, config);
+        }
+        const proof = proveAgentIdentity({
+          identity: agentIdentity,
+          privateKey: identityPrivateKey,
+          audience,
+          challenge,
+        });
+        return json(res, 200, { proof }, origin, config);
+      }
+
+      if (req.method === "POST" && req.url === "/v1/identity/verify") {
+        if (!auth.scopes.includes("agent:run")) {
+          return json(res, 403, { error: "forbidden", requiredScope: "agent:run" }, origin, config);
+        }
+        if (!agentIdentity) return json(res, 503, { error: "agent_identity_not_configured" }, origin, config);
+        const raw = await body(req, maxBytes);
+        const proof = raw && typeof raw === "object" ? (raw as { proof?: AgentIdentityProof }).proof : undefined;
+        if (!proof || typeof proof !== "object") return json(res, 400, { error: "identity_proof_required" }, origin, config);
+        const verified = verifyAgentIdentityProof({
+          proof,
+          identity: agentIdentity,
+          audience: identityAudience + ":" + auth.keyId,
+          challengeStore: identityChallenges,
+        });
+        return json(res, verified ? 200 : 401, { verified }, origin, config);
+      }
 
       if (chatApprovals && req.method === "GET" && req.url === "/v1/tool-approvals") {
         if (!auth.scopes.includes("agent:run") && !auth.scopes.includes("agent:read")) {

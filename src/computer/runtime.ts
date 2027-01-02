@@ -5,6 +5,7 @@ import { LiveViewTokenStore } from "../live/tokens.js";
 import { handleLiveViewRequest } from "../live/http.js";
 import { loadComputerUseConfig, type ComputerUseConfig } from "./config.js";
 import { BrowserComputerSurface } from "./browser-surface.js";
+import { ClickMemoryStore } from "./click-memory.js";
 import { DesktopComputerSurface } from "./desktop.js";
 import { parseLiveComputerCommand } from "./intent.js";
 import { ComputerOwnerError, ComputerOwnerGate, ownerPrincipalsFromEnv } from "./owner.js";
@@ -135,7 +136,7 @@ export class LiveComputerRuntime {
       existing.steer(input.task);
       return existing;
     }
-    const surface = this.createSurface();
+    const surface = this.createSurface(input.principalId);
     const planner = this.options.planner ?? this.defaultPlanner();
     const session = new LiveComputerSession({
       principalId: input.principalId,
@@ -181,10 +182,10 @@ export class LiveComputerRuntime {
     return this.sessions.get(sessionId)?.info();
   }
 
-  private createSurface(): ComputerSurface {
+  private createSurface(ownerId: string): ComputerSurface {
     if (this.options.surfaceFactory) return this.options.surfaceFactory(this.config.desktopEnabled ? "desktop" : "browser");
     if (this.config.desktopEnabled) return new DesktopComputerSurface(this.config);
-    return new BrowserComputerSurface(this.config);
+    return new BrowserComputerSurface(this.config, undefined, new ClickMemoryStore(ownerId));
   }
 
   private defaultPlanner(): ComputerPlanner {

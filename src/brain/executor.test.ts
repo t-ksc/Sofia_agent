@@ -231,6 +231,55 @@ test("Brain retries one malformed understanding with bounded schema feedback", a
   assert.equal(report.usage.modelCalls, 3);
 });
 
+test("Brain retries idempotent read-only tools with bounded backoff", async () => {
+  let attempts = 0;
+  const tools = makeTools();
+  const execute = tools.execute.bind(tools);
+  tools.execute = async (call, context) => {
+    if (call.tool === "workspace.list_files") {
+      attempts += 1;
+      if (attempts < 3) {
+        return {
+          ok: false,
+          outcome: "safe_to_retry",
+          data: null,
+          evidenceId: "transient-" + attempts,
+          error: { category: "network_error", message: "temporary read failure" },
+        };
+      }
+    }
+    return execute(call, context);
+  };
+  const reasoner: BrainReasoner = {
+    async prepare(request) {
+      const parsed = JSON.parse(request) as { phase: string };
+      const value = parsed.phase === "understand"
+        ? {
+            objective: "Inspect workspace files", constraints: [], assumptions: [],
+            requiredCapabilities: ["file-read"], requiredTools: ["workspace.list_files"],
+            risk: "low", successCriteria: ["file list returned"], ambiguities: [],
+          }
+        : {
+            strategy: "initial", reason: "Read workspace inventory",
+            steps: [{ id: "list", objective: "List workspace files", dependencies: [],
+              call: { tool: "workspace.list_files", input: { path: "." } } }],
+          };
+      return {
+        inputTokens: 10,
+        async invoke() { return { value, usage: { inputTokens: 10, outputTokens: 20 } }; },
+      };
+    },
+  };
+  const brain = createSofiaBrain({
+    dependencies: { reasoner, tools, allowShell: false, allowNetwork: false },
+    limits: { maxSteps: 4, maxToolCalls: 10, maxReplans: 1, maxModelCalls: 4,
+      maxTokens: 1000, maxContextTokens: 500, maxOutputTokens: 100, timeoutMs: 5000 },
+  });
+  const report = await brain.run({ task: "Run workspace.list_files to inspect the workspace" });
+  assert.equal(attempts, 3);
+  assert.equal(report.completed, true, report.summary);
+});
+
 test("Brain completes a coding loop only after trusted verification", async () => {
   const brain = createSofiaBrain({
     dependencies: {
@@ -278,7 +327,7 @@ test("Brain completes a coding loop only after trusted verification", async () =
 
 test("Brain feeds a failed verification into a specialist and executes its validated proposal", async () => {
   let writes = 0;
-  const events: string[] = [];
+  const events: Array<{ type: string; recoveryStrategy?: string; recoveryOutcome?: string; recoveryFingerprint?: string }> = [];
 
   const tools = makeTools();
   const originalExecute = tools.execute.bind(tools);
@@ -298,16 +347,22 @@ test("Brain feeds a failed verification into a specialist and executes its valid
     return originalExecute(call, context);
   };
 
+  let specialistCalls = 0;
   const subagents: SubagentRuntime = {
     async run(request) {
-      assert.equal(request.role, "debugger");
+      specialistCalls += 1;
+      if (specialistCalls === 1) {
+        assert.equal(request.role, "debugger");
+        throw new Error("debugger model provider timed out");
+      }
+      assert.equal(request.role, "explorer");
       assert.equal(request.context && typeof request.context === "object", true);
       assert.deepEqual(request.availableTools?.map((tool) => tool.name), [
         "workspace.write_file",
         "workspace.list_files",
       ]);
       return {
-        role: "debugger",
+        role: request.role,
         summary: "Retry the file write.",
         output: "validated recovery proposal",
         proposedAction: {
@@ -327,7 +382,7 @@ test("Brain feeds a failed verification into a specialist and executes its valid
       allowShell: false,
       allowNetwork: false,
       onEvent(event) {
-        events.push(event.type);
+        events.push({ type: event.type, recoveryStrategy: event.recoveryStrategy, recoveryOutcome: event.recoveryOutcome, recoveryFingerprint: event.recoveryFingerprint });
       },
     },
     limits: {
@@ -359,9 +414,11 @@ test("Brain feeds a failed verification into a specialist and executes its valid
 
   assert.equal(report.completed, true, report.summary);
   assert.equal(report.state, "completed", report.summary);
-  assert.equal(writes, 2, report.summary);
-  assert.ok(events.includes("brain.subagent.completed"));
-  assert.equal(events.includes("brain.replan.started"), false);
+  assert.equal(writes, 2, report.summary);\n  assert.equal(specialistCalls, 2);
+  assert.ok(events.some((event) => event.type === "brain.subagent.completed"));
+  assert.ok(events.some((event) => event.type === "brain.recovery.replanned" && event.recoveryStrategy === "switch_subagent_role:debugger->explorer" && event.recoveryOutcome === "replanned" && /^[a-f0-9]{16}$/.test(event.recoveryFingerprint ?? "")));
+  assert.ok(events.some((event) => event.type === "brain.recovery.completed" && event.recoveryStrategy === "switch_subagent_role" && event.recoveryOutcome === "completed"));
+  assert.equal(events.some((event) => event.type === "brain.replan.started"), false);
   assert.ok(events.includes("brain.verification.completed"));
 
   const trace = brain.getExecutionTrace();
@@ -1766,3 +1823,51 @@ test("Brain observes the page after a browser tool failure and does not repeat t
 });
 
 
+
+
+test("Brain emits a stopped recovery event and never replans across a permission boundary", async () => {
+  const tools = makeTools();
+  const events: Array<{ type: string; recoveryStrategy?: string; recoveryOutcome?: string }> = [];
+  let executions = 0;
+  let replans = 0;
+  tools.listTools = () => [
+    { name: "browser.goto", description: "Navigate", effects: ["browser", "read"] as const },
+  ];
+  tools.describe = (name) => name === "browser.goto" ? { effects: ["browser", "read"] } : undefined;
+  tools.execute = async () => {
+    executions += 1;
+    return {
+      ok: false,
+      outcome: "not_started",
+      data: null,
+      evidenceId: "permission-denied",
+      error: { category: "permission_error", message: "Permission denied by the target service." },
+    };
+  };
+  const brain = createSofiaBrain({
+    dependencies: {
+      reasoner: makeReasoner((request) => {
+        if ((JSON.parse(request) as { phase?: string }).phase === "replan") replans += 1;
+      }),
+      tools,
+      allowShell: false,
+      allowNetwork: false,
+      onEvent: (event) => events.push(event),
+      onRunSnapshot() {},
+    },
+    limits: { maxSteps: 4, maxToolCalls: 8, maxReplans: 3, maxModelCalls: 6, maxTokens: 1000, maxContextTokens: 500, maxOutputTokens: 100, timeoutMs: 5000 },
+  });
+  const report = await brain.run({
+    task: "Open the protected page",
+    plan: {
+      strategy: "initial",
+      reason: "Open the requested page.",
+      steps: [{ id: "open-protected", objective: "Open page", dependencies: [], call: { tool: "browser.goto", input: { pageId: "page-1", url: "https://example.com/protected" } } }],
+    },
+  });
+  assert.equal(executions, 1);
+  assert.equal(replans, 0);
+  assert.equal(report.completed, false);
+  assert.ok(events.some((event) => event.type === "brain.recovery.started" && event.recoveryOutcome === "started"));
+  assert.ok(events.some((event) => event.type === "brain.recovery.stopped" && event.recoveryStrategy === "stop_permission_boundary"));
+});

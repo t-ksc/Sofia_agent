@@ -4,6 +4,7 @@ import type { ToolEffect } from "./policy.js";
 export interface OwnerAccessConfig {
   ownerPrincipals: string[];
   ownerFullAccess: boolean;
+  ownerAutoApprove: boolean;
   enforceOwnerGating: boolean;
 }
 
@@ -40,15 +41,18 @@ export function loadOwnerPrincipals(env: NodeJS.ProcessEnv = process.env): strin
   const principals = new Set<string>();
   for (const value of splitIds(env.SOFIA_OWNER_PRINCIPALS)) principals.add(value);
   for (const value of splitIds(env.SOFIA_BROWSER_OWNER_PRINCIPALS)) principals.add(value);
+  // Discord allowlisted users are not owners unless explicitly declared as owners.
   const discordOwners = splitIds(env.SOFIA_OWNER_DISCORD_USER_IDS);
-  const discordUsers = discordOwners.length > 0 ? discordOwners : splitIds(env.DISCORD_ALLOWED_USER_IDS);
-  for (const userId of discordUsers) principals.add("discord:" + userId);
-  const telegramUsers = splitIds(env.TELEGRAM_ALLOWED_USER_IDS);
-  if (telegramUsers[0]) principals.add("telegram:" + telegramUsers[0]);
-  const apiKey = env.SOFIA_API_KEY?.trim();
-  if (apiKey && (ownerFullAccessEnabled(env) || env.SOFIA_BROWSER_AUTO_APPROVE?.trim().toLowerCase() === "owner" || Boolean(env.TELEGRAM_BOT_TOKEN?.trim()))) {
-    principals.add(createHash("sha256").update(apiKey).digest("hex").slice(0, 32));
-  }
+  for (const userId of discordOwners) principals.add("discord:" + userId);
+  // Allowed Telegram users are ordinary users, never implicit owners.
+  const telegramOwners = new Set([
+    ...splitIds(env.SOFIA_OWNER_TELEGRAM_USER_IDS),
+    ...splitIds(env.SOFIA_OWNER_TELEGRAM_USER_ID),
+  ]);
+  for (const userId of telegramOwners) principals.add("telegram:" + userId);
+  // A general API key is not an owner credential merely because a bot is configured.
+  const apiKey = env.SOFIA_OWNER_API_KEY?.trim() || (ownerFullAccessEnabled(env) || env.SOFIA_BROWSER_AUTO_APPROVE?.trim().toLowerCase() === "owner" ? env.SOFIA_API_KEY?.trim() : undefined);
+  if (apiKey) principals.add(createHash("sha256").update(apiKey).digest("hex").slice(0, 32));
   return [...principals];
 }
 
@@ -57,6 +61,7 @@ export function loadOwnerAccessConfig(env: NodeJS.ProcessEnv = process.env): Own
   return {
     ownerPrincipals,
     ownerFullAccess: ownerFullAccessEnabled(env),
+    ownerAutoApprove: (env.SOFIA_OWNER_AUTO_APPROVE ?? "owner").trim().toLowerCase() !== "off",
     enforceOwnerGating: ownerPrincipals.length > 0 || ownerFullAccessEnabled(env),
   };
 }

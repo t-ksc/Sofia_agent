@@ -197,7 +197,7 @@ export class ChatApprovalBroker {
     }
     this.timeoutMs = timeoutMs;
     this.now = options.now ?? Date.now;
-    this.autoApproveOwner = (options.autoApproveMode ?? "").trim().toLowerCase() === "owner" || ownerFullAccessEnabled();
+    this.autoApproveOwner = (options.autoApproveMode ?? process.env.SOFIA_OWNER_AUTO_APPROVE ?? "owner").trim().toLowerCase() === "owner" || ownerFullAccessEnabled();
     this.allowSensitiveAutoApprove = options.allowSensitiveAutoApprove === true;
     this.audit = options.audit;
     if (options.onApprovalWait) this.waitListeners.add(options.onApprovalWait);
@@ -240,7 +240,7 @@ export class ChatApprovalBroker {
     allowedChannelIds: ReadonlySet<string>;
   }): void {
     this.jobRuntime = options.jobRuntime;
-    for (const userId of options.allowedUserIds) this.owners.add("discord:" + userId);
+    // Allowed Discord users are not owners; owner principals must be provisioned separately.
     this.registerAdapter({
       platform: "discord",
       supportsButtons: true,

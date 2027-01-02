@@ -147,3 +147,79 @@ test("API rejects unknown model routes before starting a run", async () => {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }
 });
+
+test("API exposes a pinned-key-verifiable Sofia identity and signs verifier challenges", async () => {
+  const { generateAgentIdentityKeyPair, verifyAgentIdentity, verifyAgentIdentityProof, AgentIdentityChallengeStore } = await import("../security/agent-identity.js");
+  const keys = generateAgentIdentityKeyPair();
+  const previous = {
+    id: process.env.SOFIA_AGENT_ID,
+    privateKey: process.env.SOFIA_AGENT_IDENTITY_PRIVATE_KEY,
+    publicKey: process.env.SOFIA_AGENT_IDENTITY_PUBLIC_KEY,
+    audience: process.env.SOFIA_AGENT_IDENTITY_AUDIENCE,
+  };
+  process.env.SOFIA_AGENT_ID = "sofia:test";
+  process.env.SOFIA_AGENT_IDENTITY_PRIVATE_KEY = keys.privateKey;
+  process.env.SOFIA_AGENT_IDENTITY_PUBLIC_KEY = keys.publicKey;
+  process.env.SOFIA_AGENT_IDENTITY_AUDIENCE = "test-verifier";
+  const server = createSofiaApi({
+    provider: { generate: async () => ({ text: "unused" }) },
+    router: { select: () => route, markUnhealthy: () => undefined },
+    reviewer: { review: async () => ({ approved: true, reason: "unused" }) },
+  }, { apiKeys: { "identity-key": ["agent:read", "agent:run"] } });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = "http://127.0.0.1:" + address.port;
+  const headers = { authorization: "Bearer identity-key", "content-type": "application/json" };
+  try {
+    const identityResponse = await fetch(base + "/v1/identity", { headers });
+    assert.equal(identityResponse.status, 200);
+    const identityPayload = await identityResponse.json() as { identity: import("../security/agent-identity.js").AgentIdentity };
+    assert.equal(verifyAgentIdentity(identityPayload.identity, keys.publicKey, "sofia:test"), true);
+
+    const verifierChallenges = new AgentIdentityChallengeStore();
+    const challenge = verifierChallenges.issue();
+    const proofResponse = await fetch(base + "/v1/identity/proof", {
+      method: "POST", headers, body: JSON.stringify({ audience: "verifier:customer-42", challenge }),
+    });
+    assert.equal(proofResponse.status, 200);
+    const proofPayload = await proofResponse.json() as { proof: import("../security/agent-identity.js").AgentIdentityProof };
+    assert.equal(proofPayload.proof.audience, "verifier:customer-42");
+    assert.equal(proofPayload.proof.challenge, challenge);
+    assert.equal(proofPayload.proof.agentId, "sofia:test");
+
+    assert.equal(verifyAgentIdentityProof({
+      proof: proofPayload.proof,
+      identity: identityPayload.identity,
+      audience: "verifier:customer-42",
+      challengeStore: verifierChallenges,
+    }), true);
+
+    const challengeResponse = await fetch(base + "/v1/identity/challenge", { headers });
+    assert.equal(challengeResponse.status, 200);
+    const challengePayload = await challengeResponse.json() as { audience: string; challenge: string };
+    const { proveAgentIdentity } = await import("../security/agent-identity.js");
+    const apiProof = proveAgentIdentity({
+      identity: identityPayload.identity,
+      privateKey: keys.privateKey,
+      audience: challengePayload.audience,
+      challenge: challengePayload.challenge,
+    });
+    const verifiedResponse = await fetch(base + "/v1/identity/verify", {
+      method: "POST", headers, body: JSON.stringify({ proof: apiProof }),
+    });
+    assert.equal(verifiedResponse.status, 200);
+    assert.deepEqual(await verifiedResponse.json(), { verified: true });
+    const replayResponse = await fetch(base + "/v1/identity/verify", {
+      method: "POST", headers, body: JSON.stringify({ proof: apiProof }),
+    });
+    assert.equal(replayResponse.status, 401);
+    assert.deepEqual(await replayResponse.json(), { verified: false });
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    if (previous.id === undefined) delete process.env.SOFIA_AGENT_ID; else process.env.SOFIA_AGENT_ID = previous.id;
+    if (previous.privateKey === undefined) delete process.env.SOFIA_AGENT_IDENTITY_PRIVATE_KEY; else process.env.SOFIA_AGENT_IDENTITY_PRIVATE_KEY = previous.privateKey;
+    if (previous.publicKey === undefined) delete process.env.SOFIA_AGENT_IDENTITY_PUBLIC_KEY; else process.env.SOFIA_AGENT_IDENTITY_PUBLIC_KEY = previous.publicKey;
+    if (previous.audience === undefined) delete process.env.SOFIA_AGENT_IDENTITY_AUDIENCE; else process.env.SOFIA_AGENT_IDENTITY_AUDIENCE = previous.audience;
+  }
+});

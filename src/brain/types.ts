@@ -193,4 +193,8 @@ export interface BrainEvent {
   count?: number;
   passed?: boolean;
   category?: FailureCategory;
+  recoveryStrategy?: string;
+  recoveryOutcome?: "started" | "replanned" | "completed" | "stopped";
+  /** Short one-way fingerprint only; never raw tool input or provider output. */
+  recoveryFingerprint?: string;
 }

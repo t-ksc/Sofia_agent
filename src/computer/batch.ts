@@ -44,8 +44,9 @@ export async function executeActionBatch(
       return { results, unexpected: false, captchaBlocked: false, pausedForSafety: safety };
     }
 
-    const before = await surface.fingerprint();
+    let before: string;
     try {
+      before = await surface.fingerprint();
       await surface.execute(action);
     } catch (error) {
       results.push({
@@ -59,17 +60,42 @@ export async function executeActionBatch(
 
     const shouldVerify = options.verifyEachAction || index === actions.length - 1;
     if (!shouldVerify) {
-      results.push({ action, ok: true, verified: false, detail: "executed" });
+      results.push({ action, ok: true, verified: false, detail: "executed; verification deferred" });
       continue;
     }
-    const verification = await verifyAction(surface, action, before);
-    results.push({
-      action,
-      ok: true,
-      verified: verification.verified,
-      detail: verification.detail,
-    });
-    if (verification.unexpected) {
+
+    try {
+      const verification = await verifyAction(surface, action, before);
+      results.push({
+        action,
+        ok: verification.verified,
+        verified: verification.verified,
+        detail: verification.detail,
+      });
+      if (verification.verified && action.type === "click") {
+        const learnable = surface as ComputerSurface & {
+          rememberSuccessfulAction?: (action: ComputerAction) => void | Promise<void>;
+        };
+        // Learning is an optimization only. A persistence failure must never
+        // turn an already completed browser interaction into a failed action.
+        try {
+          await learnable.rememberSuccessfulAction?.(action);
+        } catch {
+          // Ignore optional click-memory persistence failures.
+        }
+      }
+      if (verification.unexpected) {
+        unexpected = true;
+        break;
+      }
+    } catch (error) {
+      results.push({
+        action,
+        ok: false,
+        verified: false,
+        detail: "Action ran, but verification failed: " +
+          (error instanceof Error ? error.message : "unknown verification error"),
+      });
       unexpected = true;
       break;
     }

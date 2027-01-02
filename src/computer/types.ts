@@ -28,7 +28,9 @@ export type ComputerAction =
   | { type: "drag"; fromX: number; fromY: number; toX: number; toY: number }
   | { type: "wait"; ms?: number; selector?: string; text?: string }
   | { type: "goto"; url: string }
-  | { type: "launch"; applicationId: string };
+  | { type: "launch"; applicationId: string }
+  | { type: "tab_switch"; index: number }
+  | { type: "tab_close"; index?: number };
 
 export interface ComputerActionResult {
   action: ComputerAction;
@@ -78,6 +80,16 @@ export interface ComputerMetrics {
   speed: ComputerSpeed;
 }
 
+export interface ComputerRecoveryEvent {
+  category: string;
+  actionFingerprint: string;
+  evidenceFingerprint: string;
+  strategy: string;
+  outcome: "replanned" | "stopped";
+  attempt: number;
+  at: string;
+}
+
 export interface LiveComputerSessionInfo {
   id: string;
   channelKey: string;
@@ -88,6 +100,7 @@ export interface LiveComputerSessionInfo {
   status: "running" | "paused" | "takeover" | "waiting_approval" | "completed" | "failed" | "stopped";
   liveViewUrl?: string;
   metrics?: ComputerMetrics;
+  recoveryEvents?: ComputerRecoveryEvent[];
   lastMessage?: string;
 }
 

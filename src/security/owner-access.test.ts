@@ -35,7 +35,7 @@ test("owner gating blocks side-effecting tools for non-owners", async () => {
     undefined,
     undefined,
     undefined,
-    { ownerPrincipals: ["discord:owner"], ownerFullAccess: true, enforceOwnerGating: true },
+    { ownerPrincipals: ["discord:owner"], ownerFullAccess: true, ownerAutoApprove: true, enforceOwnerGating: true },
   );
   const denied = await gateway.execute(
     { tool: "terminal.run", input: { command: "uname" } },
@@ -73,4 +73,44 @@ test("shell output redacts environment secrets", async () => {
     if (previous === undefined) delete process.env.SOFIA_API_KEY;
     else process.env.SOFIA_API_KEY = previous;
   }
+});
+
+test("Telegram allowlist users are not implicitly promoted to Sofia owners", async () => {
+  const { loadOwnerPrincipals } = await import("./owner-access.js");
+  const principals = loadOwnerPrincipals({
+    TELEGRAM_ALLOWED_USER_IDS: "111,222",
+    TELEGRAM_BOT_TOKEN: "configured",
+    SOFIA_API_KEY: "general-api-key",
+  } as NodeJS.ProcessEnv);
+  assert.deepEqual(principals, []);
+});
+
+test("only explicitly configured Telegram owner IDs receive owner identity", async () => {
+  const { loadOwnerPrincipals } = await import("./owner-access.js");
+  const principals = loadOwnerPrincipals({
+    TELEGRAM_ALLOWED_USER_IDS: "111,222",
+    SOFIA_OWNER_TELEGRAM_USER_IDS: "999,888",
+  } as NodeJS.ProcessEnv);
+  assert.deepEqual(principals, ["telegram:999", "telegram:888"]);
+});
+
+test("Discord allowlist users are not implicitly promoted to Sofia owners", async () => {
+  const { loadOwnerPrincipals } = await import("./owner-access.js");
+  const principals = loadOwnerPrincipals({
+    DISCORD_ALLOWED_USER_IDS: "111,222",
+    DISCORD_BOT_TOKEN: "configured",
+  } as NodeJS.ProcessEnv);
+  assert.deepEqual(principals, []);
+});
+
+test("owner routine auto-approval defaults on and can be disabled explicitly", async () => {
+  const { loadOwnerAccessConfig } = await import("./owner-access.js");
+  const defaults = loadOwnerAccessConfig({ SOFIA_OWNER_TELEGRAM_USER_IDS: "999" } as NodeJS.ProcessEnv);
+  assert.equal(defaults.ownerAutoApprove, true);
+  assert.deepEqual(defaults.ownerPrincipals, ["telegram:999"]);
+  const disabled = loadOwnerAccessConfig({
+    SOFIA_OWNER_TELEGRAM_USER_IDS: "999",
+    SOFIA_OWNER_AUTO_APPROVE: "off",
+  } as NodeJS.ProcessEnv);
+  assert.equal(disabled.ownerAutoApprove, false);
 });

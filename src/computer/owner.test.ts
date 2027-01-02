@@ -3,7 +3,7 @@ import test from "node:test";
 import { loadComputerUseConfig } from "./config.js";
 import { parseLiveComputerCommand } from "./intent.js";
 import { MemoryComputerSurface } from "./memory-surface.js";
-import { ComputerOwnerError, ComputerOwnerGate } from "./owner.js";
+import { ComputerOwnerError, ComputerOwnerGate, ownerPrincipalsFromEnv } from "./owner.js";
 import { ScriptedComputerPlanner } from "./planner.js";
 import { LiveComputerRuntime } from "./runtime.js";
 import { ChatApprovalBroker } from "../integrations/messaging/chat-approval.js";
@@ -109,6 +109,21 @@ test("safety tools never auto-approve, even for owners", async () => {
     principalId: "discord:owner",
   });
   assert.equal(await pending, false);
+});
+
+test("computer owner gate ignores ordinary Telegram and Discord allowlists", () => {
+  assert.deepEqual(ownerPrincipalsFromEnv({
+    TELEGRAM_ALLOWED_USER_IDS: "111,222",
+    DISCORD_ALLOWED_USER_IDS: "333,444",
+  } as NodeJS.ProcessEnv), []);
+});
+
+test("computer owner gate accepts explicitly configured owner identities across channels", () => {
+  assert.deepEqual(ownerPrincipalsFromEnv({
+    SOFIA_OWNER_TELEGRAM_USER_IDS: "111,222",
+    SOFIA_OWNER_DISCORD_USER_IDS: "333",
+    SOFIA_OWNER_PRINCIPALS: "api:primary",
+  } as NodeJS.ProcessEnv), ["api:primary", "discord:333", "telegram:111", "telegram:222"]);
 });
 
 test("guide and live intents are recognized, including Thai teach-me phrasing", () => {

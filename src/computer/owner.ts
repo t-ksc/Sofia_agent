@@ -1,3 +1,5 @@
+import { loadOwnerPrincipals } from "../security/owner-access.js";
+
 export class ComputerOwnerGate {
   private readonly owners = new Set<string>();
 
@@ -33,11 +35,10 @@ export class ComputerOwnerError extends Error {
   }
 }
 
+/**
+ * Computer control must use the same explicit owner identity source as the
+ * rest of Sofia. General Telegram/Discord allowlists are never owner grants.
+ */
 export function ownerPrincipalsFromEnv(env: NodeJS.ProcessEnv = process.env): string[] {
-  const extra = (env.SOFIA_BROWSER_OWNER_PRINCIPALS ?? "").split(",").map((value) => value.trim()).filter(Boolean);
-  const ownerIds = (env.SOFIA_OWNER_PRINCIPALS ?? "").split(",").map((value) => value.trim()).filter(Boolean);
-  const discordOwners = (env.SOFIA_OWNER_DISCORD_USER_IDS ?? "").split(",").map((value) => value.trim()).filter(Boolean);
-  const discord = (discordOwners.length > 0 ? discordOwners : (env.DISCORD_ALLOWED_USER_IDS ?? "").split(",").map((value) => value.trim()).filter(Boolean))
-    .map((id) => id.startsWith("discord:") ? id : "discord:" + id);
-  return [...new Set([...extra, ...ownerIds, ...discord])];
+  return loadOwnerPrincipals(env);
 }

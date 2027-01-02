@@ -3,7 +3,7 @@ import { EVIDENCE_MAX_CHARS, compactEvidenceText } from "./evidence-compact.js";
 import { browserScreenshotStore } from "../browser/screenshot-store.js";
 import { isBlankPng } from "../browser/png-blank.js";
 import { isSparsePageText, isVisualTask } from "../browser/challenge.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   DEFAULT_BRAIN_MODEL_CALLS,
   DEFAULT_BRAIN_TIMEOUT_MS,
@@ -324,6 +324,7 @@ export class SofiaBrain {
   private projectMemoryLoaded = false;
   private readonly selectedSkillIds = new Set<string>();
   private activeSkillId?: string;
+  private pendingToolRecovery?: { fingerprint: string; strategy: string };
 
   constructor(
     private readonly dependencies: Dependencies,
@@ -663,20 +664,44 @@ export class SofiaBrain {
       throw new Stop("Model-call budget exhausted");
     }
 
-    this.usage.modelCalls += 1;
-    const role = roleForTask(task, failureCategory);
-    const result = await this.wait(() =>
-      runtime.run({
+    const firstRole = roleForTask(task, failureCategory);
+    const availableTools = subagentToolCatalog(this.dependencies.tools);
+    const runRole = async (role: ReturnType<typeof roleForTask>, delegatedTask: string) => {
+      if (this.usage.modelCalls >= this.limits.maxModelCalls) {
+        throw new Stop("Model-call budget exhausted during subagent recovery");
+      }
+      this.usage.modelCalls += 1;
+      return await this.wait(() => runtime.run({
         role,
-        task,
+        task: delegatedTask,
         context,
-        availableTools: subagentToolCatalog(this.dependencies.tools),
+        availableTools,
         signal: this.signal,
-      }),
-    );
+      }));
+    };
 
+    let result: SubagentResult;
+    this.emit({ type: "brain.recovery.started", recoveryStrategy: "run_specialist", recoveryOutcome: "started" });
+    try {
+      result = await runRole(firstRole, task);
+      this.emit({ type: "brain.recovery.completed", recoveryStrategy: "run_specialist", recoveryOutcome: "completed" });
+    } catch (firstError) {
+      // One bounded fallback to a different specialist role; never replay the same prompt.
+      const fallbackRole = firstRole === "debugger" ? "explorer" : "debugger";
+      const failure = errorMessage(firstError).slice(0, 1_000);
+      const failureFingerprint = createHash("sha256").update(firstRole + ":" + failure).digest("hex").slice(0, 16);
+      this.emit({ type: "brain.recovery.replanned", category: "tool_error", recoveryStrategy: "switch_subagent_role:" + firstRole + "->" + fallbackRole, recoveryOutcome: "replanned", recoveryFingerprint: failureFingerprint });
+      try {
+        result = await runRole(fallbackRole, task + "\n\nRECOVERY CONTEXT: The " + firstRole +
+          " subagent failed: " + failure + ". Reassess the supplied evidence independently. Do not assume the previous attempt succeeded.");
+        this.emit({ type: "brain.recovery.completed", category: "tool_error", recoveryStrategy: "switch_subagent_role:" + firstRole + "->" + fallbackRole, recoveryOutcome: "completed", recoveryFingerprint: failureFingerprint });
+      } catch (fallbackError) {
+        this.emit({ type: "brain.recovery.stopped", category: "tool_error", recoveryStrategy: "switch_subagent_role:" + firstRole + "->" + fallbackRole, recoveryOutcome: "stopped", recoveryFingerprint: failureFingerprint });
+        throw new RecoverableFailure("tool_error", "Subagent " + firstRole + " failed and fallback " + fallbackRole +
+          " also failed: " + errorMessage(fallbackError).slice(0, 1_000), false, "failed");
+      }
+    }
     this.emit({ type: "brain.subagent.completed" });
-
     return result;
   }
 
@@ -773,7 +798,7 @@ export class SofiaBrain {
     });
 
     const retrySafeCall = isIdempotentRetryableCall(call.tool, call.input, descriptor.effects);
-    const maxAttempts = retrySafeCall && step.call.tool.startsWith("browser.") ? 3 : 1;
+    const maxAttempts = retrySafeCall ? 3 : 1;
     let result: ToolResult | undefined;
     let lastFailure: unknown;
 
@@ -836,6 +861,11 @@ export class SofiaBrain {
       // page) cannot succeed; observe and adapt instead of issuing the same call again.
       if (isDefinitiveBrowserToolFailure(step.call.tool, failureText)) break;
       if (!retrySafeCall || attempt === maxAttempts) break;
+      // Retry only calls classified as idempotent/read-only, with bounded backoff.
+      // Never replay a write or an action whose remote outcome is uncertain.
+      await this.wait(() => new Promise<void>((resolve) => {
+        setTimeout(resolve, 150 * attempt);
+      }));
     }
 
     if (!result) {
@@ -863,6 +893,16 @@ export class SofiaBrain {
       type: result.ok ? "brain.tool.completed" : "brain.tool.failed",
       stepId: step.id,
     });
+    if (result.ok && this.pendingToolRecovery) {
+      this.emit({
+        type: "brain.recovery.completed",
+        stepId: step.id,
+        recoveryStrategy: this.pendingToolRecovery.strategy,
+        recoveryOutcome: "completed",
+        recoveryFingerprint: this.pendingToolRecovery.fingerprint,
+      });
+      this.pendingToolRecovery = undefined;
+    }
 
     this.emit({
       type: "brain.observation.created",
@@ -871,28 +911,66 @@ export class SofiaBrain {
 
     if (!result.ok) {
       const message = result.error?.message ?? "Tool execution failed";
+      const category = result.error?.category ?? "tool_error";
+      const outcome = result.outcome ?? (retrySafeCall ? "safe_to_retry" : "uncertain");
+      const recoveryFingerprint = createHash("sha256")
+        .update(JSON.stringify({ category, tool: call.tool, outcome, message: message.toLowerCase().replace(/\\s+/g, " ").slice(0, 240) }))
+        .digest("hex")
+        .slice(0, 16);
       logSofia("brain.tool.failed", {
         runId: this.runId,
         stepId: step.id,
         tool: step.call.tool,
-        outcome: result.outcome ?? (retrySafeCall ? "safe_to_retry" : "uncertain"),
+        outcome,
         error: message.slice(0, 500),
+      });
+      this.emit({
+        type: "brain.recovery.started",
+        stepId: step.id,
+        category,
+        recoveryStrategy: "classify_tool_failure",
+        recoveryOutcome: "started",
+        recoveryFingerprint,
       });
       if (call.tool.startsWith("browser.") && call.tool !== "browser.observe") {
         await this.observeBrowserAfterFailure({ ...step, call }, principalId, message);
       }
-      const definitive = result.outcome === "not_started" ||
-        result.outcome === "safe_to_retry" ||
-        result.outcome === "failed" ||
+      const definitive = outcome === "not_started" ||
+        outcome === "safe_to_retry" ||
+        outcome === "failed" ||
         retrySafeCall;
-      if (result.outcome === "not_started" && isPolicyBlockedFailure(message)) {
+      if (category === "permission_error" || (outcome === "not_started" && isPolicyBlockedFailure(message))) {
+        this.emit({
+          type: "brain.recovery.stopped",
+          stepId: step.id,
+          category,
+          recoveryStrategy: "stop_permission_boundary",
+          recoveryOutcome: "stopped",
+          recoveryFingerprint,
+        });
         throw new Stop(userFacingBrainFailure(message));
       }
+      // An uncertain side effect is never replayed. Reconcile observable state
+      // first, then let the planner choose a genuinely different next step.
+      const recoveryStrategy = outcome === "uncertain"
+        ? "inspect_evidence_before_any_further_action"
+        : retrySafeCall || outcome === "safe_to_retry"
+          ? "switch_tool_after_bounded_read_retry"
+          : "choose_alternative_tool_or_replan";
+      this.emit({
+        type: "brain.recovery.replanned",
+        stepId: step.id,
+        category,
+        recoveryStrategy,
+        recoveryOutcome: "replanned",
+        recoveryFingerprint,
+      });
+      this.pendingToolRecovery = { fingerprint: recoveryFingerprint, strategy: recoveryStrategy };
       throw new RecoverableFailure(
-        result.error?.category ?? "tool_error",
+        category,
         message,
         definitive,
-        result.outcome ?? (definitive ? "failed" : "uncertain"),
+        outcome,
       );
     }
 
@@ -1882,6 +1960,20 @@ export class SofiaBrain {
             }
             inFlightStepIds = new Set();
             await checkpointState(currentPlan);
+          }
+
+          // Permission and policy denials are hard boundaries, never planner-recovery hints.
+          if (
+            (error instanceof RecoverableFailure && error.category === "permission_error") ||
+            isPolicyBlockedFailure(error)
+          ) {
+            this.emit({
+              type: "brain.recovery.stopped",
+              category: "permission_error",
+              recoveryStrategy: "stop_permission_boundary",
+              recoveryOutcome: "stopped",
+            });
+            throw new Stop("Recovery stopped at a permission or safety boundary.");
           }
 
           this.move("diagnosing");

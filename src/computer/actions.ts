@@ -1,6 +1,6 @@
 import type { ComputerAction, ComputerSpeed } from "./types.js";
 
-const ACTION_TYPES = new Set(["click", "type", "key", "scroll", "drag", "wait", "goto", "launch"]);
+const ACTION_TYPES = new Set(["click", "type", "key", "scroll", "drag", "wait", "goto", "launch", "tab_switch", "tab_close"]);
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
@@ -70,6 +70,16 @@ export function parseComputerAction(value: unknown): ComputerAction | undefined 
     const url = optionalString(record.url, 2_000);
     if (!url) return undefined;
     return { type: "goto", url };
+  }
+  if (record.type === "tab_switch") {
+    const index = finiteNumber(record.index);
+    if (index === undefined || !Number.isInteger(index) || index < 0 || index > 49) return undefined;
+    return { type: "tab_switch", index };
+  }
+  if (record.type === "tab_close") {
+    const index = finiteNumber(record.index);
+    if (index !== undefined && (!Number.isInteger(index) || index < 0 || index > 49)) return undefined;
+    return { type: "tab_close", ...(index !== undefined ? { index } : {}) };
   }
   const applicationId = optionalString(record.applicationId, 80);
   if (!applicationId) return undefined;
