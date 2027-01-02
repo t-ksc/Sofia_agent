@@ -36,6 +36,10 @@ export interface ArmyRunRecord {
   status: ArmyRunStatus;
   currentAgentIndex: number;
   currentJobId?: string;
+  /** Durable per-member completion checkpoints for bounded parallel scheduling. */
+  completedMemberIndexes?: number[];
+  /** Active child JobRuntime IDs keyed by immutable execution-plan index. */
+  activeJobs?: Record<string, string>;
   reports: ArmyMemberReport[];
   version: number;
   createdAt: string;
