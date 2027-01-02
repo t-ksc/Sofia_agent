@@ -1790,6 +1790,62 @@ test("Brain reconciles an uncertain non-idempotent submit click instead of retry
 });
 
 
+test("Brain reconciles a timed-out SPA click when page content changes without a URL transition", async () => {
+  const tools = makeTools();
+  let clicks = 0;
+  tools.listTools = () => [
+    { name: "browser.goto", description: "Navigate", effects: ["browser", "read"] as const },
+    { name: "browser.click", description: "Click", effects: ["browser"] as const },
+    { name: "browser.observe", description: "Observe", effects: ["read"] as const },
+  ];
+  tools.describe = (name) => name === "browser.observe"
+    ? { effects: ["read"] }
+    : name === "browser.goto" ? { effects: ["browser", "read"] } : { effects: ["browser"] };
+  tools.execute = async (call) => {
+    if (call.tool === "browser.goto") {
+      return { ok: true, outcome: "completed", data: {
+        url: "https://example.com/app", title: "Dashboard", content: "Status: Ready. Action: Save changes.",
+      }, evidenceId: "goto-spa" };
+    }
+    if (call.tool === "browser.click") {
+      clicks += 1;
+      return { ok: false, outcome: "uncertain", data: null, evidenceId: "click-timeout",
+        error: { category: "tool_error", message: "browser.click timed out after 15000ms." } };
+    }
+    if (call.tool === "browser.observe") {
+      return { ok: true, outcome: "completed", data: {
+        url: "https://example.com/app", title: "Dashboard", content: "Status: Saved. Changes were saved successfully.",
+      }, evidenceId: "observe-spa-saved" };
+    }
+    return { ok: false, data: null, evidenceId: "unknown", error: { category: "tool_error", message: "unknown" } };
+  };
+  const brain = createSofiaBrain({
+    dependencies: { reasoner: makeReasoner(), tools, allowShell: false, allowNetwork: false, onRunSnapshot() {} },
+    limits: { maxSteps: 4, maxToolCalls: 10, maxReplans: 1, maxModelCalls: 4, maxTokens: 1000, maxContextTokens: 500, maxOutputTokens: 100, timeoutMs: 5000 },
+  });
+  const report = await brain.run({
+    task: "Save the changes",
+    plan: {
+      strategy: "initial", reason: "Open the app and save the changes.",
+      steps: [
+        { id: "open-app", objective: "Open app", dependencies: [], call: { tool: "browser.goto", input: { pageId: "page-1", url: "https://example.com/app" } } },
+        { id: "save-changes", objective: "Save changes", dependencies: ["open-app"], call: { tool: "browser.click", input: { pageId: "page-1", selector: "button.save" } } },
+      ],
+    },
+    acceptanceCriteria: [{
+      id: "saved", description: "The app confirms the changes were saved.",
+      probe: { tool: "browser.observe", input: { pageId: "page-1" } },
+      evaluate(data) {
+        return { passed: !!data && typeof data === "object" && String((data as { content?: string }).content ?? "").includes("saved successfully"),
+          detail: "The page confirms the changes were saved." };
+      },
+    }],
+  });
+  assert.equal(clicks, 1, "the uncertain click must not be replayed");
+  assert.equal(report.completed, true, report.summary);
+});
+
+
 test("Brain does not treat a missing selector on an unchanged page as proof that a timed-out click succeeded", async () => {
   const tools = makeTools();
   let clicks = 0;
