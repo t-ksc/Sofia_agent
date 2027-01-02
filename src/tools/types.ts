@@ -88,7 +88,10 @@ function validateValue(schema: Record<string, unknown>, value: unknown, path: st
     if (schema.additionalProperties === false) {
       for (const key of Object.keys(objectValue)) {
         if (!Object.prototype.hasOwnProperty.call(properties, key)) {
-          throw new Error(`Invalid tool input at ${path}: unexpected property "${key}"`);
+          const valid = Object.keys(properties);
+          throw new Error(
+            `Invalid tool input at ${path}: unexpected property "${key}". Valid params: ${valid.length ? valid.join(", ") : "(none)"}`,
+          );
         }
       }
     }

@@ -64,6 +64,8 @@ test("browser tools support fill, hover, coordinate click, dialogs and return pa
 
 test("empty SOFIA_ALLOWED_HOSTS still allows any public host", () => {
   assert.equal(isBrowserHostAllowed("example.com", []), true);
+  assert.equal(isBrowserHostAllowed("google.com", ["*"]), true);
+  assert.equal(isBrowserHostAllowed("google.com", ["any"]), true);
   assert.equal(isBrowserHostAllowed("cdn.example.com", ["example.com"]), true);
   assert.equal(isBrowserHostAllowed("evil.test", ["example.com"]), false);
 });

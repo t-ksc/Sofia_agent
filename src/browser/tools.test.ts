@@ -56,6 +56,14 @@ function setup() {
   };
 }
 
+test("browser.open accepts url and navigates with goto semantics", async () => {
+  const harness = setup();
+  const opened = await harness.tool("browser.open").execute({ url: "https://google.com/" }, {} as never) as { pageId: string; url: string };
+  assert.equal(opened.url, "https://google.com/");
+  const viaHref = await harness.tool("browser.open").execute({ href: "https://example.com/" }, {} as never) as { url: string };
+  assert.equal(viaHref.url, "https://example.com/");
+});
+
 test("browser.goto and browser.navigate accept snake-case page_id", async () => {
   for (const name of ["browser.goto", "browser.navigate"]) {
     const harness = setup();

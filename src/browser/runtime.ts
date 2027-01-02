@@ -1,6 +1,7 @@
 import { createServer, request as httpRequest, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
 import { connect as connectTcp, isIP, type Socket } from "node:net";
 import { lookup } from "node:dns/promises";
+import { browserHostIsAllowed, normalizeHostToken } from "../security/host-policy.js";
 
 export interface BrowserPageState {
   url: string;
@@ -175,29 +176,26 @@ function isPrivateIpv6(host: string): boolean {
 }
 
 export function normalizeBrowserHost(host: string): string {
-  return host.toLowerCase().replace(/\.$/, "").replace(/^\[|\]$/g, "");
+  return normalizeHostToken(host);
 }
 
 /**
- * Empty allowlists keep the previous public-web behavior. A non-empty list
- * matches an exact hostname or any subdomain of that hostname. IP literals
+ * Empty allowlists, '*', and 'any' keep public-web behavior. A real hostname
+ * list matches an exact hostname or any subdomain of that hostname. IP literals
  * match exactly so an allowlisted address cannot be widened by suffix rules.
+ * This list is SOFIA_BROWSER_ALLOWED_HOSTS, not the generic network allowlist.
  */
 export function isBrowserHostAllowed(host: string, allowedHosts: readonly string[] = []): boolean {
-  if (allowedHosts.length === 0) return true;
-  const normalizedHost = normalizeBrowserHost(host);
-  if (!normalizedHost) return false;
-  return allowedHosts.some((allowed) => {
-    const normalizedAllowed = normalizeBrowserHost(allowed.trim());
-    if (!normalizedAllowed) return false;
-    if (normalizedHost === normalizedAllowed) return true;
-    if (isIP(normalizedAllowed) !== 0 || isIP(normalizedHost) !== 0) return false;
-    return normalizedHost.endsWith("." + normalizedAllowed);
-  });
+  return browserHostIsAllowed(host, allowedHosts);
 }
 
 export function assertBrowserHostAllowed(host: string, allowedHosts: readonly string[] = []): void {
   if (!isBrowserHostAllowed(host, allowedHosts)) {
+    const blockedHost = normalizeBrowserHost(host) || "<empty>";
+    console.error("[Sofia] browser.host_blocked " + JSON.stringify({
+      policy: "SOFIA_BROWSER_ALLOWED_HOSTS",
+      host: blockedHost,
+    }));
     throw new Error("Browser navigation host is not allowlisted.");
   }
 }

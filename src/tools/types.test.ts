@@ -19,7 +19,7 @@ test("tool input validation accepts well-formed arguments", () => {
 
 test("tool input validation rejects missing required fields and unexpected fields", () => {
   assert.throws(() => validateToolInput(schema, { command: "npm" }), /missing required property "kind"/);
-  assert.throws(() => validateToolInput(schema, { command: "npm", kind: "test", shell: true }), /unexpected property "shell"/);
+  assert.throws(() => validateToolInput(schema, { command: "npm", kind: "test", shell: true }), /unexpected property "shell".*Valid params: command, kind, args/);
 });
 
 test("tool input validation rejects wrong types and enum values", () => {

@@ -24,7 +24,8 @@ import type { AgentDependencies } from "../agent/types.js";
 import { Reviewer } from "../review/reviewer.js";
 import { createNodeWorkspaceRuntime } from "../platform/local-runtime.js";
 import { createToolRegistry } from "../tools/registry.js";
-import { assertSecurityConfiguration, loadExecutionPolicyFromEnv } from "../security/policy.js";
+import { assertSecurityConfiguration, effectiveBrowserHostPolicy, effectiveNetworkHostPolicy, loadExecutionPolicyFromEnv } from "../security/policy.js";
+import { logSofia } from "../brain/runtime-log.js";
 import { createBuiltinTools } from "../tools/builtin.js";
 import { createBrowserTools } from "../browser/tools.js";
 import { BrowserProfileStore } from "../browser/profile-store.js";
@@ -95,7 +96,7 @@ function createBrainFactory(config:ReturnType<typeof loadModelConfigFromEnv>,pro
       Boolean(principalId);
     const runBrowserTools = dependencies.policy.allowBrowser
       ? createBrowserTools(
-          new PlaywrightBrowserRuntime({ allowedHosts: dependencies.policy.allowedHosts }),
+          new PlaywrightBrowserRuntime({ allowedHosts: dependencies.policy.browserAllowedHosts }),
           (cleanup) => browserCleanups.push(cleanup),
           loginEnabled ? { profileSessions: dependencies.profileSessions, ownerId: principalId!, allowLogin: true } : {},
         )
@@ -123,13 +124,13 @@ function createBrainFactory(config:ReturnType<typeof loadModelConfigFromEnv>,pro
       timeoutMs:intEnv("SOFIA_SUBAGENT_TIMEOUT_MS",300000,100),
       maxContextBytes:intEnv("SOFIA_SUBAGENT_MAX_CONTEXT_BYTES",32768,256),
     });
-    const limits:Partial<BrainLimits>={maxSteps:maxSteps??dependencies.policy.maxSteps,maxToolCalls:intEnv("SOFIA_BRAIN_MAX_TOOL_CALLS",100,1),maxReplans:intEnv("SOFIA_BRAIN_MAX_REPLANS",4,0),maxModelCalls:runLimit.maxCalls,maxTokens:runLimit.maxTokens,maxContextTokens:brainContextTokens(),maxOutputTokens:brainOutputTokens(),timeoutMs:brainTimeoutMs()};
+    const limits:Partial<BrainLimits>={maxSteps:maxSteps??dependencies.policy.maxSteps,maxToolCalls:intEnv("SOFIA_BRAIN_MAX_TOOL_CALLS",200,1),maxReplans:intEnv("SOFIA_BRAIN_MAX_REPLANS",16,0),maxModelCalls:runLimit.maxCalls,maxTokens:runLimit.maxTokens,maxContextTokens:brainContextTokens(),maxOutputTokens:brainOutputTokens(),timeoutMs:brainTimeoutMs()};
     return createSofiaBrain({dependencies:{reasoner,tools:toolGateway,subagents,skillLedger,onSkillCandidate,allowShell:dependencies.policy.allowShell,allowNetwork:dependencies.policy.allowNetwork,projectContextLoader:()=>discoverProjectContext(dependencies.runtime),repositoryMapLoader:task=>buildRepositoryMap(dependencies.runtime,task),runStore,projectMemory,evolution,onRunSnapshot,onEvent,onFinally:async()=>{await Promise.allSettled(browserCleanups.map((cleanup)=>cleanup()));}},limits});
   };
 }
 
 export function createSofiaAgentDependencies(workspace=process.cwd(),approval?:AgentDependencies["approval"]):AgentDependencies{
-  const config=loadModelConfigFromEnv(); const runtime=createNodeWorkspaceRuntime(workspace); const policy=loadExecutionPolicyFromEnv(); assertSecurityConfiguration(policy); const security=new SecurityController(); const memoryAudit=new MemorySecurityAudit(); const auditSecret=process.env.SOFIA_AUDIT_SECRET; const audit=auditSecret?new CompositeSecurityAudit([memoryAudit,new EncryptedFileAudit(path.join(workspace,".sofia","security-audit.log"),auditSecret)]):memoryAudit;
+  const config=loadModelConfigFromEnv(); const runtime=createNodeWorkspaceRuntime(workspace); const policy=loadExecutionPolicyFromEnv(); assertSecurityConfiguration(policy); logSofia("browser.host_policy", { browser: effectiveBrowserHostPolicy(policy), network: effectiveNetworkHostPolicy(policy), allowBrowser: policy.allowBrowser, allowNetwork: policy.allowNetwork }); const security=new SecurityController(); const memoryAudit=new MemorySecurityAudit(); const auditSecret=process.env.SOFIA_AUDIT_SECRET; const audit=auditSecret?new CompositeSecurityAudit([memoryAudit,new EncryptedFileAudit(path.join(workspace,".sofia","security-audit.log"),auditSecret)]):memoryAudit;
   // Process-wide tools must be stateless. Browser tools are created per Brain run
   // inside createBrainFactory to isolate pages, cookies, and authenticated contexts.
   const tools=createToolRegistry(createBuiltinTools());
@@ -138,7 +139,7 @@ export function createSofiaAgentDependencies(workspace=process.cwd(),approval?:A
   const evolution=new EvolutionEngine(path.join(workspace, ".sofia", "evolution.json"));
   const profileSessions = process.env.SOFIA_BROWSER_LOGIN_ENABLED === "true" &&
     process.env.SOFIA_BROWSER_HEADLESS === "false" && process.env.SOFIA_BROWSER_PROFILE_DIR?.trim()
-      ? new BrowserProfileSessionManager(new BrowserProfileStore(process.env.SOFIA_BROWSER_PROFILE_DIR), () => new PlaywrightBrowserRuntime({ allowedHosts: policy.allowedHosts }))
+      ? new BrowserProfileSessionManager(new BrowserProfileStore(process.env.SOFIA_BROWSER_PROFILE_DIR), () => new PlaywrightBrowserRuntime({ allowedHosts: policy.browserAllowedHosts }))
       : undefined;
   const brainFactory=createBrainFactory(config,provider,workspace,evolution,{runtime,tools,policy,approval,security,audit,profileSessions});
   const jobRuntime=new DurableJobRuntime(brainFactory,new FileRunStore(workspace),workspace);

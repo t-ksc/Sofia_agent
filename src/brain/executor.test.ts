@@ -1578,6 +1578,54 @@ test("Brain accepts a redirected navigation when observe shows the same site", a
   assert.equal(report.completed, true, report.summary);
 });
 
+test("Brain stops immediately on a policy not_started host block instead of exhausting replans", async () => {
+  const tools = makeTools();
+  let navigations = 0;
+  let replans = 0;
+  tools.listTools = () => [
+    { name: "browser.goto", description: "Navigate", effects: ["browser", "read"] as const },
+  ];
+  tools.describe = (name) => name === "browser.goto" ? { effects: ["browser", "read"] } : undefined;
+  tools.execute = async (call) => {
+    if (call.tool === "browser.goto") {
+      navigations += 1;
+      return {
+        ok: false,
+        outcome: "not_started",
+        data: null,
+        evidenceId: "goto-blocked",
+        error: { category: "permission_error", message: "Network host is not allowlisted." },
+      };
+    }
+    return { ok: false, data: null, evidenceId: "unknown", error: { category: "tool_error", message: "unknown" } };
+  };
+  const brain = createSofiaBrain({
+    dependencies: {
+      reasoner: makeReasoner((request) => {
+        if ((JSON.parse(request) as { phase?: string }).phase === "replan") replans += 1;
+      }),
+      tools,
+      allowShell: false,
+      allowNetwork: false,
+      onRunSnapshot() {},
+    },
+    limits: { maxSteps: 6, maxToolCalls: 12, maxReplans: 4, maxModelCalls: 8, maxTokens: 1000, maxContextTokens: 500, maxOutputTokens: 100, timeoutMs: 5000 },
+  });
+  const report = await brain.run({
+    task: "Open Google and search weather in Rayong",
+    plan: {
+      strategy: "initial",
+      reason: "Navigate to Google.",
+      steps: [{ id: "goto-google", objective: "Open Google", dependencies: [], call: { tool: "browser.goto", input: { pageId: "page-1", url: "https://google.com" } } }],
+    },
+  });
+  assert.equal(navigations, 1);
+  assert.equal(replans, 0);
+  assert.equal(report.completed, false);
+  assert.match(report.summary, /security policy blocked|นโยบายความปลอดภัย/);
+  assert.doesNotMatch(report.summary, /Replan budget exhausted/);
+});
+
 test("Brain reconciles an uncertain non-idempotent submit click instead of retrying it", async () => {
   const tools = makeTools();
   let clicks = 0;
