@@ -62,13 +62,20 @@ test("tab switch changes the page used by Live View capture and observation", as
     chromium: { launch: async () => browser },
   }) as never);
   await surface.start();
-  await surface.execute({ type: "tab_switch", index: 1 });
+  const liveFrames: string[] = [];
+  const stopCast = await surface.startScreencast((frame) => {
+    liveFrames.push(Buffer.from(frame.bytes).toString());
+  });
+  await surface.execute({ type: "tab_switch", index: 0 });
   const frame = await surface.capture();
-  assert.equal(Buffer.from(frame.bytes).toString(), "second");
+  assert.equal(Buffer.from(frame.bytes).toString(), "first");
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(liveFrames.at(-1), "first");
   const observed = await surface.observeTree();
-  assert.equal(observed.url, "https://second.example/");
+  assert.equal(observed.url, "https://first.example/");
   assert.match(observed.tree, /OPEN TABS/);
   assert.match(observed.tree, /"active":true/);
+  await stopCast();
   await surface.stop();
 });
 
