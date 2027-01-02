@@ -428,6 +428,24 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
           endpoints: ["/v1/computer/sessions", "/v1/computer/sessions/:id", "/v1/computer/sessions/:id/steer", "/v1/computer/sessions/:id/pause", "/v1/computer/sessions/:id/resume", "/v1/computer/sessions/:id/stop"],
         }, origin, config);
       }
+      if (req.url === "/v1/computer/session" && req.method === "GET") {
+        if (!auth.scopes.includes("agent:read") && !auth.scopes.includes("agent:run")) {
+          return json(res, 403, { error: "forbidden", requiredScope: "agent:read" }, origin, config);
+        }
+        const computer = config.liveComputer;
+        if (!computer?.enabled()) return json(res, 503, { error: "computer_runtime_unavailable" }, origin, config);
+        if (!computer.owners.isOwner(auth.keyId)) {
+          return json(res, 403, { error: "computer_owner_required" }, origin, config);
+        }
+        const session = computer.sessionForChannel("api:" + auth.keyId);
+        if (!session) return json(res, 200, { session: null, liveViewUrl: null }, origin, config);
+        const state = session.info();
+        if (state.status === "completed" || state.status === "stopped" || state.status === "failed") {
+          return json(res, 200, { session: state, liveViewUrl: null }, origin, config);
+        }
+        const liveViewUrl = computer.issueLiveView(session, auth.keyId, false);
+        return json(res, 200, { session: state, liveViewUrl }, origin, config);
+      }
       const computerSessionMatch = req.url?.match(/^\/v1\/computer\/sessions\/([a-f0-9-]{36})(?:\/(steer|pause|resume|stop))?$/i);
       if ((req.url === "/v1/computer/sessions" && req.method === "POST") || computerSessionMatch) {
         if (!auth.scopes.includes("agent:run")) {
