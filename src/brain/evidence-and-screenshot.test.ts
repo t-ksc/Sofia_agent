@@ -150,6 +150,25 @@ test("screenshot store restores captures across instances when configured with p
   }
 });
 
+test("consuming one principal's screenshots preserves another principal's captures", () => {
+  const directory = mkdtempSync(join(tmpdir(), "sofia-screenshot-principals-"));
+  try {
+    const contentBytes = makePng(40, 30, (x) => (x < 10 ? [10, 10, 10] : [255, 255, 255]));
+    const store = new BrowserScreenshotStore(8 * 1024 * 1024, directory);
+    assert.ok(store.captureFromToolResult("shared-run", "user-a", { imageBase64: contentBytes.toString("base64") }));
+    assert.ok(store.captureFromToolResult("shared-run", "user-b", { imageBase64: contentBytes.toString("base64") }));
+
+    assert.equal(store.takeAll("shared-run", "user-a").length, 1);
+    const restarted = new BrowserScreenshotStore(8 * 1024 * 1024, directory);
+    assert.equal(restarted.peekAll("shared-run", "user-a").length, 0);
+    assert.equal(restarted.peekAll("shared-run", "user-b").length, 1);
+    assert.equal(restarted.takeAll("shared-run", "user-b").length, 1);
+    assert.equal(new BrowserScreenshotStore(8 * 1024 * 1024, directory).peekAll("shared-run").length, 0);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("screenshot store never keeps a blank screenshot for delivery", () => {
   const store = new BrowserScreenshotStore();
   const white = makePng(40, 30, () => [255, 255, 255]);
