@@ -102,3 +102,15 @@ test("Discord allowlist users are not implicitly promoted to Sofia owners", asyn
   } as NodeJS.ProcessEnv);
   assert.deepEqual(principals, []);
 });
+
+test("owner routine auto-approval defaults on and can be disabled explicitly", async () => {
+  const { loadOwnerAccessConfig } = await import("./owner-access.js");
+  const defaults = loadOwnerAccessConfig({ SOFIA_OWNER_TELEGRAM_USER_IDS: "999" } as NodeJS.ProcessEnv);
+  assert.equal(defaults.ownerAutoApprove, true);
+  assert.deepEqual(defaults.ownerPrincipals, ["telegram:999"]);
+  const disabled = loadOwnerAccessConfig({
+    SOFIA_OWNER_TELEGRAM_USER_IDS: "999",
+    SOFIA_OWNER_AUTO_APPROVE: "off",
+  } as NodeJS.ProcessEnv);
+  assert.equal(disabled.ownerAutoApprove, false);
+});
