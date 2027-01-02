@@ -17,6 +17,12 @@ export function detectCaptcha(text: string): boolean {
   return CAPTCHA_PATTERN.test(text);
 }
 
+const BOT_WALL_PATTERN = /(?:just a moment|checking your browser|attention required|cloudflare|cf-browser-verification|enable javascript and cookies|unusual traffic|automated queries)/i;
+
+export function detectBotWall(text: string): boolean {
+  return BOT_WALL_PATTERN.test(text);
+}
+
 export function classifySafety(action: ComputerAction, context: string): SafetyHit | undefined {
   const haystack = [
     context,
