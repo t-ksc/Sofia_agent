@@ -107,6 +107,30 @@ test("project verification remains blocked when the shell capability is disabled
   assert.equal(executions, 0);
 });
 
+test("public HTTP GET fetch runs as a read-only lookup without interactive approval", async () => {
+  let fetched = 0;
+  let approvalCalls = 0;
+  const registry = new MapToolRegistry([{
+    name: "http.fetch",
+    description: "Fetch a public HTTP URL",
+    inputSchema: { type: "object", properties: { url: { type: "string" }, method: { type: "string" } }, required: ["url"] },
+    effects: ["network", "read"] as const,
+    async execute() { fetched += 1; return { status: 200, body: "weather data" }; },
+  }]);
+  const gateway = new RegistryToolGateway(
+    { runtime: runtime(), tools: registry },
+    { ...defaultPolicy, allowNetwork: true, allowedHosts: ["api.open-meteo.com"] },
+    async () => { approvalCalls += 1; return false; },
+  );
+  const result = await gateway.execute(
+    { tool: "http.fetch", input: { url: "https://api.open-meteo.com/v1/forecast", method: "GET" } },
+    { runId: "weather-read-no-approval", signal: new AbortController().signal, requireApproval: true, notifyApproval() { throw new Error("read-only fetch must not request approval"); } },
+  );
+  assert.equal(result.ok, true, result.error?.message);
+  assert.equal(fetched, 1);
+  assert.equal(approvalCalls, 0);
+});
+
 test("inspection tools are available without write approval", async () => {
   const rt = runtime();
   const gateway = new RegistryToolGateway(
