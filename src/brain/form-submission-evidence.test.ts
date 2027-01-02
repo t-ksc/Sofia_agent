@@ -5,6 +5,7 @@ import { hasFormSubmissionConfirmation, isFormSubmissionBrowserCall } from "./fo
 test("recognizes an explicit Google Forms submit click", () => {
   assert.equal(isFormSubmissionBrowserCall("browser.click", { textTarget: "ส่ง" }), true);
   assert.equal(isFormSubmissionBrowserCall("browser.click", { selector: "button[type=submit]" }), true);
+  assert.equal(isFormSubmissionBrowserCall("browser.click", { selector: "button[type=\"submit\"]" }), true);
   assert.equal(isFormSubmissionBrowserCall("browser.click", { textTarget: "Next" }), false);
 });
 
