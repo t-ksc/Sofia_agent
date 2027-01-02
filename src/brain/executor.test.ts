@@ -188,6 +188,33 @@ test("Brain rejects side-effecting acceptance probes without executing them", as
   assert.match(report.summary, /Verification probe must be read-only/);
 });
 
+
+test("Brain rejects an unregistered acceptance probe instead of assuming it is read-only", async () => {
+  const tools = makeTools();
+  let unknownCalls = 0;
+  const execute = tools.execute.bind(tools);
+  tools.execute = async (call, context) => {
+    if (call.tool === "unknown.inspect") unknownCalls += 1;
+    return execute(call, context);
+  };
+  const brain = createSofiaBrain({
+    dependencies: { reasoner: makeReasoner(), tools, allowShell: false, allowNetwork: false },
+    limits: { maxSteps: 4, maxToolCalls: 10, maxReplans: 0, maxModelCalls: 4, maxTokens: 1000, maxContextTokens: 500, maxOutputTokens: 100, timeoutMs: 5000 },
+  });
+  const report = await brain.run({
+    task: "Create hello.txt",
+    acceptanceCriteria: [{
+      id: "unknown-probe",
+      description: "Inspect the result",
+      probe: { tool: "unknown.inspect", input: {} },
+      evaluate() { return { passed: true, detail: "unexpected" }; },
+    }],
+  });
+  assert.equal(unknownCalls, 0);
+  assert.equal(report.completed, false);
+  assert.match(report.summary, /explicitly read-only/);
+});
+
 test("Brain retries one malformed understanding with bounded schema feedback", async () => {
   let understandCalls = 0;
   const reasoner: BrainReasoner = {
