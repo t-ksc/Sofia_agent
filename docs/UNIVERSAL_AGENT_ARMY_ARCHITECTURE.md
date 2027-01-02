@@ -72,14 +72,15 @@ Rattle is currently a research preview. The upstream project says it is not secu
 - [x] API and domain regression tests added; PR CI is being enabled for TypeScript, Python, Rust, and CodeQL.
 - [x] Bounded dependency-aware parallel scheduling in the TypeScript coordinator, with up to four active child jobs per Army run, durable per-member checkpoints, restart reconciliation, and parent cancellation fan-out.
 - [ ] Rust-owned production worker pool, per-agent isolation, and resource scheduling.
-- [ ] Durable authenticated Agent Message Bus, shared-memory scopes, and cross-agent message recovery.
+- [x] Owner/Army-scoped durable Agent Message Bus and shared-memory API with live membership validation and bounded payload/storage.
+- [ ] Delivery leases, per-recipient acknowledgement tracking, and cross-process message recovery.
 - [ ] Rust runtime integration as the authoritative scheduler/contract enforcement boundary.
 - [ ] Versioned TypeScript/Rust Contract Gateway and fail-closed compatibility checks.
 - [ ] Reproducible Rattle toolchain and archived real proof outputs; current Rattle files are not proofs.
 - [ ] Shared transactional persistence and worker fencing before multiple Railway replicas.
 - [ ] Full load, failure-injection, tenant-isolation, and production acceptance tests.
 
-The TypeScript coordinator runs up to four independent members concurrently within the earliest unfinished Army, while enforcing commander-first execution, same-Army dependency barriers, and nested-Army phase barriers. It is bounded to 1,000 expanded members per run and four parent runs per process. This remains single-process filesystem coordination; it is not horizontally scalable and is not yet the authoritative Rust runtime.
+The TypeScript coordinator runs up to four independent members concurrently within the earliest unfinished Army, while enforcing commander-first execution, same-Army dependency barriers, and nested-Army phase barriers. Completion reports and member checkpoints are committed atomically to avoid duplicate reports after a process interruption. The initial collaboration slice provides durable owner/Army-isolated messages and shared-memory entries with live membership checks; it is not yet a leased delivery queue or a cross-replica message bus. It is bounded to 1,000 expanded members per run and four parent runs per process. This remains single-process filesystem coordination; it is not horizontally scalable and is not yet the authoritative Rust runtime.
 
 ## Delivery phases
 
@@ -87,7 +88,7 @@ The TypeScript coordinator runs up to four independent members concurrently with
 2. API schemas and persistence migrations, integrated with existing owner-scoped storage.
 3. Army builder and template lifecycle.
 4. Bounded Rust scheduler integrated with existing durable jobs.
-5. Agent messaging and shared memory with tenant/army scopes.
+5. Agent messaging and shared memory with tenant/army scopes (initial single-process filesystem/API slice implemented; delivery leases and per-recipient acknowledgements remain).
 6. Model/tool routing and marketplace with explicit capability grants.
 7. Stress, isolation, recovery, and adversarial tests.
 8. Rattle contracts/proofs for selected invariants after the toolchain is reproducibly available.
