@@ -141,6 +141,10 @@ export function voiceLeaveNoticeThai(): string {
   return "โซเฟียออกจากห้องเสียงแล้วค่ะ";
 }
 
+export function scheduleEmptyNotice(): string {
+  return "No schedules or monitors yet. / ยังไม่มีตารางงานหรือตัวเฝ้าดูค่ะ";
+}
+
 export function searchBlockedThai(sources: string): string {
   return "ไม่สามารถอ่านผลได้ค่ะ เพราะเว็บแสดงหน้าตรวจสอบบอทหรือแคปต์ชา และไม่ได้พยายามแก้หรือข้ามแคปต์ชา ลองแล้ว: " + sources;
 }
@@ -183,6 +187,7 @@ export function userFacingThaiTemplates(): string[] {
     voiceProgressNoticeThai(),
     voiceJoinNoticeThai(),
     voiceLeaveNoticeThai(),
+    scheduleEmptyNotice(),
     "กด Approve หรือ Deny หรือพิมพ์ approve job-1 หรือ deny job-1",
     "หมดเวลาใน 5 นาที หากไม่มีการตอบกลับ / Expires in 5 minute(s) with no response.",
     "Saved facts / ความจำระยะยาว:",

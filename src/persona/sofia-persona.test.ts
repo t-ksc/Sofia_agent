@@ -94,6 +94,8 @@ test("source templates outside persona internals contain no ครับ", async
   await visit(root);
   for (const file of files) {
     if (file.includes(`${path.sep}persona${path.sep}`)) continue;
+    // Schedule parsing strips user-typed particles; it is not Sofia's own speech.
+    if (file.endsWith(`${path.sep}scheduler${path.sep}parse-schedule.ts`)) continue;
     const text = (await readFile(file, "utf8"))
       .replaceAll("Never use ผม, ครับ, or ครับผม", "")
       .replaceAll("Never use ผม or ครับ", "")

@@ -3,6 +3,7 @@ import { parseMonitorRequest } from "./parse-monitor.js";
 import { describeParsedSchedule, parseScheduleRequest } from "./parse-schedule.js";
 import type { AssistantDestination } from "./store.js";
 import { formatZoned } from "./time.js";
+import { scheduleEmptyNotice } from "../persona/i18n.js";
 
 export type AssistantCommand =
   | { type: "list" }
@@ -52,7 +53,7 @@ export function assistantCommandHelp(): string {
 
 function formatList(listed: Awaited<ReturnType<AssistantScheduler["list"]>>): string {
   if (listed.schedules.length === 0 && listed.monitors.length === 0) {
-    return "No schedules or monitors yet. / ยังไม่มีตารางงานหรือตัวเฝ้าดู";
+    return scheduleEmptyNotice();
   }
   const lines = ["Schedules / ตารางงาน:"];
   for (const item of listed.schedules) {
