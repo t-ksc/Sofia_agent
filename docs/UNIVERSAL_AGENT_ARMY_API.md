@@ -22,7 +22,7 @@ The owner identity is derived from the authenticated API key. Clients must not s
 - `POST /v1/armies/:id/execute` — enqueue an Army run and return `202` with its run ID. Body: `{ "task": "..." }`.
 - `GET /v1/army-runs` — list the caller's Army runs.
 - `GET /v1/army-runs/:id` — read run status and completed member reports.
-- `DELETE /v1/army-runs/:id` — cancel the parent run and request cancellation of its active child job.
+- `DELETE /v1/army-runs/:id` — cancel the parent run and request cancellation of all active child jobs.
 
 Create body:
 
