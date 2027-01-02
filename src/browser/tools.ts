@@ -337,7 +337,7 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
             const selector = readSelector(input, "browser.click", true)!;
             await targetPage.click(selector);
           }
-          return { ok: true, pageId: targetPage.id, ...(await pageState(targetPage)), pages: [...pages.keys()] };
+          return { ok: true, pageId: targetPage.id, ...(await pageEvidence(targetPage)), pages: [...pages.keys()] };
         });
       },
     },
@@ -356,7 +356,7 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
             await targetPage.type(selector, input.text);
           }
           await submitAfterFill(targetPage, input);
-          return { ok: true, pageId: targetPage.id, ...(await pageState(targetPage)) };
+          return { ok: true, pageId: targetPage.id, ...(await pageEvidence(targetPage)) };
         });
       },
     },
@@ -372,7 +372,7 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
           if (targetPage.fill) await targetPage.fill(selector, input.text);
           else await targetPage.type(selector, input.text);
           await submitAfterFill(targetPage, input);
-          return { ok: true, pageId: targetPage.id, ...(await pageState(targetPage)) };
+          return { ok: true, pageId: targetPage.id, ...(await pageEvidence(targetPage)) };
         });
       },
     },
@@ -453,7 +453,7 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
           }
           else throw new Error("browser.action requires a supported action");
           syncSessionPages();
-          return { pageId: p.id, ...(await pageState(p)), pages: [...pages.keys()] };
+          return { pageId: p.id, ...(await pageEvidence(p)), pages: [...pages.keys()] };
         });
       },
     },
