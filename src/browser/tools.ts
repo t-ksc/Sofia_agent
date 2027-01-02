@@ -7,6 +7,7 @@ import {
   BROWSER_SELECTOR_PROPERTIES,
   BROWSER_URL_PROPERTIES,
 } from "./tool-input.js";
+import { CONSENT_BUTTON_TEXTS, detectBlockedPage } from "./challenge.js";
 
 export interface BrowserToolOptions { profileSessions?: BrowserProfileSessionManager; ownerId?: string; allowLogin?: boolean; }
 
@@ -122,6 +123,43 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
   const pageState = async (target: ReturnType<typeof page>) => {
     if (target.state) return target.state();
     return { url: await target.url(), title: await target.title(), text: "", elements: [] as string[] };
+  };
+
+  const settlePage = async (target: ReturnType<typeof page>) => {
+    const snapshot = async () => {
+      const state = await pageState(target);
+      const content = (state.text || await target.content()).slice(0, 50_000);
+      return { url: state.url || await target.url(), title: state.title || await target.title(), content, text: state.text };
+    };
+    let current = await snapshot();
+    let block = detectBlockedPage(current);
+    if (block.blocked && block.kind === "consent") {
+      for (const label of CONSENT_BUTTON_TEXTS) {
+        try {
+          if (target.clickTarget) await target.clickTarget({ text: label });
+          else await target.click("text=" + label);
+          break;
+        } catch {
+          // Try the next consent label; never interact with CAPTCHA widgets.
+        }
+      }
+      current = await snapshot();
+      block = detectBlockedPage(current);
+    }
+    return { ...current, block };
+  };
+
+  const pageEvidence = async (target: ReturnType<typeof page>) => {
+    const settled = await settlePage(target);
+    return {
+      pageId: target.id,
+      url: settled.url,
+      title: settled.title,
+      content: settled.block.blocked ? "" : settled.content,
+      ...(settled.block.blocked
+        ? { blocked_by_site: true, blockKind: settled.block.kind, blockReason: settled.block.reason }
+        : {}),
+    };
   };
 
   const actionTarget = (input: Record<string, unknown>) => ({
@@ -243,7 +281,7 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
           rememberPage(value.id);
           const target = readUrl(input, "browser.open", false);
           if (target) await value.goto(target);
-          return { pageId: value.id, url: await value.url(), title: await value.title() };
+          return pageEvidence(value);
         }), NAVIGATION_TOOL_TIMEOUT_MS, "browser.open", context.signal);
       },
     },
@@ -256,7 +294,7 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
           const target = readUrl(input, "browser.goto", true)!;
           const p = await resolvePage(input, "browser.goto");
           await p.goto(target);
-          return { pageId: p.id, url: await p.url(), title: await p.title() };
+          return pageEvidence(p);
         })(), NAVIGATION_TOOL_TIMEOUT_MS, "browser.goto", context.signal);
       },
     },
@@ -269,7 +307,7 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
           const target = readUrl(input, "browser.navigate", true)!;
           const p = await resolvePage(input, "browser.navigate");
           await p.goto(target);
-          return { pageId: p.id, url: await p.url(), title: await p.title() };
+          return pageEvidence(p);
         })(), NAVIGATION_TOOL_TIMEOUT_MS, "browser.navigate", context.signal);
       },
     },
@@ -345,7 +383,7 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
       async execute(input, context) {
         return executePageTool("browser.observe", context, async () => {
           const p = await resolvePage(input, "browser.observe");
-          return { pageId: p.id, url: await p.url(), title: await p.title(), content: (await p.content()).slice(0, 50_000) };
+          return pageEvidence(p);
         });
       },
     },
@@ -408,7 +446,7 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
           if (targetPage.fill) await targetPage.fill(selector, query);
           else await targetPage.type(selector, query);
           await targetPage.press(selector, "Enter");
-          return { ok: true, pageId: targetPage.id, ...(await pageState(targetPage)) };
+          return { ok: true, ...(await pageEvidence(targetPage)) };
         })(), NAVIGATION_TOOL_TIMEOUT_MS, "browser.search", context.signal);
       },
     },

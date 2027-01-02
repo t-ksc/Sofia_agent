@@ -3,6 +3,32 @@ import { connect as connectTcp, isIP, type Socket } from "node:net";
 import { lookup } from "node:dns/promises";
 import { browserHostIsAllowed, normalizeHostToken } from "../security/host-policy.js";
 import { attachHttpServerGuards, attachSocketErrorHandler, destroyPeer } from "../platform/socket-guard.js";
+import { loadBrowserStorageState, saveBrowserStorageState } from "./cookie-store.js";
+
+export function browserLocale(): string {
+  return process.env.SOFIA_BROWSER_LOCALE?.trim() || "th-TH";
+}
+
+export function browserTimezone(): string {
+  return process.env.SOFIA_BROWSER_TIMEZONE?.trim() || "Asia/Bangkok";
+}
+
+export function desktopChromeUserAgent(version?: string): string {
+  const chrome = version?.match(/(\d+\.\d+\.\d+\.\d+)/)?.[1] ?? version?.match(/(\d+\.\d+\.\d+)/)?.[1] ?? "131.0.6778.85";
+  return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + chrome + " Safari/537.36";
+}
+
+export function browserContextOptions(storageState?: string, version?: string): Record<string, unknown> {
+  const locale = browserLocale();
+  return {
+    locale,
+    timezoneId: browserTimezone(),
+    userAgent: desktopChromeUserAgent(version),
+    viewport: { width: 1366, height: 768 },
+    extraHTTPHeaders: { "Accept-Language": locale + ",th;q=0.9,en;q=0.8" },
+    ...(storageState ? { storageState } : {}),
+  };
+}
 
 export interface BrowserPageState {
   url: string;
@@ -57,6 +83,7 @@ export interface BrowserSession {
 export interface BrowserLaunchOptions {
   profileDirectory?: string;
   headless?: boolean;
+  cookieProfileId?: string;
 }
 
 export interface BrowserRuntime {
@@ -67,6 +94,7 @@ export interface PlaywrightBrowserRuntimeOptions {
   headless?: boolean;
   allowedHosts?: readonly string[];
   loadPlaywright?: () => Promise<PlaywrightModule>;
+  cookieProfileId?: string;
 }
 
 export interface PlaywrightModule {
@@ -78,9 +106,10 @@ export interface PlaywrightModule {
 
 export interface PlaywrightBrowserHandle {
   on?(event: "disconnected", listener: () => void): void;
-  newContext(): Promise<PlaywrightContextHandle>;
+  newContext(options?: Record<string, unknown>): Promise<PlaywrightContextHandle>;
   close(): Promise<void>;
   isConnected?(): boolean;
+  version?(): string;
 }
 
 export interface PlaywrightContextHandle {
@@ -89,6 +118,7 @@ export interface PlaywrightContextHandle {
   route(pattern: string, handler: (route: PlaywrightRouteHandle) => Promise<void>): Promise<void>;
   close(): Promise<void>;
   on?(event: "close" | "page", listener: ((page?: PlaywrightPageHandle) => void) | (() => void)): void;
+  storageState?(): Promise<unknown>;
 }
 
 export interface PlaywrightPageHandle {
@@ -584,6 +614,7 @@ export class PlaywrightBrowserRuntime implements BrowserRuntime {
   private readonly headless: boolean;
   private readonly allowedHosts: readonly string[];
   private readonly loadPlaywright: () => Promise<PlaywrightModule>;
+  private readonly cookieProfileId?: string;
 
   constructor(headlessOrOptions: boolean | PlaywrightBrowserRuntimeOptions = true) {
     if (typeof headlessOrOptions === "boolean") {
@@ -594,6 +625,7 @@ export class PlaywrightBrowserRuntime implements BrowserRuntime {
       this.headless = headlessOrOptions.headless ?? true;
       this.allowedHosts = headlessOrOptions.allowedHosts ?? [];
       this.loadPlaywright = headlessOrOptions.loadPlaywright ?? defaultLoadPlaywright;
+      this.cookieProfileId = headlessOrOptions.cookieProfileId;
     }
   }
 
@@ -609,13 +641,18 @@ export class PlaywrightBrowserRuntime implements BrowserRuntime {
         proxy: { server: proxy.url },
         args: chromiumContainerLaunchArgs(),
       };
+      const cookieProfileId = options.cookieProfileId ?? this.cookieProfileId;
+      const storageState = cookieProfileId ? await loadBrowserStorageState(cookieProfileId) : undefined;
       if (options.profileDirectory) {
         if (launchOptions.headless) throw new Error("Persistent browser login profiles require a visible local browser.");
-        context = await playwright.chromium.launchPersistentContext(options.profileDirectory, launchOptions);
+        context = await playwright.chromium.launchPersistentContext(options.profileDirectory, {
+          ...launchOptions,
+          ...browserContextOptions(storageState),
+        });
         browser = context.browser() ?? undefined;
       } else {
         browser = await playwright.chromium.launch(launchOptions);
-        context = await browser.newContext();
+        context = await browser.newContext(browserContextOptions(storageState, browser.version?.()));
       }
       // Apply the same URL policy to every request, including redirects and subresources.
       await context.route("**/*", createBrowserRouteHandler(this.allowedHosts));
@@ -773,6 +810,11 @@ export class PlaywrightBrowserRuntime implements BrowserRuntime {
         closed = true;
         rejectInflight(closedSessionError());
         const failures: unknown[] = [];
+        const cookieProfileId = options.cookieProfileId ?? this.cookieProfileId;
+        if (cookieProfileId && typeof liveContext.storageState === "function") {
+          try { await saveBrowserStorageState(cookieProfileId, await liveContext.storageState()); }
+          catch { /* Cookie persistence is best-effort and must not block shutdown. */ }
+        }
         // Close dependent resources in order: browser.close can invalidate the
         // context-close CDP command if both operations race.
         try { await liveContext.close(); } catch (error) { failures.push(error); }

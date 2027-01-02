@@ -23,6 +23,8 @@ import {
 } from "./step-output.js";
 import { isCodingTask, isProjectVerificationTool } from "./task-kind.js";
 import { chooseFinalAnswer, fallbackAnswerFromObservations, prefersThai } from "./action-answer.js";
+import { isBlockedObservationPreview } from "../browser/challenge.js";
+import { fallbackSearchUrls, isSearchTask } from "../browser/search-fallback.js";
 import { logSofia } from "./runtime-log.js";
 
 function isDefinitiveBrowserToolFailure(tool: string, message: string): boolean {
@@ -1210,6 +1212,7 @@ export class SofiaBrain {
         // Final observation is best-effort; the answer can still use earlier evidence.
       }
     }
+    await this.recoverBlockedSearch(plan, principalId);
     if (this.dependencies.tools.describe("browser.screenshot")) {
       try {
         const shot = await this.dependencies.tools.execute({ tool: "browser.screenshot", input: {} }, context);
@@ -1224,6 +1227,43 @@ export class SofiaBrain {
         });
       } catch {
         // Screenshot capture is best-effort and must not fail a completed job.
+      }
+    }
+  }
+
+  private lastBrowserObservationBlocked(): boolean {
+    const last = [...this.observations].reverse().find((item) => item.tool.startsWith("browser.") && item.tool !== "browser.screenshot");
+    return Boolean(last && isBlockedObservationPreview(last.preview));
+  }
+
+  private async recoverBlockedSearch(plan: ExecutionPlan | undefined, principalId?: string): Promise<void> {
+    if (!this.browserWasUsed(plan) || !isSearchTask(this.activeTask)) return;
+    if (!this.dependencies.tools.describe("browser.goto") || !this.dependencies.tools.describe("browser.observe")) return;
+    const last = [...this.observations].reverse().find((item) => item.tool === "browser.observe" || item.tool === "browser.search" || item.tool === "browser.goto" || item.tool === "browser.open");
+    if (last && !isBlockedObservationPreview(last.preview) && !this.lastBrowserObservationBlocked()) return;
+    const context = {
+      runId: this.runId,
+      ...(principalId ? { principalId } : {}),
+      signal: this.signal,
+      requireApproval: false,
+      notifyApproval: () => {},
+    };
+    for (const url of fallbackSearchUrls(this.activeTask)) {
+      try {
+        await this.dependencies.tools.execute({ tool: "browser.goto", input: { url } }, context);
+        const observed = await this.dependencies.tools.execute({ tool: "browser.observe", input: {} }, context);
+        const rendered = preview(observed.data);
+        this.observations.push({
+          stepId: "fallback-observe",
+          tool: "browser.observe",
+          ok: observed.ok,
+          evidenceId: observed.evidenceId,
+          preview: fenceUntrustedOutput("browser.observe", rendered.text).text,
+          truncated: rendered.truncated,
+        });
+        if (observed.ok && !isBlockedObservationPreview(rendered.text) && rendered.text.trim()) return;
+      } catch {
+        // Try the next public source. Never solve or bypass a CAPTCHA.
       }
     }
   }
@@ -1248,7 +1288,7 @@ export class SofiaBrain {
         observations: this.observations.slice(-12),
         instruction: prefersThai(input.task)
           ? "ตอบเป็นภาษาไทยอย่างกระชับ โดยใช้เฉพาะหลักฐานจาก observations ใส่ตัวเลขสำคัญ เช่น อุณหภูมิ สภาพอากาศ และ URL แหล่งที่มา ห้ามตอบว่า Task completed"
-          : "Answer the user's actual question concisely from the observations only. Include key facts and the source URL. Never reply with the generic phrase Task completed.",
+          : "Answer the user's actual question concisely from the observations only. Include key facts and the source URL. Never reply with the generic phrase Task completed. Never treat a CAPTCHA, Google sorry, consent, or Cloudflare challenge page as the result.",
       });
       const response = value && typeof value === "object" && !Array.isArray(value)
         ? (value as Record<string, unknown>).response
