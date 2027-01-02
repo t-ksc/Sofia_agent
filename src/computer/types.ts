@@ -28,7 +28,7 @@ export type ComputerAction =
   | { type: "drag"; fromX: number; fromY: number; toX: number; toY: number }
   | { type: "wait"; ms?: number; selector?: string; text?: string }
   | { type: "goto"; url: string }
-  | { type: "launch"; applicationId: string };
+  | { type: "launch"; applicationId: string }\n  | { type: "tab_switch"; index: number }\n  | { type: "tab_close"; index?: number };
 
 export interface ComputerActionResult {
   action: ComputerAction;
