@@ -36,7 +36,7 @@ interface PageLike {
     up?(): Promise<void>;
     wheel(dx: number, dy: number): Promise<void>;
   };
-  locator(selector: string): { innerText(): Promise<string>; click(): Promise<void> };
+  locator(selector: string): { innerText(): Promise<string>; click(): Promise<void>; waitFor?(options?: Record<string, unknown>): Promise<void>; fill?(text: string): Promise<void> };
   getByRole?(role: string, options?: Record<string, unknown>): { click(): Promise<void>; first?(): { click(): Promise<void> } };
   screenshot(options?: Record<string, unknown>): Promise<Buffer>;
   waitForTimeout(ms: number): Promise<void>;
@@ -273,7 +273,7 @@ export class BrowserComputerSurface implements ComputerSurface {
       return;
     }
     if (action.type === "launch") {
-      return;
+      throw new Error("Launching desktop applications is not supported by the browser surface. Use the desktop computer surface.");
     }
     if (action.type === "click") {
       await this.hydrateClickMemory();
@@ -332,12 +332,25 @@ export class BrowserComputerSurface implements ComputerSurface {
       return;
     }
     if (action.type === "type") {
-      if (action.selector && page.fill) await page.fill(action.selector, action.text);
-      else if (page.keyboard) await page.keyboard.type(action.text);
+      if (action.selector) {
+        if (page.fill) {
+          await page.fill(action.selector, action.text);
+          return;
+        }
+        const locator = page.locator(action.selector);
+        if (locator.fill) {
+          await locator.fill(action.text);
+          return;
+        }
+        throw new Error("This browser adapter cannot fill the requested selector.");
+      }
+      if (!page.keyboard) throw new Error("Keyboard input is unavailable in this browser session.");
+      await page.keyboard.type(action.text);
       return;
     }
     if (action.type === "key") {
-      await page.keyboard?.press(action.key);
+      if (!page.keyboard) throw new Error("Keyboard input is unavailable in this browser session.");
+      await page.keyboard.press(action.key);
       return;
     }
     if (action.type === "scroll") {
@@ -352,8 +365,19 @@ export class BrowserComputerSurface implements ComputerSurface {
       return;
     }
     if (action.type === "wait") {
-      if (action.selector) await page.locator(action.selector).innerText();
-      else await page.waitForTimeout(action.ms ?? 250);
+      if (action.selector) {
+        const locator = page.locator(action.selector);
+        if (locator.waitFor) await locator.waitFor({ state: "visible", timeout: 10_000 });
+        else await locator.innerText();
+        return;
+      }
+      if (action.text) {
+        const locator = page.locator("text=" + JSON.stringify(action.text));
+        if (locator.waitFor) await locator.waitFor({ state: "visible", timeout: 10_000 });
+        else await locator.innerText();
+        return;
+      }
+      await page.waitForTimeout(action.ms ?? 250);
     }
   }
 
