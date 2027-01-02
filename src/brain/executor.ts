@@ -1967,7 +1967,7 @@ export class SofiaBrain {
           // Permission and policy denials are hard boundaries, never planner-recovery hints.
           if (
             (error instanceof RecoverableFailure && error.category === "permission_error") ||
-            isPolicyBlockedFailure(error)
+            isPolicyBlockedFailure(error instanceof Error ? error.message : String(error))
           ) {
             this.emit({
               type: "brain.recovery.stopped",
