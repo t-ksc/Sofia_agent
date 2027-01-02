@@ -657,8 +657,10 @@ export async function fillWithFallback(
     return locator;
   } catch (error) {
     if (!isStrictModeViolation(error)) throw error;
-    const candidate = await resolveStrictModeLocator(page, locator, target.selector);
-    if (!candidate.fill) throw error;
+    // A broad selector may match multiple editable fields. Only recover when
+    // the selector is a search box and a semantic search control is identifiable.
+    const candidate = await preferredSearchLocator(page, target.selector);
+    if (!candidate?.fill) throw error;
     await candidate.fill(text, { timeout: PAGE_TIMEOUT_MS });
     return candidate;
   }
@@ -674,7 +676,9 @@ export async function pressWithFallback(
     await locator.press(key, { timeout: PAGE_TIMEOUT_MS });
   } catch (error) {
     if (!isStrictModeViolation(error)) throw error;
-    const candidate = await resolveStrictModeLocator(page, locator, selector);
+    // Do not press a key in an arbitrary first visible field after ambiguity.
+    const candidate = await preferredSearchLocator(page, selector);
+    if (!candidate?.press) throw error;
     await candidate.press(key, { timeout: PAGE_TIMEOUT_MS });
   }
 }
