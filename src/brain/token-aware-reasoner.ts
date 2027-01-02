@@ -1,10 +1,20 @@
 import type { BrainReasoner, PreparedInference } from "./types.js";
 import { estimatePromptTokensUpperBound } from "./model-route-adapter.js";
+import { logSofia } from "./runtime-log.js";
 import {
   TokenAwareGateway,
   type BrainPhase,
   type InferenceRequest,
 } from "./token-aware-gateway.js";
+
+const KNOWN_ROUTE_CAPABILITIES = new Set([
+  "fast",
+  "reasoning",
+  "coding",
+  "vision",
+  "long-context",
+  "tool-use",
+]);
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -49,17 +59,22 @@ function phaseFromRequest(request: string): BrainPhase {
 /**
  * Understanding labels describe task intent, while the gateway expects
  * provider-route capabilities. Require capabilities needed by each Brain
- * phase first, then merge task-derived requirements and leave unknown labels
- * intact so the gateway continues to fail closed for unsupported needs.
+ * phase first, then merge task-derived requirements. Unknown labels are
+ * dropped after logging so a weather or Thai lookup cannot reject every route.
  */
 function routeCapabilities(values: unknown): string[] {
   if (!Array.isArray(values)) return [];
   const mapped = values
     .filter((value): value is string => typeof value === "string")
     .map((value) => {
-      switch (value.trim().toLowerCase()) {
+      const label = value.trim().toLowerCase().replaceAll("_", "-");
+      switch (label) {
         case "general":
         case "conversation":
+        case "json":
+        case "structured-output":
+        case "thai":
+        case "th":
           return undefined;
         case "chat":
         case "simple-chat":
@@ -69,12 +84,26 @@ function routeCapabilities(values: unknown): string[] {
           return "reasoning";
         case "code":
           return "coding";
+        case "tools":
+        case "tool":
+        case "tool-use":
+        case "browser":
+        case "search":
+          return "tool-use";
+        case "long-context":
+        case "longcontext":
+          return "long-context";
         default:
-          return value.trim();
+          return KNOWN_ROUTE_CAPABILITIES.has(label) ? label : value.trim();
       }
     })
     .filter((value): value is string => Boolean(value));
-  return [...new Set(mapped)].slice(0, 24);
+  const known: string[] = [];
+  for (const capability of [...new Set(mapped)].slice(0, 24)) {
+    if (KNOWN_ROUTE_CAPABILITIES.has(capability)) known.push(capability);
+    else logSofia("brain.route.unknown_capability", { capability });
+  }
+  return known;
 }
 
 /** Keep phase-critical work off cheap routes that cannot reliably satisfy its output contract. */
@@ -207,8 +236,8 @@ export class TokenAwareBrainReasoner implements BrainReasoner {
     const input = asInferenceRequest(request);
     // Match the route-admission estimate so executor preflight does not
     // reject Thai/CJK prompts merely because their UTF-8 representation is 3x.
-    // This is an estimate, not a tokenizer guarantee; TokenBudget fails closed
-    // if provider-reported input or output usage exceeds the reservation.
+    // This is an estimate, not a tokenizer guarantee. Uncapped routes settle
+    // provider-reported usage even when it exceeds the reservation.
     const inputTokens = estimatePromptTokensUpperBound(input);
     return {
       inputTokens,

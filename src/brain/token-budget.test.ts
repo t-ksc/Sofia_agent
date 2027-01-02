@@ -114,7 +114,7 @@ test("known output overrun is fully charged and stops the budget", () => {
   assert.equal(ledger.snapshot().stopped, true);
 });
 
-test("known input overrun is fully charged and stops the budget", () => {
+test("known input overrun is fully charged and does not stop an uncapped reservation", () => {
   const ledger = budget();
 
   const lease = ledger.reserve("internal-pool", {
@@ -128,8 +128,47 @@ test("known input overrun is fully charged and stops the budget", () => {
   });
 
   assert.equal(settlement.usageKnown, true);
-  assert.equal(settlement.capExceeded, true);
+  assert.equal(settlement.capExceeded, false);
+  assert.equal(settlement.reservationExceeded, true);
   assert.equal(ledger.snapshot().chargedTokens, 21);
+  assert.equal(ledger.snapshot().stopped, false);
+});
+
+test("uncapped output above a zero reservation is charged without stopping", () => {
+  const ledger = budget();
+
+  const lease = ledger.reserve("internal-pool", {
+    inputTokens: 10,
+    outputTokens: 0,
+  }, { enforceOutputCap: false });
+
+  const settlement = lease.settle({
+    inputTokens: 10,
+    outputTokens: 400,
+  });
+
+  assert.equal(settlement.usageKnown, true);
+  assert.equal(settlement.capExceeded, false);
+  assert.equal(settlement.reservationExceeded, true);
+  assert.equal(ledger.snapshot().chargedTokens, 410);
+  assert.equal(ledger.snapshot().stopped, false);
+});
+
+test("explicit run token budget stops the ledger after settlement exceeds it", () => {
+  const ledger = budget(30);
+
+  const lease = ledger.reserve("internal-pool", {
+    inputTokens: 10,
+    outputTokens: 0,
+  }, { enforceOutputCap: false });
+
+  const settlement = lease.settle({
+    inputTokens: 10,
+    outputTokens: 25,
+  });
+
+  assert.equal(settlement.budgetExceeded, true);
+  assert.equal(ledger.snapshot().chargedTokens, 35);
   assert.equal(ledger.snapshot().stopped, true);
 });
 

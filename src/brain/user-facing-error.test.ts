@@ -19,6 +19,14 @@ test("unrelated failures keep their original diagnostic text", () => {
   );
 });
 
+test("owner budget exhaustion becomes a bilingual user-facing message", async () => {
+  const { OWNER_BUDGET_EXHAUSTED_MESSAGE } = await import("./user-facing-error.js");
+  const friendly = userFacingBrainFailure("no_available_budget: owner_budget_exhausted");
+  assert.equal(friendly, OWNER_BUDGET_EXHAUSTED_MESSAGE);
+  assert.match(friendly, /owner-configured token or cost budget/);
+  assert.match(friendly, /งบโทเค็นหรือค่าใช้จ่าย/);
+});
+
 test("policy host blocks become a bilingual user-facing message", async () => {
   const { POLICY_BLOCKED_MESSAGE } = await import("./user-facing-error.js");
   const friendly = userFacingBrainFailure("Network host is not allowlisted.");

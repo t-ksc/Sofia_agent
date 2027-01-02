@@ -18,9 +18,23 @@ export function isPolicyBlockedFailure(message: string): boolean {
   return POLICY_BLOCKED.test(message) || message.includes(POLICY_BLOCKED_MESSAGE);
 }
 
+const OWNER_BUDGET_EXHAUSTED =
+  /no_available_budget|owner_budget_exhausted|Token budget exhausted|token_limit|cost_limit/i;
+
+export const OWNER_BUDGET_EXHAUSTED_MESSAGE =
+  "Sofia stopped because the owner-configured token or cost budget was reached. / โซเฟียหยุดทำงาน เพราะถึงงบโทเค็นหรือค่าใช้จ่ายที่เจ้าของตั้งไว้";
+
+export function isOwnerBudgetExhausted(message: string): boolean {
+  return OWNER_BUDGET_EXHAUSTED.test(message) || message.includes(OWNER_BUDGET_EXHAUSTED_MESSAGE);
+}
+
 export function userFacingBrainFailure(message: string): string {
   if (message.includes(MODEL_OUTPUT_EXHAUSTED_MESSAGE)) return MODEL_OUTPUT_EXHAUSTED_MESSAGE;
   if (isModelOutputExhausted(message)) return MODEL_OUTPUT_EXHAUSTED_MESSAGE;
+  if (isOwnerBudgetExhausted(message) && !message.includes(OWNER_BUDGET_EXHAUSTED_MESSAGE)) {
+    return OWNER_BUDGET_EXHAUSTED_MESSAGE;
+  }
+  if (message.includes(OWNER_BUDGET_EXHAUSTED_MESSAGE)) return message;
   if (isPolicyBlockedFailure(message) && !message.includes(POLICY_BLOCKED_MESSAGE)) {
     return POLICY_BLOCKED_MESSAGE + " (" + message.slice(0, 240) + ")";
   }

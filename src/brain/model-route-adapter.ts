@@ -6,8 +6,9 @@ import { MeteredProviderError, type InternalRoute, type PackedPrompt, type Prepa
  * Tokenizer-independent admission estimate (not a mathematical upper bound).
  * UTF-8 byte length is not a token count: it multiplies Thai/CJK text by
  * roughly 3. Estimate ASCII at 1 token per 3 characters and non-ASCII at
- * 1 token per code point. Provider-reported usage remains authoritative;
- * TokenBudget fails closed if actual input or output exceeds the reservation.
+ * 1 token per code point. Provider-reported usage remains authoritative.
+ * When no owner output cap is configured, usage above the reservation is
+ * settled and logged rather than treated as a hard failure.
  */
 export function estimatePromptTokensUpperBound(value: unknown): number {
   const characters = Array.from(JSON.stringify(value));

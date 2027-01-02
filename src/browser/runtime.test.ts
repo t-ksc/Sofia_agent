@@ -7,6 +7,8 @@ import {
   BROWSER_DISCONNECTED_MESSAGE,
   chromiumContainerLaunchArgs,
   clickWithFallback,
+  fillWithFallback,
+  pressWithFallback,
   createBrowserEgressProxy,
   createBrowserRouteHandler,
   isBrowserHostAllowed,
@@ -377,6 +379,56 @@ test("browser egress proxy CONNECT tunnel survives ECONNRESET without crashing",
     process.removeListener("unhandledRejection", onCrash);
     await proxy.close();
   }
+});
+
+function strictSearchLocator(actions: string[]): PlaywrightLocatorHandle {
+  const visible: PlaywrightLocatorHandle = {
+    click: async () => { actions.push("click-visible"); },
+    fill: async (text: string) => { actions.push("fill-visible:" + text); },
+    press: async (key: string) => { actions.push("press-visible:" + key); },
+    isVisible: async () => true,
+    isEnabled: async () => true,
+  };
+  return {
+    click: async () => {
+      throw new Error("locator.click: Error: strict mode violation: locator resolved to 2 elements");
+    },
+    fill: async () => {
+      throw new Error("locator.fill: Error: strict mode violation: locator(\"textarea[name='q'], input[name='q'], input[type='search'], input[name='search'], input[type='text']\") resolved to 2 elements");
+    },
+    press: async () => {
+      throw new Error("locator.press: Error: strict mode violation: locator(\"textarea[name='q'], input[name='q'], input[type='search'], input[name='search'], input[type='text']\") resolved to 2 elements");
+    },
+    filter: () => ({
+      ...visible,
+      first: () => visible,
+    }),
+    first: () => visible,
+  };
+}
+
+test("fill and press fall back to the first visible enabled search box after a strict mode violation", async () => {
+  const actions: string[] = [];
+  const locator = strictSearchLocator(actions);
+  const searchbox: PlaywrightLocatorHandle = {
+    click: async () => { actions.push("click-searchbox"); },
+    fill: async (text: string) => { actions.push("fill-searchbox:" + text); },
+    press: async (key: string) => { actions.push("press-searchbox:" + key); },
+    isVisible: async () => true,
+    isEnabled: async () => true,
+  };
+  const page = {
+    locator: () => locator,
+    getByRole: (role: string) => role === "searchbox" || role === "combobox"
+      ? { ...searchbox, first: () => searchbox, filter: () => ({ ...searchbox, first: () => searchbox }) }
+      : locator,
+    mouse: { wheel: async () => {} },
+  } as unknown as PlaywrightPageHandle;
+
+  const selector = "textarea[name='q'], input[name='q'], input[type='search'], input[name='search'], input[type='text']";
+  await fillWithFallback(page, { selector }, "__nichchaphxt", (handle, target) => handle.locator(target.selector || "body"));
+  await pressWithFallback(page, selector, "Enter");
+  assert.deepEqual(actions, ["fill-searchbox:__nichchaphxt", "press-searchbox:Enter"]);
 });
 
 test("click fallback uses the first visible enabled match after a strict mode violation", async () => {
