@@ -35,21 +35,23 @@ test("coordinated runtime surfaces timeout errors", async () => {
   );
 });
 
-test("coordinated runtime rejects oversized context before execution", async () => {
-  let called = false;
+test("coordinated runtime compacts oversized context and continues execution", async () => {
+  let receivedContext: Record<string, unknown> | undefined;
   const runtime: SubagentRuntime = {
     async run(request) {
-      called = true;
-      return { role: request.role, summary: "unexpected", output: null };
+      receivedContext = request.context;
+      return { role: request.role, summary: "continued", output: null };
     },
   };
   const bounded = new CoordinatedSubagentRuntime(runtime, { maxContextBytes: 256 });
-  await assert.rejects(
-    bounded.run({
-      role: "explorer", task: "inspect", context: { data: "x".repeat(400) },
-      signal: new AbortController().signal,
-    }),
-    /context exceeds configured size limit/,
-  );
-  assert.equal(called, false);
+  const result = await bounded.run({
+    role: "explorer",
+    task: "inspect",
+    context: { goal: "keep this goal", data: "x".repeat(400) },
+    signal: new AbortController().signal,
+  });
+  assert.equal(result.summary, "continued");
+  assert.equal(receivedContext?._contextCompacted, true);
+  assert.equal(receivedContext?.goal, "keep this goal");
+  assert.ok(Buffer.byteLength(JSON.stringify(receivedContext), "utf8") <= 256);
 });
