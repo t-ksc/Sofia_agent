@@ -69,6 +69,12 @@ export async function executeActionBatch(
       verified: verification.verified,
       detail: verification.detail,
     });
+    if (verification.verified && action.type === "click") {
+      const learnable = surface as ComputerSurface & {
+        rememberSuccessfulAction?: (action: ComputerAction) => void;
+      };
+      learnable.rememberSuccessfulAction?.(action);
+    }
     if (verification.unexpected) {
       unexpected = true;
       break;
