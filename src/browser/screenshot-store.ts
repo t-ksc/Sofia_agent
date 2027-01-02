@@ -133,14 +133,31 @@ export class BrowserScreenshotStore {
   }
 
   takeAll(runId: string, principalId?: string): CapturedScreenshot[] {
-    const captured = this.peekAll(runId, principalId);
-    if (captured.length) {
+    const visible = this.peekAll(runId, principalId);
+    if (!visible.length) return visible;
+
+    // Consume only captures visible to this principal. A filtered read must not
+    // delete another principal's screenshots from the shared run manifest.
+    if (principalId) {
+      const remaining = (this.latest.get(runId) ?? []).filter(
+        (item) => item.principalId && item.principalId !== principalId,
+      );
+      if (remaining.length) {
+        this.latest.set(runId, remaining);
+        this.persist(runId, remaining);
+      } else {
+        this.latest.delete(runId);
+        if (this.storageDir) {
+          try { unlinkSync(join(this.storageDir, this.key(runId) + ".json")); } catch { /* best effort */ }
+        }
+      }
+    } else {
       this.latest.delete(runId);
       if (this.storageDir) {
         try { unlinkSync(join(this.storageDir, this.key(runId) + ".json")); } catch { /* best effort */ }
       }
     }
-    return captured;
+    return visible;
   }
 
   take(runId: string, principalId?: string): CapturedScreenshot | undefined {
