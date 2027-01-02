@@ -533,6 +533,53 @@ test("fast conversational phases learn provider latency and prefer the faster el
   assert.deepEqual(calls, ["slow", "fast", "fast"]);
 });
 
+test("non-conversational phases keep cost-first routing after latency has been learned", async () => {
+  const budget = new TokenBudget(
+    { maxTokens: 10_000, maxCostNanoUsd: 1_000_000n, maxCalls: 10, maxInFlight: 1 },
+    ["cheap", "fast"].map((key) => ({
+      key,
+      limit: { maxTokens: 10_000, maxCostNanoUsd: 1_000_000n, maxCalls: 10, maxInFlight: 1 },
+      price: {
+        inputNanoUsdPerToken: key === "cheap" ? 1n : 2n,
+        outputNanoUsdPerToken: key === "cheap" ? 1n : 2n,
+      },
+    })),
+  );
+  const calls: string[] = [];
+  const makeRoute = (id: string, budgetKey: string): InternalRoute => ({
+    ...route(async () => ({
+      value: { route: id },
+      usage: { inputTokens: 4, outputTokens: 2 },
+      finishReason: "complete",
+    })),
+    id,
+    budgetKey,
+    prepare() {
+      return {
+        inputTokensUpperBound: 13,
+        invoke: async () => {
+          calls.push(id);
+          return {
+            value: { route: id },
+            usage: { inputTokens: 4, outputTokens: 2 },
+            finishReason: "complete" as const,
+          };
+        },
+      };
+    },
+  });
+  const fast = makeRoute("fast", "fast");
+  const routes = [fast];
+  const gateway = new TokenAwareGateway(budget, routes);
+
+  await gateway.generate({ ...request(), phase: "understand" });
+  routes.push(makeRoute("cheap", "cheap"));
+  calls.length = 0;
+
+  assert.deepEqual(await gateway.generate({ ...request(), phase: "plan" }), { route: "cheap" });
+  assert.deepEqual(calls, ["cheap"]);
+});
+
 test("uncapped output does not fail when actual usage exceeds a reserved output of zero", async () => {
   const budget = makeBudget(10_000);
   const gateway = new TokenAwareGateway(budget, [{
