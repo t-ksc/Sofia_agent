@@ -50,6 +50,7 @@ test("Thai-only presentation helper normalizes common feminine endings", () => {
 
 test("self-reference ผม becomes Sofia's configured pronoun", () => {
   assert.equal(normalizeSofiaThai("ผมจะช่วยตรวจสอบให้"), "โซเฟียจะช่วยตรวจสอบให้");
+  assert.equal(normalizeSofiaThai("กระผมจะช่วยตรวจสอบให้"), "โซเฟียจะช่วยตรวจสอบให้");
   assert.equal(normalizeSofiaThai("ตอนนี้ผมพร้อมแล้วครับ"), "ตอนนี้โซเฟียพร้อมแล้วค่ะ");
   assert.equal(normalizeSofiaThai("ตัดผมให้หน่อย"), "ตัดผมให้หน่อย");
   assert.equal(normalizeSofiaThai("เส้นผมยาว"), "เส้นผมยาว");

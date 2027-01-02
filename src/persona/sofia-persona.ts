@@ -96,7 +96,8 @@ function replaceMaleParticles(segment: string): string {
 }
 
 function replaceSelfReference(segment: string, pronoun: string): string {
-  return segment.replace(/ผม/gu, (match, offset: number, source: string) => {
+  const withoutFormalMale = segment.replace(/กระผม/gu, pronoun);
+  return withoutFormalMale.replace(/ผม/gu, (match, offset: number, source: string) => {
     const before = source.slice(0, offset);
     const after = source.slice(offset + match.length);
     if (HAIR_PREFIX.test(before) || HAIR_SUFFIX.test(after)) return match;
