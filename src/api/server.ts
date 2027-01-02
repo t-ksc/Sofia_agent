@@ -442,7 +442,7 @@ export function createSofiaApi(
         requestUrl.pathname.startsWith("/v1/army-runs/");
       if (isArmyRequest) {
         if (!armyApi) return json(res, 503, { error: "army_service_unavailable" }, origin, config);
-        const collaborationMatch = requestUrl.pathname.match(/^\\/v1\\/armies\\/([^/]+)\\/(messages|memory)(?:\\/([^/]+)\\/(ack))?$/);
+        const collaborationMatch = requestUrl.pathname.match(new RegExp("^/v1/armies/([^/]+)/(messages|memory)(?:/([^/]+)/(ack))?$"));
         if (collaborationMatch) {
           if (!armyApi.collaboration) return json(res, 503, { error: "army_collaboration_unavailable" }, origin, config);
           let armyId: string;
@@ -453,7 +453,9 @@ export function createSofiaApi(
             if (resource === "messages" && collaborationMatch[4] === "ack" && req.method === "POST") {
               if (!auth.scopes.includes("army:write")) return json(res, 403, { error: "forbidden", requiredScope: "army:write" }, origin, config);
               const messageId = decodeURIComponent(collaborationMatch[3]!);
-              const raw = await body(req, maxBytes) as Record<string, unknown>;
+              const rawValue = await body(req, maxBytes);
+              if (!rawValue || typeof rawValue !== "object" || Array.isArray(rawValue)) return json(res, 400, { error: "invalid_acknowledgement" }, origin, config);
+              const raw = rawValue as Record<string, unknown>;
               if (typeof raw.agentId !== "string") return json(res, 400, { error: "agent_id_required" }, origin, config);
               const message = await armyApi.collaboration.acknowledge(auth.keyId, armyId, messageId, raw.agentId);
               return message ? json(res, 200, { message }, origin, config) : json(res, 404, { error: "message_not_found" }, origin, config);
@@ -465,7 +467,9 @@ export function createSofiaApi(
             }
             if (resource === "messages" && req.method === "POST") {
               if (!auth.scopes.includes("army:write")) return json(res, 403, { error: "forbidden", requiredScope: "army:write" }, origin, config);
-              const raw = await body(req, maxBytes) as Record<string, unknown>;
+              const rawValue = await body(req, maxBytes);
+              if (!rawValue || typeof rawValue !== "object" || Array.isArray(rawValue)) return json(res, 400, { error: "invalid_army_message" }, origin, config);
+              const raw = rawValue as Record<string, unknown>;
               if (typeof raw.senderAgentId !== "string" || typeof raw.body !== "string" ||
                   (raw.recipientAgentId !== undefined && typeof raw.recipientAgentId !== "string")) {
                 return json(res, 400, { error: "invalid_army_message" }, origin, config);
@@ -480,7 +484,9 @@ export function createSofiaApi(
             }
             if (resource === "memory" && req.method === "PUT") {
               if (!auth.scopes.includes("army:write")) return json(res, 403, { error: "forbidden", requiredScope: "army:write" }, origin, config);
-              const raw = await body(req, maxBytes) as Record<string, unknown>;
+              const rawValue = await body(req, maxBytes);
+              if (!rawValue || typeof rawValue !== "object" || Array.isArray(rawValue)) return json(res, 400, { error: "invalid_army_memory" }, origin, config);
+              const raw = rawValue as Record<string, unknown>;
               if (typeof raw.key !== "string" || typeof raw.value !== "string" || typeof raw.authorAgentId !== "string") {
                 return json(res, 400, { error: "invalid_army_memory" }, origin, config);
               }
