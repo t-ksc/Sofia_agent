@@ -208,11 +208,11 @@ export function createDiscordInteractionTransport(options: DiscordInteractionTra
         if (!incomingCommand || !commandNames.includes(incomingCommand)) {
           return { status: 200, body: { type: 4, data: { content: "Unsupported command.", flags: 64 } } };
         }
-        const optionName = incomingCommand === commandName
+        const optionName = incomingCommand === commandName || incomingCommand === "live" || incomingCommand === "guide"
           ? taskOptionName
           : incomingCommand === "approve" || incomingCommand === "deny"
             ? "approval_id"
-            : incomingCommand === "join" || incomingCommand === "leave"
+            : incomingCommand === "join" || incomingCommand === "leave" || incomingCommand === "stop" || incomingCommand === "takeover"
               ? ""
               : incomingCommand === "unschedule" || incomingCommand === "pause" || incomingCommand === "unpause"
                 ? "schedule_id"

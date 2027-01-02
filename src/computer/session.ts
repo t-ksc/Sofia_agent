@@ -1,0 +1,265 @@
+import { randomUUID } from "node:crypto";
+import { firstObviousAction } from "./actions.js";
+import { executeActionBatch } from "./batch.js";
+import type { ComputerUseConfig } from "./config.js";
+import { changedFrame, treeDelta } from "./frame-diff.js";
+import { guideStepsFromPlan } from "./guide.js";
+import { ComputerMetricsTracker } from "./metrics.js";
+import { ComputerOwnerGate } from "./owner.js";
+import { detectCaptcha, type SafetyHit } from "./safety.js";
+import type {
+  ComputerAction,
+  ComputerFrame,
+  ComputerObservation,
+  ComputerPlanner,
+  ComputerSurface,
+  LiveComputerSessionInfo,
+} from "./types.js";
+
+export interface SessionApproval {
+  (hit: SafetyHit, action: ComputerAction, session: LiveComputerSession): Promise<boolean>;
+}
+
+export interface LiveComputerSessionOptions {
+  principalId: string;
+  channelKey: string;
+  task: string;
+  mode: "act" | "guide";
+  surface: ComputerSurface;
+  planner: ComputerPlanner;
+  config: ComputerUseConfig;
+  owners: ComputerOwnerGate;
+  requestSafetyApproval?: SessionApproval;
+  onGuideStep?: (step: { instruction: string; image: Uint8Array }) => Promise<void>;
+  onStatus?: (session: LiveComputerSession) => Promise<void> | void;
+}
+
+export class LiveComputerSession {
+  readonly id = randomUUID();
+  readonly metrics: ComputerMetricsTracker;
+  status: LiveComputerSessionInfo["status"] = "running";
+  lastMessage = "";
+  liveViewUrl: string | undefined;
+  private readonly steering: string[] = [];
+  private lastFrame: ComputerFrame | undefined;
+  private lastTree: string | undefined;
+  private abort = new AbortController();
+  private loop: Promise<void> | undefined;
+  private pauseWaiters: Array<() => void> = [];
+  latestFrame: ComputerFrame | undefined;
+
+  constructor(private readonly options: LiveComputerSessionOptions) {
+    this.metrics = new ComputerMetricsTracker(this.id, options.config.speed);
+  }
+
+  info(): LiveComputerSessionInfo {
+    return {
+      id: this.id,
+      channelKey: this.options.channelKey,
+      principalId: this.options.principalId,
+      owner: this.options.owners.isOwner(this.options.principalId),
+      task: this.options.task,
+      mode: this.options.mode,
+      status: this.status,
+      ...(this.liveViewUrl ? { liveViewUrl: this.liveViewUrl } : {}),
+      metrics: this.metrics.snapshot(),
+      ...(this.lastMessage ? { lastMessage: this.lastMessage } : {}),
+    };
+  }
+
+  start(): void {
+    if (this.loop) return;
+    this.loop = this.run().catch((error) => {
+      this.status = "failed";
+      this.lastMessage = error instanceof Error ? error.message : "Live computer use failed.";
+    });
+  }
+
+  async waitUntilSettled(): Promise<LiveComputerSessionInfo> {
+    await this.loop;
+    return this.info();
+  }
+
+  steer(text: string): void {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    this.steering.push(trimmed);
+    if (this.status === "paused" || this.status === "takeover") this.resume();
+  }
+
+  pause(status: "paused" | "takeover" = "paused"): void {
+    if (this.status === "completed" || this.status === "failed" || this.status === "stopped") return;
+    this.status = status;
+    void this.options.onStatus?.(this);
+  }
+
+  resume(): void {
+    if (this.status !== "paused" && this.status !== "takeover" && this.status !== "waiting_approval") return;
+    this.status = "running";
+    for (const waiter of this.pauseWaiters) waiter();
+    this.pauseWaiters = [];
+  }
+
+  stop(): void {
+    this.status = "stopped";
+    this.abort.abort();
+    this.resume();
+  }
+
+  async captureLatest(): Promise<ComputerFrame> {
+    const frame = await this.options.surface.capture({
+      maxWidth: this.options.config.frameMaxWidth,
+      quality: this.options.config.jpegQuality,
+    });
+    this.latestFrame = frame;
+    return frame;
+  }
+
+  async injectInput(action: ComputerAction): Promise<void> {
+    this.options.owners.assertOwner(this.options.principalId);
+    if (this.status !== "takeover") throw new Error("Takeover is not active.");
+    await this.options.surface.execute(action);
+  }
+
+  private async run(): Promise<void> {
+    this.options.owners.assertOwner(this.options.principalId, "live computer use");
+    await this.options.surface.start();
+    const stopCast = await this.options.surface.startScreencast?.((frame) => {
+      this.latestFrame = frame;
+    });
+    try {
+      if (this.options.mode === "act") {
+        const early = firstObviousAction(this.options.task);
+        if (early) {
+          await executeActionBatch(this.options.surface, [early], this.options.task, {
+            verifyEachAction: this.options.config.verifyEachAction,
+            requestSafetyApproval: this.approvalFn(),
+            signal: this.abort.signal,
+          });
+          this.metrics.steps += 1;
+        }
+      }
+
+      while (!this.abort.signal.aborted && this.metrics.steps < this.options.config.maxSteps) {
+        await this.waitIfPaused();
+        if (this.abort.signal.aborted) break;
+        const observation = await this.observe();
+        if (detectCaptcha((observation.title ?? "") + "\n" + observation.tree)) {
+          this.status = "paused";
+          this.lastMessage = "CAPTCHA detected. Sofia will not solve CAPTCHAs. Use /takeover to continue yourself.";
+          await this.options.onStatus?.(this);
+          await this.waitIfPaused();
+          continue;
+        }
+        const steering = this.steering.splice(0, this.steering.length);
+        const plan = await this.options.planner.plan({
+          task: this.options.task,
+          steering,
+          observation,
+          speed: this.options.config.speed,
+          mode: this.options.mode,
+          signal: this.abort.signal,
+        });
+        this.metrics.modelCalls += 1;
+        if (plan.say) this.lastMessage = plan.say;
+
+        if (this.options.mode === "guide") {
+          const frame = observation.frame ?? await this.capturePngFallback();
+          const steps = guideStepsFromPlan(frame.mimeType === "image/png" ? frame : await this.capturePngFallback(), plan);
+          for (const step of steps) await this.options.onGuideStep?.(step);
+          this.status = "completed";
+          break;
+        }
+
+        if (plan.actions.length === 0) {
+          if (plan.done) {
+            this.status = "completed";
+            break;
+          }
+          continue;
+        }
+
+        const batch = plan.actions.slice(0, this.options.config.batchSize);
+        const executed = await executeActionBatch(this.options.surface, batch, observation.tree + "\n" + this.options.task, {
+          verifyEachAction: this.options.config.verifyEachAction,
+          requestSafetyApproval: this.approvalFn(),
+          signal: this.abort.signal,
+        });
+        this.metrics.steps += executed.results.length;
+        this.metrics.verifications += executed.results.filter((item) => item.verified).length;
+        if (executed.captchaBlocked) {
+          this.status = "paused";
+          this.lastMessage = "CAPTCHA detected. Sofia will not solve CAPTCHAs.";
+          await this.options.onStatus?.(this);
+          continue;
+        }
+        if (executed.pausedForSafety) {
+          this.status = "paused";
+          this.lastMessage = executed.pausedForSafety.reason;
+          await this.options.onStatus?.(this);
+          break;
+        }
+        if (executed.unexpected) this.metrics.unexpectedStates += 1;
+        if (plan.done && !executed.unexpected) {
+          this.status = "completed";
+          break;
+        }
+      }
+      if (this.status === "running") this.status = "completed";
+    } finally {
+      await stopCast?.();
+      this.metrics.log();
+      await this.options.onStatus?.(this);
+    }
+  }
+
+  private approvalFn() {
+    return async (hit: SafetyHit, action: ComputerAction) => {
+      this.status = "waiting_approval";
+      await this.options.onStatus?.(this);
+      const approved = this.options.requestSafetyApproval
+        ? await this.options.requestSafetyApproval(hit, action, this)
+        : false;
+      this.status = "running";
+      return approved;
+    };
+  }
+
+  private async observe(): Promise<ComputerObservation> {
+    const frame = this.latestFrame ?? await this.options.surface.capture({
+      maxWidth: this.options.config.frameMaxWidth,
+      quality: this.options.config.jpegQuality,
+    });
+    const changed = changedFrame(this.lastFrame, frame);
+    if (changed) {
+      this.metrics.framesSent += 1;
+      this.lastFrame = frame;
+    } else {
+      this.metrics.framesSkipped += 1;
+    }
+    const tree = await this.options.surface.observeTree();
+    const delta = treeDelta(this.lastTree, tree.tree);
+    this.lastTree = tree.tree;
+    return {
+      ...(tree.url ? { url: tree.url } : {}),
+      ...(tree.title ? { title: tree.title } : {}),
+      tree: tree.tree,
+      treeDelta: delta,
+      ...(changed ? { frame: changed } : this.lastFrame ? { frame: this.lastFrame } : {}),
+      frameChanged: Boolean(changed),
+    };
+  }
+
+  private async capturePngFallback(): Promise<ComputerFrame> {
+    const maybePng = this.options.surface as ComputerSurface & { capturePng?: () => Promise<ComputerFrame> };
+    if (maybePng.capturePng) return maybePng.capturePng();
+    return this.options.surface.capture();
+  }
+
+  private async waitIfPaused(): Promise<void> {
+    while (this.status === "paused" || this.status === "takeover" || this.status === "waiting_approval") {
+      if (this.abort.signal.aborted) return;
+      await new Promise<void>((resolve) => this.pauseWaiters.push(resolve));
+    }
+  }
+}
