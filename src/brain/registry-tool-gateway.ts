@@ -69,7 +69,7 @@ export class RegistryToolGateway implements ToolGateway {
     const permission=toolPermission(this.policy,call.tool,descriptor.effects);
     const canonicalPermission=canonicalName===call.tool?permission:toolPermission(this.policy,canonicalName,descriptor.effects);
     if(permission.allow===false||canonicalPermission.allow===false)return{ok:false,outcome:"not_started",data:null,evidenceId,error:{category:"permission_error",message:`Tool execution is disabled by policy: ${call.tool}`}};
-    if(this.ownerAccess.enforceOwnerGating && isSideEffectingTool(canonicalName, descriptor.effects) && !isOwnerPrincipal(context.principalId, this.ownerAccess.ownerPrincipals)){
+    if(this.ownerAccess.enforceOwnerGating && isSideEffectingTool(canonicalName, descriptor.effects, input as Record<string, unknown>) && !isOwnerPrincipal(context.principalId, this.ownerAccess.ownerPrincipals)){
       return{ok:false,outcome:"not_started",data:null,evidenceId,error:{category:"permission_error",message:"Only the owner can run side-effecting tools. Other users get read-only web answers."}};
     }
     let assessment: ReturnType<typeof assessAction>;
