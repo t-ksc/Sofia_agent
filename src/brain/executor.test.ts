@@ -275,7 +275,7 @@ test("Brain retries idempotent read-only tools with bounded backoff", async () =
     limits: { maxSteps: 4, maxToolCalls: 10, maxReplans: 1, maxModelCalls: 4,
       maxTokens: 1000, maxContextTokens: 500, maxOutputTokens: 100, timeoutMs: 5000 },
   });
-  const report = await brain.run({ task: "List the workspace files" });
+  const report = await brain.run({ task: "Run workspace.list_files to inspect the workspace" });
   assert.equal(attempts, 3);
   assert.equal(report.completed, true, report.summary);
 });
