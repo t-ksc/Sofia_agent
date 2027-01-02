@@ -80,7 +80,8 @@ export class BrowserComputerSurface implements ComputerSurface {
   private frameHeight: number;
   private readonly learnedTargets = new Map<string, string>();
   private readonly pendingTargets = new Map<string, string>();
-  private hydratedOrigin = "";\n  private manualPageSelection = false;
+  private hydratedOrigin = "";
+  private manualPageSelection = false;
 
   constructor(
     private readonly config: ComputerUseConfig,
@@ -245,8 +246,8 @@ export class BrowserComputerSurface implements ComputerSurface {
         url: candidate.url(),
         title: await candidate.title().catch(() => ""),
       })));
-      tree += "\\nOPEN TABS (zero-based indexes; active tab marked true):\\n" + tabSummary
-        .map((tab) => JSON.stringify(tab)).join("\\n");
+      tree += "\nOPEN TABS (zero-based indexes; active tab marked true):\n" + tabSummary
+        .map((tab) => JSON.stringify(tab)).join("\n");
     }
     return { url: page.url(), title, tree: tree.slice(0, 12_000) };
   }
