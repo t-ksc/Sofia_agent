@@ -107,9 +107,10 @@ By default, local job records, Brain run snapshots, and project memory are store
 
 ```bash
 export SOFIA_STATE_DIR=/var/lib/sofia
+export SOFIA_SCREENSHOT_DIR=/var/lib/sofia/screenshots
 ```
 
-Sofia creates separate store directories under that root and restricts local state files/directories on POSIX systems. Keep the directory on a persistent volume with appropriate OS permissions and backups. The file-backed runtime is still intended for a single active process; use a transactional shared store/queue before horizontally scaling workers.
+Sofia creates separate store directories under that root and restricts local state files/directories on POSIX systems. Keep the directory on a persistent volume with appropriate OS permissions and backups. Browser screenshots use the separate `SOFIA_SCREENSHOT_DIR`; configure it on the same persistent volume if screenshots must survive a restart. On Railway, for a volume mounted at `/data`, set `SOFIA_STATE_DIR=/data` and `SOFIA_SCREENSHOT_DIR=/data/sofia-screenshots`. The file-backed runtime is still intended for a single active process; use a transactional shared store/queue before horizontally scaling workers.
 
 ### Browser automation (ready by default)
 

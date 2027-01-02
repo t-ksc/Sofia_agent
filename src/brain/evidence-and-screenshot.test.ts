@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { deflateSync } from "node:zlib";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { compactEvidenceText, compactEvidenceValue, EVIDENCE_MAX_CHARS } from "./evidence-compact.js";
 import { isBlankPng, decodePng } from "../browser/png-blank.js";
 import { BrowserScreenshotStore } from "../browser/screenshot-store.js";
@@ -129,6 +131,44 @@ test("blank PNG detection flags flat white captures and keeps pages with content
   const withText = makePng(64, 48, (x, y) => (y > 10 && y < 20 && x % 5 < 2 ? [0, 0, 0] : [255, 255, 255]));
   assert.equal(isBlankPng(withText), false);
   assert.equal(isBlankPng(Buffer.from("not a png")), false);
+});
+
+test("screenshot store restores captures across instances when configured with persistent storage", () => {
+  const directory = mkdtempSync(join(tmpdir(), "sofia-screenshots-"));
+  try {
+    const content = makePng(40, 30, (x) => (x < 10 ? [10, 10, 10] : [255, 255, 255]));
+    const first = new BrowserScreenshotStore(8 * 1024 * 1024, directory);
+    assert.ok(first.captureFromToolResult("run-persist", "user-a", { imageBase64: content.toString("base64") }));
+    const restarted = new BrowserScreenshotStore(8 * 1024 * 1024, directory);
+    assert.equal(restarted.peekAll("run-persist", "user-a").length, 1);
+    assert.equal(restarted.peekAll("run-persist", "user-b").length, 0);
+    assert.deepEqual(restarted.peek("run-persist", "user-a")?.bytes, content);
+    restarted.clear("run-persist");
+    assert.equal(new BrowserScreenshotStore(8 * 1024 * 1024, directory).peekAll("run-persist").length, 0);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("consuming one principal's screenshots preserves another principal's captures", () => {
+  const directory = mkdtempSync(join(tmpdir(), "sofia-screenshot-principals-"));
+  try {
+    const contentBytes = makePng(40, 30, (x) => (x < 10 ? [10, 10, 10] : [255, 255, 255]));
+    const store = new BrowserScreenshotStore(8 * 1024 * 1024, directory);
+    assert.ok(store.captureFromToolResult("shared-run", "user-a", { imageBase64: contentBytes.toString("base64") }));
+    assert.ok(store.captureFromToolResult("shared-run", "user-b", { imageBase64: contentBytes.toString("base64") }));
+
+    assert.equal(store.takeAll("shared-run", "user-a").length, 1);
+    assert.equal(readdirSync(directory).filter((name) => name.endsWith(".png")).length, 1);
+    const restarted = new BrowserScreenshotStore(8 * 1024 * 1024, directory);
+    assert.equal(restarted.peekAll("shared-run", "user-a").length, 0);
+    assert.equal(restarted.peekAll("shared-run", "user-b").length, 1);
+    assert.equal(restarted.takeAll("shared-run", "user-b").length, 1);
+    assert.equal(readdirSync(directory).filter((name) => name.endsWith(".png")).length, 0);
+    assert.equal(new BrowserScreenshotStore(8 * 1024 * 1024, directory).peekAll("shared-run").length, 0);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test("screenshot store never keeps a blank screenshot for delivery", () => {

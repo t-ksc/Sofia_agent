@@ -667,6 +667,18 @@ export class SofiaBrain {
 
     const firstRole = roleForTask(task, failureCategory);
     const availableTools = subagentToolCatalog(this.dependencies.tools);
+    // The delegated prompt is a separate context channel from the structured
+    // evidence object. Bound it too: otherwise a huge task string can overflow
+    // the provider context even after the coordinator has compacted context.
+    const maxDelegatedTaskBytes = 24 * 1024;
+    const taskBytes = Buffer.from(task, "utf8");
+    const boundedTask = taskBytes.byteLength <= maxDelegatedTaskBytes
+      ? task
+      : [
+          taskBytes.subarray(0, Math.floor(maxDelegatedTaskBytes * 0.75)).toString("utf8"),
+          "\n\n[SOFIA: middle of delegated task omitted to fit the specialist context budget]\n\n",
+          taskBytes.subarray(-Math.floor(maxDelegatedTaskBytes * 0.25)).toString("utf8"),
+        ].join("");
     const runRole = async (role: ReturnType<typeof roleForTask>, delegatedTask: string) => {
       if (this.usage.modelCalls >= this.limits.maxModelCalls) {
         throw new Stop("Model-call budget exhausted during subagent recovery");
@@ -684,7 +696,7 @@ export class SofiaBrain {
     let result: SubagentResult;
     this.emit({ type: "brain.recovery.started", recoveryStrategy: "run_specialist", recoveryOutcome: "started" });
     try {
-      result = await runRole(firstRole, task);
+      result = await runRole(firstRole, boundedTask);
       this.emit({ type: "brain.recovery.completed", recoveryStrategy: "run_specialist", recoveryOutcome: "completed" });
     } catch (firstError) {
       // One bounded fallback to a different specialist role; never replay the same prompt.
@@ -693,7 +705,7 @@ export class SofiaBrain {
       const failureFingerprint = createHash("sha256").update(firstRole + ":" + failure).digest("hex").slice(0, 16);
       this.emit({ type: "brain.recovery.replanned", category: "tool_error", recoveryStrategy: "switch_subagent_role:" + firstRole + "->" + fallbackRole, recoveryOutcome: "replanned", recoveryFingerprint: failureFingerprint });
       try {
-        result = await runRole(fallbackRole, task + "\n\nRECOVERY CONTEXT: The " + firstRole +
+        result = await runRole(fallbackRole, boundedTask + "\n\nRECOVERY CONTEXT: The " + firstRole +
           " subagent failed: " + failure + ". Reassess the supplied evidence independently. Do not assume the previous attempt succeeded.");
         this.emit({ type: "brain.recovery.completed", category: "tool_error", recoveryStrategy: "switch_subagent_role:" + firstRole + "->" + fallbackRole, recoveryOutcome: "completed", recoveryFingerprint: failureFingerprint });
       } catch (fallbackError) {
@@ -1729,9 +1741,10 @@ export class SofiaBrain {
 
       if (!understanding || !currentPlan) throw new Stop("Run state is incomplete");
 
-      // Browser sessions are disposed after each Brain.run. On resume, recreate
-      // the session before reconciliation observes an in-flight page action;
-      // otherwise browser.observe targets a stale pageId and recovery deadlocks.
+      // Browser sessions are process-local and are disposed when a Brain.run ends.
+      // Recreate a page from the last durable browser observation BEFORE reconciling
+      // in-flight actions; otherwise browser.observe sees a stale pageId and cannot
+      // establish whether the previous click/type/navigation took effect.
       if (resumed) {
         const remainingBrowserPageWork = currentPlan.steps.some((step) =>
           step.call.tool.startsWith("browser.") &&
@@ -1739,11 +1752,54 @@ export class SofiaBrain {
           !completedStepIds.has(step.id),
         );
         if (remainingBrowserPageWork) {
-          for (const step of currentPlan.steps) {
-            if (isBrowserSessionSetupCall(step.call.tool) && completedStepIds.has(step.id)) {
-              completedStepIds.delete(step.id);
+          const lastBrowserObservation = [...this.observations].reverse().find((item) =>
+            item.ok && item.tool.startsWith("browser.") && item.tool !== "browser.screenshot",
+          );
+          const observedUrl = lastBrowserObservation?.preview.match(/"url"\s*:\s*"(https?:[^"]+)"/)?.[1];
+          let restoredBrowserSession = false;
+          if (observedUrl) {
+            // The browser.open result becomes the fresh active page. Old pageIds
+            // intentionally resolve to that active page through browser tools'
+            // stale-page fallback; no old click/type action is replayed here.
+            const restored = await this.io(() => this.dependencies.tools.execute(
+              { tool: "browser.open", input: { url: observedUrl } },
+              {
+                runId: this.runId,
+                ...(input.principalId ? { principalId: input.principalId } : {}),
+                signal: this.signal,
+                requireApproval: false,
+                notifyApproval: () => {},
+              },
+            ));
+            if (restored.ok && restored.evidenceId) {
+              const rendered = preview(restored.data);
+              const fenced = fenceUntrustedOutput("browser.open.resume", rendered.text);
+              this.observations.push({
+                stepId: "browser-session-restored",
+                tool: "browser.open",
+                ok: true,
+                evidenceId: restored.evidenceId,
+                preview: fenced.text,
+                truncated: rendered.truncated,
+                ...(fenced.suspicious ? { suspicious: true } : {}),
+              });
+              this.evidenceIndex.push(restored.evidenceId);
+              restoredBrowserSession = true;
+            } else {
+              throw new Stop("Browser session could not be restored from the last durable page observation.");
             }
           }
+          // If there was no durable URL to restore, rerun the setup node so its
+          // new pageId is available to downstream steps. Otherwise keep the old
+          // setup output: browser tools route stale pageIds to the restored active page.
+          if (!restoredBrowserSession) {
+            for (const step of currentPlan.steps) {
+              if (isBrowserSessionSetupCall(step.call.tool) && completedStepIds.has(step.id)) {
+                completedStepIds.delete(step.id);
+              }
+            }
+          }
+          await checkpointState(currentPlan);
         }
       }
 
@@ -2110,20 +2166,40 @@ export class SofiaBrain {
             this.activeSkillId = undefined;
           }
 
-          const specialist = recoveryRounds === 0 ? await this.delegateSubagent(
-            input.task,
-            {
-              phase: "failure-recovery",
-              understanding,
-              diagnosis,
-              observations: this.observations.slice(-8),
-              previousPlan: currentPlan,
-              projectContext: this.projectContext
-                ? compactProjectContext(this.projectContext)
-                : undefined,
-            },
-            diagnosis.category,
-          ) : undefined;
+          // Save the failure diagnosis before asking a specialist for help. If a
+          // subagent/provider fails, the parent Brain can still resume from this
+          // durable state and continue with its own bounded replanner.
+          await checkpointState(currentPlan);
+
+          let specialist: Awaited<ReturnType<SofiaBrain["delegateSubagent"]>> | undefined;
+          if (recoveryRounds === 0) {
+            try {
+              specialist = await this.delegateSubagent(
+                input.task,
+                {
+                  phase: "failure-recovery",
+                  understanding,
+                  diagnosis,
+                  observations: this.observations.slice(-8),
+                  previousPlan: currentPlan,
+                  projectContext: this.projectContext
+                    ? compactProjectContext(this.projectContext)
+                    : undefined,
+                },
+                diagnosis.category,
+              );
+            } catch (subagentError) {
+              // Specialists are advisory. Their failure must never take down the
+              // parent execution; the primary planner remains the recovery path.
+              logSofia("brain.subagent.recovery_failed", {
+                runId: this.runId,
+                category: diagnosis.category,
+                error: errorMessage(subagentError).slice(0, 500),
+                fallback: "primary_replanner",
+              });
+              specialist = undefined;
+            }
+          }
 
           if (specialist?.proposedAction) {
             if (recoveryRounds + 1 > this.limits.maxReplans + 1) {

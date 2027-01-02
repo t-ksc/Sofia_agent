@@ -24,15 +24,19 @@ test("bounded coordinator creates a fresh runtime per child and preserves result
   assert.deepEqual((results[0]?.result?.output as { context: unknown }).context, { shared: { value: 1 } });
 });
 
-test("bounded coordinator rejects duplicate IDs and oversized contexts", async () => {
-  const coordinator = new BoundedSubagentCoordinator(() => ({ run: async () => ({ role: "explorer", summary: "", output: null }) }), { maxContextBytes: 256 });
+test("bounded coordinator rejects duplicate IDs and compacts oversized contexts", async () => {
+  const coordinator = new BoundedSubagentCoordinator(() => ({ run: async (request) => ({
+    role: request.role, summary: "ok", output: request.context,
+  }) }), { maxContextBytes: 256 });
   await assert.rejects(coordinator.runMany([
     { id: "same", role: "explorer", task: "one" },
     { id: "same", role: "explorer", task: "two" },
   ], new AbortController().signal), /Duplicate/);
   const context = { data: "x".repeat(300) };
   const result = await coordinator.runMany([{ id: "large", role: "explorer", task: "large", context }], new AbortController().signal);
-  assert.match(result[0]?.error ?? "", /size limit/);
+  assert.equal(result[0]?.result?.summary, "ok");
+  assert.equal((result[0]?.result?.output as Record<string, unknown>).__sofia_context_compacted__, true);
+  assert.ok(Buffer.byteLength(JSON.stringify(result[0]?.result?.output), "utf8") <= 256);
 });
 
 test("bounded coordinator returns task failure without discarding sibling results", async () => {

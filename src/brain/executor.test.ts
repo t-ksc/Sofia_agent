@@ -984,6 +984,56 @@ test("Brain rejects unknown delegated tools and falls back to the primary planne
   assert.ok(events.includes("brain.replan.started"));
 });
 
+test("Brain falls back to its primary replanner when the recovery subagent throws", async () => {
+  let writes = 0;
+  let specialistCalls = 0;
+  const tools = makeTools();
+  const originalExecute = tools.execute.bind(tools);
+  tools.execute = async (call, context) => {
+    if (call.tool === "workspace.write_file") {
+      writes += 1;
+      if (writes === 1) {
+        return {
+          ok: false, outcome: "not_started", data: null, evidenceId: "failure-subagent-crash",
+          error: { category: "tool_error", message: "initial write failed" },
+        };
+      }
+    }
+    return originalExecute(call, context);
+  };
+  const subagents: SubagentRuntime = {
+    async run() {
+      specialistCalls += 1;
+      throw new Error("Subagent context exceeds configured size limit");
+    },
+  };
+  const events: string[] = [];
+  const brain = createSofiaBrain({
+    dependencies: {
+      reasoner: makeReasoner(), tools, subagents, allowShell: false, allowNetwork: false,
+      onEvent(event) { events.push(event.type); },
+    },
+    limits: {
+      maxSteps: 6, maxToolCalls: 20, maxReplans: 2, maxModelCalls: 6,
+      maxTokens: 1_000, maxContextTokens: 500, maxOutputTokens: 100, timeoutMs: 5_000,
+    },
+  });
+  const report = await brain.run({
+    task: "Create hello.txt",
+    acceptanceCriteria: [{
+      id: "file-exists", description: "hello.txt exists",
+      probe: { tool: "workspace.list_files", input: { path: "." } },
+      evaluate(data) {
+        return { passed: Array.isArray(data) && data.includes("hello.txt"), detail: "hello.txt exists" };
+      },
+    }],
+  });
+  assert.equal(specialistCalls, 1);
+  assert.equal(report.completed, true, report.summary);
+  assert.equal(report.state, "completed", report.summary);
+  assert.ok(events.includes("brain.replan.started"), "primary replanner must continue after specialist failure");
+});
+
 test("subagent tool catalog fails closed when registry enumeration is unavailable", async () => {
   const { subagentToolCatalog, isSubagentToolAllowed } = await import("./subagents.js");
   const gateway = {
