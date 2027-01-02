@@ -69,7 +69,7 @@ export function assistantReplyFromOutcome(input: {
     return summary;
   }
   if (input.toolSummaries?.length) {
-    return (summary || "Task completed.") + "\n" + input.toolSummaries.join("\n");
+    return input.toolSummaries.join("\n");
   }
-  return summary || input.error?.trim() || "Task completed.";
+  return summary || input.error?.trim() || "The task finished, but no answer text was recorded.";
 }

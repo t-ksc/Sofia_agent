@@ -37,7 +37,7 @@ function decodePngBase64(imageBase64: string, maxBytes: number): Buffer | undefi
  * Concurrent runs stay isolated; Discord delivery consumes only the matching run.
  */
 export class BrowserScreenshotStore {
-  private readonly latest = new Map<string, CapturedScreenshot>();
+  private readonly latest = new Map<string, CapturedScreenshot[]>();
 
   constructor(private readonly maxBytes = DEFAULT_SCREENSHOT_MAX_BYTES) {}
 
@@ -54,22 +54,32 @@ export class BrowserScreenshotStore {
       capturedAt: Date.now(),
       ...(principalId ? { principalId } : {}),
     };
-    this.latest.set(runId, captured);
+    const existing = this.latest.get(runId) ?? [];
+    existing.push(captured);
+    this.latest.set(runId, existing.slice(-5));
     return { screenshotCaptured: true, contentType: "image/png", byteLength: bytes.length };
   }
 
+  peekAll(runId: string, principalId?: string): CapturedScreenshot[] {
+    const captured = this.latest.get(runId) ?? [];
+    return captured
+      .filter((item) => !(principalId && item.principalId && item.principalId !== principalId))
+      .map((item) => ({ ...item, bytes: Buffer.from(item.bytes) }));
+  }
+
   peek(runId: string, principalId?: string): CapturedScreenshot | undefined {
-    const captured = this.latest.get(runId);
-    if (!captured) return undefined;
-    if (principalId && captured.principalId && captured.principalId !== principalId) return undefined;
-    return { ...captured, bytes: Buffer.from(captured.bytes) };
+    return this.peekAll(runId, principalId).at(-1);
+  }
+
+  takeAll(runId: string, principalId?: string): CapturedScreenshot[] {
+    const captured = this.peekAll(runId, principalId);
+    if (captured.length) this.latest.delete(runId);
+    return captured;
   }
 
   take(runId: string, principalId?: string): CapturedScreenshot | undefined {
-    const captured = this.peek(runId, principalId);
-    if (!captured) return undefined;
-    this.latest.delete(runId);
-    return captured;
+    const captured = this.takeAll(runId, principalId);
+    return captured.at(-1);
   }
 
   clear(runId: string): void {

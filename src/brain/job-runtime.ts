@@ -741,8 +741,8 @@ export class DurableJobRuntime implements JobRuntime {
           // see the generic "Sofia job failed." fallback and cannot troubleshoot.
           const diagnostics = [
             result.summary,
-            ...result.remainingRisks,
-            ...result.verification.filter((item) => !item.passed).map(
+            ...(Array.isArray(result.remainingRisks) ? result.remainingRisks : []),
+            ...(Array.isArray(result.verification) ? result.verification : []).filter((item) => !item.passed).map(
               (item) => item.criterionId + ": " + item.detail,
             ),
           ].map((item) => String(item ?? "").trim()).filter(Boolean);

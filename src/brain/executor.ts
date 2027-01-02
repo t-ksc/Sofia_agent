@@ -22,6 +22,7 @@ import {
   STEP_OUTPUT_REFERENCE_SYNTAX,
 } from "./step-output.js";
 import { isCodingTask, isProjectVerificationTool } from "./task-kind.js";
+import { chooseFinalAnswer, fallbackAnswerFromObservations, prefersThai } from "./action-answer.js";
 import { logSofia } from "./runtime-log.js";
 
 function isDefinitiveBrowserToolFailure(tool: string, message: string): boolean {
@@ -1001,6 +1002,15 @@ export class SofiaBrain {
         ? observed.data as Record<string, unknown>
         : undefined;
       if (observed.ok && observed.evidenceId && navigationObserveAccepts(step.call.input.url, observedData?.url)) {
+        const rendered = preview(observed.data);
+        this.observations.push({
+          stepId: step.id + ":nav-observe",
+          tool: "browser.observe",
+          ok: true,
+          evidenceId: observed.evidenceId,
+          preview: fenceUntrustedOutput("browser.observe", rendered.text).text,
+          truncated: rendered.truncated,
+        });
         return {
           ok: true,
           outcome: "completed",
@@ -1165,6 +1175,88 @@ export class SofiaBrain {
     }
 
     return plan;
+  }
+
+  private browserWasUsed(plan?: ExecutionPlan): boolean {
+    return this.observations.some((item) => item.tool.startsWith("browser.")) ||
+      Boolean(plan?.steps.some((step) => step.call.tool.startsWith("browser.")));
+  }
+
+  private async captureFinalBrowserEvidence(plan: ExecutionPlan | undefined, principalId?: string): Promise<void> {
+    if (!this.browserWasUsed(plan)) return;
+    if (!this.dependencies.tools.describe("browser.observe") && !this.dependencies.tools.describe("browser.screenshot")) return;
+    const lastObserve = [...this.observations].reverse().find((item) => item.tool === "browser.observe" && item.ok);
+    const observeHasContent = Boolean(lastObserve);
+    const context = {
+      runId: this.runId,
+      ...(principalId ? { principalId } : {}),
+      signal: this.signal,
+      requireApproval: false,
+      notifyApproval: () => {},
+    };
+    if (!observeHasContent && this.dependencies.tools.describe("browser.observe")) {
+      try {
+        const observed = await this.dependencies.tools.execute({ tool: "browser.observe", input: {} }, context);
+        const rendered = preview(observed.data);
+        this.observations.push({
+          stepId: "final-observe",
+          tool: "browser.observe",
+          ok: observed.ok,
+          evidenceId: observed.evidenceId,
+          preview: fenceUntrustedOutput("browser.observe", rendered.text).text,
+          truncated: rendered.truncated,
+        });
+      } catch {
+        // Final observation is best-effort; the answer can still use earlier evidence.
+      }
+    }
+    if (this.dependencies.tools.describe("browser.screenshot")) {
+      try {
+        const shot = await this.dependencies.tools.execute({ tool: "browser.screenshot", input: {} }, context);
+        const rendered = preview(shot.data);
+        this.observations.push({
+          stepId: "final-screenshot",
+          tool: "browser.screenshot",
+          ok: shot.ok,
+          evidenceId: shot.evidenceId,
+          preview: fenceUntrustedOutput("browser.screenshot", rendered.text).text,
+          truncated: rendered.truncated,
+        });
+      } catch {
+        // Screenshot capture is best-effort and must not fail a completed job.
+      }
+    }
+  }
+
+  private async synthesizeActionAnswer(
+    input: BrainRunInput,
+    understanding: TaskUnderstanding,
+    changedFiles: string[],
+  ): Promise<string> {
+    const fallback = fallbackAnswerFromObservations({
+      task: input.task,
+      observations: this.observations,
+      changedFiles,
+    });
+    // Supplied plans are used by deterministic tests and already include the
+    // evidence needed for a fallback answer. Production jobs still synthesize.
+    if (input.plan !== undefined || isCodingTask(input.task, understanding)) return fallback;
+    try {
+      const value = await this.infer("respond", {
+        task: input.task,
+        understanding,
+        observations: this.observations.slice(-12),
+        instruction: prefersThai(input.task)
+          ? "ตอบเป็นภาษาไทยอย่างกระชับ โดยใช้เฉพาะหลักฐานจาก observations ใส่ตัวเลขสำคัญ เช่น อุณหภูมิ สภาพอากาศ และ URL แหล่งที่มา ห้ามตอบว่า Task completed"
+          : "Answer the user's actual question concisely from the observations only. Include key facts and the source URL. Never reply with the generic phrase Task completed.",
+      });
+      const response = value && typeof value === "object" && !Array.isArray(value)
+        ? (value as Record<string, unknown>).response
+        : undefined;
+      return chooseFinalAnswer(typeof response === "string" ? response : undefined, fallback);
+    } catch {
+      return fallback;
+    }
   }
 
   private report(
@@ -1763,10 +1855,8 @@ export class SofiaBrain {
           )
         : [];
 
-      const summary =
-        verification.length > 0
-          ? "Task completed and all acceptance criteria passed."
-          : "Task completed.";
+      await this.captureFinalBrowserEvidence(currentPlan, input.principalId);
+      const summary = await this.synthesizeActionAnswer(input, understanding, changedFiles);
 
       // Keep a compact, reusable workflow trace only when trusted verification
       // produced evidence. Never persist tool inputs or outputs, which may contain

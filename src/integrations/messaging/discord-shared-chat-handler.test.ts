@@ -11,6 +11,13 @@ import { FileConversationStore } from "../../memory/conversation-store.js";
 import { ConversationMemoryService } from "../../memory/service.js";
 import { loadConversationMemoryConfig } from "../../memory/config.js";
 import { conversationMemoryKey } from "../../memory/conversation-key.js";
+import { browserScreenshotStore } from "../../browser/screenshot-store.js";
+import type { DiscordOutboundPayload } from "./discord-multipart.js";
+
+const PNG = Buffer.concat([
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+  Buffer.from("sofia-discord-shot"),
+]);
 
 function harness() {
   const submissions: Array<Record<string, unknown>> = [];
@@ -166,4 +173,49 @@ test("Discord follow-up jobs receive durable conversation history from the previ
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   }
+});
+
+test("Discord completed browser jobs reply with the real answer and attach screenshots", async () => {
+  const sent: Array<{ text: string; files?: number }> = [];
+  const jobs = new Map<string, Record<string, unknown>>();
+  const handle = createDiscordSharedChatHandler({
+    runtime: {
+      async submit() {
+        jobs.set("job-weather", {
+          id: "job-weather",
+          status: "completed",
+          result: { summary: "ที่ระยองตอนนี้อุณหภูมิ 31C อากาศมีเมฆบางส่วน" },
+          snapshot: { runId: "brain-weather", observations: [] },
+        });
+        browserScreenshotStore.captureFromToolResult("brain-weather", "discord:user-1", { imageBase64: PNG.toString("base64") });
+        return { id: "job-weather", status: "queued" };
+      },
+      async get(id: string) { return jobs.get(id); },
+      async list() { return []; },
+      async markNotificationDelivered() {},
+    } as unknown as JobRuntime,
+    sender: {
+      async sendMessage(_channelId: string, text: string) {
+        sent.push({ text });
+        return { messageId: "sent-text" };
+      },
+      async sendPayload(_channelId: string, payload: DiscordOutboundPayload) {
+        sent.push({ text: payload.content, files: payload.files?.length ?? 0 });
+        return { messageId: "sent-file" };
+      },
+    },
+    deduplicator: { claim() { return true; }, release() {} },
+    allowedUserIds: new Set(["user-1"]),
+    allowedChannelIds: new Set(["channel-1"]),
+    signal: new AbortController().signal,
+    pollIntervalMs: 0,
+  });
+  await handle(message("weather-1", "user-1", "channel-1", "เปิด Google แล้วค้นหาอากาศที่ระยอง"));
+  for (let attempt = 0; attempt < 40 && sent.length === 0; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.equal(sent.length, 1);
+  assert.match(sent[0]?.text ?? "", /31C/);
+  assert.doesNotMatch(sent[0]?.text ?? "", /Sofia completed the task|Task completed/);
+  assert.equal(sent[0]?.files, 1);
 });

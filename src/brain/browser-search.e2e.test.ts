@@ -144,6 +144,7 @@ test("open Google, search weather in Rayong, and read results with template page
 
   approvals.shutdown();
   assert.equal(report.completed, true, report.summary);
-  assert.match(report.summary, /completed|acceptance criteria passed/i);
+  assert.match(report.summary, /Rayong|31C|Weather/i);
+  assert.doesNotMatch(report.summary, /^Task completed/i);
   assert.equal(report.verification.some((item) => item.criterionId.startsWith("project-")), false);
 });

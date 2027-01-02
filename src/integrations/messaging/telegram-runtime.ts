@@ -81,8 +81,7 @@ export async function reportTelegramRunCompletion(input: {
     : "";
   let text: string;
   if (run.status === "completed") {
-    text = "✅ Sofia completed the task.\nRun ID: " + input.runId +
-      (output ? "\n\n" + output : "\n\nThe run completed but returned no text output.");
+    text = output || "The run completed but returned no text output.";
   } else {
     const status = ["failed", "cancelled", "queued", "running"].includes(run.status) ? run.status : "unknown";
     const safeError = typeof run.error === "string"
@@ -208,10 +207,16 @@ export function createTelegramMessagingRuntime(
           send: async (outbound) => {
             const target = approvals?.findTargetByApiRun(runId);
             const brainRunId = target?.brainRunId;
-            const screenshot = brainRunId ? browserScreenshotStore.take(brainRunId, apiPrincipalId) : undefined;
-            if (screenshot && telegramTransport.sendPhoto) {
+            const screenshots = brainRunId ? browserScreenshotStore.takeAll(brainRunId, apiPrincipalId) : [];
+            if (screenshots.length && telegramTransport.sendPhoto) {
               try {
-                await telegramTransport.sendPhoto(outbound.conversationId, outbound.text.slice(0, 1024), screenshot.bytes, "sofia-screenshot.png");
+                for (const [index, screenshot] of screenshots.entries()) {
+                  const caption = index === 0 ? outbound.text.slice(0, 1024) : "Screenshot " + (index + 1);
+                  await telegramTransport.sendPhoto(outbound.conversationId, caption, screenshot.bytes, "sofia-screenshot-" + (index + 1) + ".png");
+                }
+                if (outbound.text.length > 1024) {
+                  await telegramTransport.sendMessage(outbound.conversationId, outbound.text);
+                }
                 approvals?.unbindTarget({ platform: "telegram", userId: ownerUserId, channelId: ownerChatId, apiRunId: runId, brainRunId });
                 return true;
               } catch {
