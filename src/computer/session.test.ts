@@ -43,6 +43,72 @@ test("steering is injected into the next planner call without restarting the ses
   assert.equal(surface.state.clicks.length, 1);
 });
 
+test("planner failure triggers one bounded replan with explicit format recovery", async () => {
+  const surface = new MemoryComputerSurface();
+  const steering: string[][] = [];
+  let calls = 0;
+  const session = new LiveComputerSession({
+    principalId: "discord:owner",
+    channelKey: "discord:planner-recovery",
+    task: "inspect this page",
+    mode: "act",
+    surface,
+    planner: {
+      async plan(input) {
+        calls += 1;
+        steering.push([...input.steering]);
+        if (calls === 1) throw new Error("Model did not return valid JSON schema.");
+        return { actions: [], done: true, say: "recovered" };
+      },
+    },
+    config: testConfig(),
+    owners: new ComputerOwnerGate(["discord:owner"]),
+  });
+  session.start();
+  const info = await session.waitUntilSettled();
+  assert.equal(info.status, "completed");
+  assert.equal(calls, 2);
+  assert.match(steering[1]?.join(" ") ?? "", /invalid_model_output/);
+  assert.match(steering[1]?.join(" ") ?? "", /valid JSON action plan/);
+});
+
+test("failed browser action causes fresh evidence-driven planning instead of blind replay", async () => {
+  const surface = new MemoryComputerSurface();
+  const steering: string[][] = [];
+  let calls = 0;
+  const originalExecute = surface.execute.bind(surface);
+  surface.execute = async (action) => {
+    if (action.type === "click" && calls === 0) {
+      calls += 1;
+      throw new Error("No element found for selector #old-button");
+    }
+    return originalExecute(action);
+  };
+  const session = new LiveComputerSession({
+    principalId: "discord:owner",
+    channelKey: "discord:action-recovery",
+    task: "click the continue button",
+    mode: "act",
+    surface,
+    planner: {
+      async plan(input) {
+        steering.push([...input.steering]);
+        if (steering.length === 1) return { actions: [{ type: "click", selector: "#old-button" }] };
+        return { actions: [], done: true, say: "recovered after re-observation" };
+      },
+    },
+    config: testConfig(),
+    owners: new ComputerOwnerGate(["discord:owner"]),
+  });
+  session.start();
+  const info = await session.waitUntilSettled();
+  assert.equal(info.status, "completed");
+  assert.equal(steering.length, 2);
+  assert.match(steering[1]?.join(" ") ?? "", /stale_or_missing_element/);
+  assert.match(steering[1]?.join(" ") ?? "", /Do not repeat the same action blindly/);
+  assert.equal(calls, 1);
+});
+
 test("a new owner task on an active channel steers instead of creating a second session", async () => {
   const surfaces: MemoryComputerSurface[] = [];
   const runtime = new LiveComputerRuntime({
