@@ -252,7 +252,7 @@ export class LiveComputerSession {
               : /permission|denied|approval|captcha|bot/i.test(detail)
                 ? "permission_or_safety_boundary"
                 : "action_or_verification_failure";
-          const stopped = attempts >= 3 || recoveryAttempts > 8;
+          const stopped = kind === "permission_or_safety_boundary" || attempts >= 3 || recoveryAttempts > 8;
           this.recordRecovery({ category: kind, actionFingerprint: actionKey.slice(0, 16), evidenceFingerprint: this.evidenceFingerprint(observation), strategy: kind === "stale_or_missing_element" ? "refresh_dom_and_relocate_target" : kind === "page_transition_or_timeout" ? "wait_then_reobserve" : kind === "permission_or_safety_boundary" ? "stop_at_safety_boundary" : "reobserve_and_choose_alternative", outcome: stopped ? "stopped" : "replanned" });
           this.steering.push(
             "RECOVERY: The previous action failed (" + kind + ", attempt " + attempts + "): " + detail +
