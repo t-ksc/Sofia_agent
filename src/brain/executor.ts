@@ -1756,8 +1756,8 @@ export class SofiaBrain {
             item.ok && item.tool.startsWith("browser.") && item.tool !== "browser.screenshot",
           );
           const observedUrl = lastBrowserObservation?.preview.match(/"url"\s*:\s*"(https?:[^"]+)"/)?.[1];
-          const hasBrowserSetup = currentPlan.steps.some((step) => isBrowserSessionSetupCall(step.call.tool));
-          if (observedUrl && !hasBrowserSetup) {
+          let restoredBrowserSession = false;
+          if (observedUrl) {
             // The browser.open result becomes the fresh active page. Old pageIds
             // intentionally resolve to that active page through browser tools'
             // stale-page fallback; no old click/type action is replayed here.
@@ -1784,15 +1784,19 @@ export class SofiaBrain {
                 ...(fenced.suspicious ? { suspicious: true } : {}),
               });
               this.evidenceIndex.push(restored.evidenceId);
+              restoredBrowserSession = true;
             } else {
               throw new Stop("Browser session could not be restored from the last durable page observation.");
             }
           }
-          // A planned browser.open/setup node must run again after process restart.
-          // Its new pageId is then available to downstream steps through step outputs.
-          for (const step of currentPlan.steps) {
-            if (isBrowserSessionSetupCall(step.call.tool) && completedStepIds.has(step.id)) {
-              completedStepIds.delete(step.id);
+          // If there was no durable URL to restore, rerun the setup node so its
+          // new pageId is available to downstream steps. Otherwise keep the old
+          // setup output: browser tools route stale pageIds to the restored active page.
+          if (!restoredBrowserSession) {
+            for (const step of currentPlan.steps) {
+              if (isBrowserSessionSetupCall(step.call.tool) && completedStepIds.has(step.id)) {
+                completedStepIds.delete(step.id);
+              }
             }
           }
           await checkpointState(currentPlan);
