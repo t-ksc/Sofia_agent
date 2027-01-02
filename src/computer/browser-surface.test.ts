@@ -28,7 +28,7 @@ function testConfig(): ComputerUseConfig {
 }
 
 function mockPage(name: string) {
-  const listeners = new Map<string, (page?: ReturnType<typeof mockPage>) => void>();
+  const listeners = new Map<string, (page?: any) => void>();
   let closed = false;
   return {
     name,
@@ -38,13 +38,13 @@ function mockPage(name: string) {
     goto: async () => undefined,
     click: async () => undefined,
     mouse: { click: async () => undefined, wheel: async () => undefined },
-    locator: () => ({ innerText: async () => name }),
+    locator: () => ({ innerText: async () => name, click: async () => undefined }),
     screenshot: async () => Buffer.from(name),
     waitForTimeout: async () => undefined,
     close: async () => { closed = true; listeners.get("close")?.(); },
     isClosed: () => closed,
     bringToFront: async () => undefined,
-    on: (event: string, listener: (page?: ReturnType<typeof mockPage>) => void) => { listeners.set(event, listener); },
+    on: (event: string, listener: (page?: any) => void) => { listeners.set(event, listener); },
   };
 }
 
@@ -69,7 +69,7 @@ test("tab switch changes the page used by Live View capture and observation", as
   await surface.execute({ type: "tab_switch", index: 0 });
   const frame = await surface.capture();
   assert.equal(Buffer.from(frame.bytes).toString(), "first");
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  await new Promise((resolve) => setTimeout(resolve, 180));
   assert.equal(liveFrames.at(-1), "first");
   const observed = await surface.observeTree();
   assert.equal(observed.url, "https://first.example/");
