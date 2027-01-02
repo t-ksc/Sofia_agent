@@ -136,13 +136,14 @@ pub fn validate_army_agents(
         }
     }
 
+    let member_ids: HashSet<&str> = army.agent_ids.iter().map(String::as_str).collect();
     for id in &army.agent_ids {
         let agent = by_id.get(id.as_str()).ok_or_else(|| {
             ValidationError::EmptyField("army references an unknown agent")
         })?;
         validate_agent(agent)?;
         for dependency_id in &agent.depends_on_agent_ids {
-            if !by_id.contains_key(dependency_id.as_str()) {
+            if !member_ids.contains(dependency_id.as_str()) {
                 return Err(ValidationError::MissingDependency {
                     agent_id: agent.id.clone(),
                     dependency_id: dependency_id.clone(),
