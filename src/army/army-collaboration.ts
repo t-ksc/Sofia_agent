@@ -10,6 +10,8 @@ export interface ArmyMessage {
   recipientAgentId?: string;
   body: string;
   status: "pending" | "acknowledged";
+  /** Agent IDs that acknowledged this message; broadcast acknowledgements are tracked per recipient. */
+  acknowledgedByAgentIds?: string[];
   createdAt: string;
   acknowledgedAt?: string;
 }
@@ -30,6 +32,7 @@ function validStore(value: unknown): value is Store {
     s.messages.every(m => !!m && typeof m.id === "string" && typeof m.armyId === "string" &&
       typeof m.senderAgentId === "string" && (m.recipientAgentId === undefined || typeof m.recipientAgentId === "string") &&
       typeof m.body === "string" && (m.status === "pending" || m.status === "acknowledged") &&
+      (m.acknowledgedByAgentIds === undefined || (Array.isArray(m.acknowledgedByAgentIds) && m.acknowledgedByAgentIds.length <= 10_000 && m.acknowledgedByAgentIds.every(id => typeof id === "string"))) &&
       typeof m.createdAt === "string" && (m.acknowledgedAt === undefined || typeof m.acknowledgedAt === "string")) &&
     Array.isArray(s.memory) && s.memory.length <= 1_000 &&
     s.memory.every(m => !!m && typeof m.key === "string" && typeof m.value === "string" &&
@@ -94,7 +97,7 @@ export class ArmyCollaborationService {
     const members = await this.memberIds(ownerId, armyId);
     if (agentId && !members.has(agentId)) throw new Error("Agent is not a member of this Army.");
     const store = await this.repository.get(ownerId, armyId);
-    return store.messages.filter(m => !agentId || m.recipientAgentId === undefined || m.recipientAgentId === agentId);
+    return store.messages.filter(m => !agentId || m.senderAgentId === agentId || m.recipientAgentId === undefined || m.recipientAgentId === agentId);
   }
   async sendMessage(ownerId: string, armyId: string, senderAgentId: string, recipientAgentId: string | undefined, body: string): Promise<ArmyMessage> {
     const members = await this.memberIds(ownerId, armyId);
@@ -113,8 +116,19 @@ export class ArmyCollaborationService {
     let result: ArmyMessage | undefined;
     await this.repository.update(ownerId, armyId, store => {
       const message = store.messages.find(m => m.id === messageId);
-      if (!message || (message.recipientAgentId && message.recipientAgentId !== agentId) || message.senderAgentId === agentId) return store;
-      result = { ...message, status: "acknowledged", acknowledgedAt: new Date().toISOString() };
+      if (!message || message.senderAgentId === agentId ||
+          (message.recipientAgentId !== undefined && message.recipientAgentId !== agentId)) return store;
+      const acknowledgedByAgentIds = [...new Set([...(message.acknowledgedByAgentIds ?? []), agentId])];
+      const expectedRecipients = message.recipientAgentId
+        ? 1
+        : Math.max(0, members.size - (members.has(message.senderAgentId) ? 1 : 0));
+      const status = acknowledgedByAgentIds.length >= expectedRecipients ? "acknowledged" : "pending";
+      result = {
+        ...message,
+        acknowledgedByAgentIds,
+        status,
+        ...(status === "acknowledged" ? { acknowledgedAt: message.acknowledgedAt ?? new Date().toISOString() } : {}),
+      };
       store.messages = store.messages.map(m => m.id === messageId ? result! : m);
       return store;
     });
