@@ -773,7 +773,7 @@ export class SofiaBrain {
     });
 
     const retrySafeCall = isIdempotentRetryableCall(call.tool, call.input, descriptor.effects);
-    const maxAttempts = retrySafeCall && step.call.tool.startsWith("browser.") ? 3 : 1;
+    const maxAttempts = retrySafeCall ? 3 : 1;
     let result: ToolResult | undefined;
     let lastFailure: unknown;
 
@@ -836,6 +836,11 @@ export class SofiaBrain {
       // page) cannot succeed; observe and adapt instead of issuing the same call again.
       if (isDefinitiveBrowserToolFailure(step.call.tool, failureText)) break;
       if (!retrySafeCall || attempt === maxAttempts) break;
+      // Retry only calls classified as idempotent/read-only, with bounded backoff.
+      // Never replay a write or an action whose remote outcome is uncertain.
+      await this.wait(() => new Promise<void>((resolve) => {
+        setTimeout(resolve, 150 * attempt);
+      }));
     }
 
     if (!result) {
