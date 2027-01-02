@@ -2,7 +2,20 @@ import type { ArmyDefinition, ArmyId } from "./types.js";
 
 export type ArmyRunStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
 
+export interface ArmyRunMember {
+  armyId: ArmyId;
+  armyName: string;
+  agentId: string;
+  agentName: string;
+  role: string;
+  objective: string;
+  capabilityLabels: string[];
+  dependsOnAgentIds: string[];
+  modelRouteId?: string;
+}
+
 export interface ArmyMemberReport {
+  armyId: ArmyId;
   agentId: string;
   agentName: string;
   jobId: string;
@@ -16,6 +29,8 @@ export interface ArmyRunRecord {
   armyId: ArmyId;
   /** Immutable definition snapshot so edits/archives cannot reorder an active run. */
   armySnapshot: ArmyDefinition;
+  /** Immutable flattened execution plan, including nested child armies. */
+  executionPlan?: ArmyRunMember[];
   task: string;
   status: ArmyRunStatus;
   currentAgentIndex: number;
