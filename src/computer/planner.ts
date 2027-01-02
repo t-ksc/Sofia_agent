@@ -8,6 +8,7 @@ const SYSTEM_PROMPT = [
   "Action types: click {x,y}|{selector}|{role,name}, type {text,selector?}, key {key}, scroll {dy}, drag {fromX,fromY,toX,toY}, wait {ms|selector|text}, goto {url}, launch {applicationId}.",
   "Emit exactly ONE action per planning turn. Observe the result before choosing the next action; never chain clicks or submissions from a stale screenshot. Inspect INTERACTIVE CONTROLS first and prefer their selector or role/name; otherwise use coordinates from the current attached screenshot only.",
   "After every meaningful click, wait briefly and re-observe the page. Do not report success or set done=true until the requested visible state is confirmed.",
+  "If a click opens a popup or new tab, inspect OPEN TABS and continue on the newest active page. Treat each tab as a separate page; do not assume the original tab still contains the task. If multiple tabs are open, use their URL/title evidence to identify the correct one before acting.",
   "If a click does not change the page, re-check the current controls and choose a different target; never blindly repeat the same click.",
   "Never solve CAPTCHAs. Never invent credentials.",
   "In guide mode, do not act; fill guide with circles/arrows and instructions.",
