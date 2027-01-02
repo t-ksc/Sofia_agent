@@ -135,3 +135,74 @@ test("does not execute a node when its pre-side-effect intent cannot be checkpoi
   }), /durable checkpoint unavailable/);
   assert.equal(invoked, false);
 });
+
+test("runs independent explicitly safe nodes concurrently and checkpoints each result", async () => {
+  const started: string[] = [];
+  const finished: string[] = [];
+  const events: string[] = [];
+  let active = 0;
+  let peak = 0;
+  const parallelNodes = [
+    { id: "read-a", dependencies: [] },
+    { id: "read-b", dependencies: [] },
+    { id: "write", dependencies: ["read-a", "read-b"] },
+  ];
+  const result = await executeGraph({
+    nodes: parallelNodes,
+    signal: new AbortController().signal,
+    canRunInParallel: (node) => node.id.startsWith("read-"),
+    maxConcurrency: 2,
+    beforeExecute: async (node, inFlight) => {
+      events.push("intent:" + node.id + ":" + [...inFlight].sort().join(","));
+    },
+    execute: async (node) => {
+      started.push(node.id);
+      active += 1;
+      peak = Math.max(peak, active);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      active -= 1;
+      finished.push(node.id);
+    },
+    checkpoint: async (node, completed) => {
+      events.push("save:" + node.id + ":" + [...completed].sort().join(","));
+    },
+  });
+  assert.equal(peak, 2);
+  assert.deepEqual(new Set(started), new Set(["read-a", "read-b", "write"]));
+  assert.deepEqual(finished.slice(0, 2).sort(), ["read-a", "read-b"]);
+  assert.deepEqual([...result].sort(), ["read-a", "read-b", "write"]);
+  assert.ok(events.indexOf("intent:read-a:read-a,read-b") < events.indexOf("save:read-a:read-a"));
+  assert.ok(events.some((event) => event.startsWith("save:read-b:")));
+});
+
+test("keeps nodes sequential by default and caps parallel batch size", async () => {
+  let active = 0;
+  let peak = 0;
+  await executeGraph({
+    nodes: ["a", "b", "c"].map((id) => ({ id, dependencies: [] })),
+    signal: new AbortController().signal,
+    execute: async () => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      active -= 1;
+    },
+  });
+  assert.equal(peak, 1);
+
+  active = 0;
+  peak = 0;
+  await executeGraph({
+    nodes: ["a", "b", "c", "d"].map((id) => ({ id, dependencies: [] })),
+    signal: new AbortController().signal,
+    canRunInParallel: () => true,
+    maxConcurrency: 2,
+    execute: async () => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      active -= 1;
+    },
+  });
+  assert.equal(peak, 2);
+});
