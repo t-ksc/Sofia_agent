@@ -147,15 +147,15 @@ export class LiveComputerSession {
         const observation = await this.observe();
         const pageEvidence = (observation.title ?? "") + "\n" + observation.tree;
         if (detectCaptcha(pageEvidence)) {
-          this.status = "paused";
-          this.lastMessage = "เว็บไซต์กำลังขอ CAPTCHA หรือยืนยันว่าเป็นมนุษย์ค่ะ Sofia จะไม่แก้ CAPTCHA แทน แต่คุณสามารถยืนยันเองผ่าน /takeover ได้ค่ะ";
+          this.status = "takeover";
+          this.lastMessage = "เว็บไซต์กำลังขอ CAPTCHA หรือยืนยันว่าเป็นมนุษย์ค่ะ Sofia จะไม่แก้หรือหลบ CAPTCHA แทน แต่เปิดโหมด takeover ให้เจ้าของยืนยันบนหน้าเว็บได้ค่ะ เมื่อเสร็จแล้วส่งคำสั่งต่อเพื่อให้ Sofia ทำงานต่อ";
           await this.options.onStatus?.(this);
           await this.waitIfPaused();
           continue;
         }
         if (detectBotWall(pageEvidence)) {
-          this.status = "paused";
-          this.lastMessage = "เว็บไซต์กำลังตรวจสอบหรือบล็อกการเข้าถึงด้วยระบบป้องกันบอต (เช่น Cloudflare) ค่ะ Sofia จะไม่พยายามหลบระบบนี้ ให้รอหรือยืนยันผ่านหน้าเว็บเอง แล้วส่งคำสั่งต่อได้ค่ะ";
+          this.status = "takeover";
+          this.lastMessage = "เว็บไซต์กำลังตรวจสอบหรือบล็อกการเข้าถึงด้วยระบบป้องกันบอต (เช่น Cloudflare) ค่ะ Sofia จะไม่หลบระบบนี้ เปิดโหมด takeover ให้เจ้าของตรวจสอบหรือยืนยันบนหน้าเว็บเอง แล้วส่งคำสั่งต่อเพื่อให้ Sofia ทำงานต่อได้ค่ะ";
           await this.options.onStatus?.(this);
           await this.waitIfPaused();
           continue;
