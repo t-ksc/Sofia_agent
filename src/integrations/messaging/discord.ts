@@ -1,6 +1,8 @@
 import type { MessagingAdapter, InboundMessage, DeliveryReceipt, OutboundMessage } from "./types.js";
 import { splitMessage } from "./format.js";
 
+import type { DiscordOutboundPayload } from "./discord-multipart.js";
+
 export interface VerifiedDiscordMessage {
   /** Must only be emitted by a transport after validating Discord's signature and timestamp. */
   signatureVerified: true;
@@ -10,10 +12,13 @@ export interface VerifiedDiscordMessage {
   content: string;
   createdAt: number;
   attachments?: Array<{ id: string; filename?: string; contentType?: string; sizeBytes?: number; url?: string }>;
+  /** Present only for verified Discord message-component interactions such as approval buttons. */
+  componentCustomId?: string;
 }
 export interface DiscordTransport {
   start(signal: AbortSignal, onMessage: (message: VerifiedDiscordMessage) => Promise<void>): Promise<void>;
   sendMessage(channelId: string, text: string, replyToMessageId?: string, interactionId?: string): Promise<{ messageId: string }>;
+  sendPayload?(channelId: string, payload: DiscordOutboundPayload, replyToMessageId?: string, interactionId?: string): Promise<{ messageId: string }>;
   stop(): Promise<void>;
 }
 /** Adapter for a Discord transport that verifies the provider request before emitting events. */

@@ -10,6 +10,9 @@ import { parseDiscordIdAllowlist } from "../integrations/messaging/discord-allow
 import type { VerifiedDiscordMessage } from "../integrations/messaging/discord.js";
 import { createDiscordMessageHandler, isDiscordPrincipalAllowed } from "./discord-message-handler.js";
 import { createTelegramMessagingRuntime } from "../integrations/messaging/telegram-runtime.js";
+import { ChatApprovalBroker } from "../integrations/messaging/chat-approval.js";
+import { createDiscordApprovalAdapter } from "../integrations/messaging/discord-approval-adapter.js";
+import { createHash } from "node:crypto";
 
 const processStartedAt = Date.now();
 const workspace = path.resolve(process.env.SOFIA_WORKSPACE ?? process.cwd());
@@ -20,9 +23,25 @@ const runStoreDirectory = path.resolve(
   process.env.SOFIA_RUN_STORE_DIR ?? path.join(workspace, ".sofia", "api-runs"),
 );
 mkdirSync(runStoreDirectory, { recursive: true, mode: 0o700 });
-const deps = await createSofiaAgentDependenciesWithSessions(workspace);
+const discordApprovalTimeoutMs = Number(process.env.SOFIA_CHAT_APPROVAL_TIMEOUT_MS ?? process.env.DISCORD_APPROVAL_TIMEOUT_MS);
+const chatApprovals = new ChatApprovalBroker({
+  ...(Number.isSafeInteger(discordApprovalTimeoutMs) && discordApprovalTimeoutMs >= 1_000
+    ? { timeoutMs: discordApprovalTimeoutMs }
+    : {}),
+  autoApproveMode: process.env.SOFIA_BROWSER_AUTO_APPROVE,
+  allowSensitiveAutoApprove: process.env.SOFIA_BROWSER_AUTO_APPROVE_SECRETS === "true",
+  ownerPrincipals: (process.env.SOFIA_BROWSER_OWNER_PRINCIPALS ?? "").split(",").map((value) => value.trim()).filter(Boolean),
+  onDeliveryError: (platform) => console.error("Chat approval prompt delivery failed:", platform),
+});
+const deps = await createSofiaAgentDependenciesWithSessions(workspace, chatApprovals.handler);
+if (deps.jobRuntime) chatApprovals.setJobRuntime(deps.jobRuntime);
+chatApprovals.setAudit(deps.securityAudit);
+const apiPrincipalId = createHash("sha256").update(apiKey).digest("hex").slice(0, 32);
+if (process.env.SOFIA_BROWSER_AUTO_APPROVE?.trim().toLowerCase() === "owner") {
+  chatApprovals.addOwnerPrincipal(apiPrincipalId);
+}
 // Telegram is an optional, explicitly enabled bridge into the existing Sofia API/Core.
-const telegramRuntime = createTelegramMessagingRuntime(process.env, workspace);
+const telegramRuntime = createTelegramMessagingRuntime(process.env, workspace, undefined, chatApprovals);
 
 const discordPublicKey = process.env.DISCORD_PUBLIC_KEY?.trim();
 const discordBotToken = process.env.DISCORD_BOT_TOKEN?.trim();
@@ -52,7 +71,7 @@ if (discordConfigured) {
     publicKeyHex: discordPublicKey,
     botToken: discordBotToken,
     commandName: process.env.DISCORD_COMMAND_NAME?.trim() || "run",
-    additionalCommandNames: ["status", "cancel", "resume"],
+    additionalCommandNames: ["status", "cancel", "resume", "approve", "deny"],
     allowedUserIds: discordUserIds,
     allowedChannelIds: discordChannelIds,
     onError: (event, status) => console.error("Discord transport error:", event, status ?? ""),
@@ -63,6 +82,9 @@ if (discordConfigured) {
   if (!deps.jobRuntime) throw new Error("Durable job runtime is unavailable.");
   const discordAllowedUserIds = new Set(discordUserIds);
   const discordAllowedChannelIds = new Set(discordChannelIds);
+  for (const userId of discordAllowedUserIds) chatApprovals.addOwnerPrincipal("discord:" + userId);
+  chatApprovals.registerAdapter(createDiscordApprovalAdapter(discordTransport));
+  chatApprovals.setJobRuntime(deps.jobRuntime);
   const dispatchDiscordMessage = createDiscordMessageHandler({
     jobRuntime: deps.jobRuntime,
     sender: discordTransport,
@@ -70,6 +92,7 @@ if (discordConfigured) {
     allowedUserIds: discordAllowedUserIds,
     allowedChannelIds: discordAllowedChannelIds,
     signal: discordAbort.signal,
+    approvalBroker: chatApprovals,
     ...(deps.securityController ? { securityController: deps.securityController } : {}),
     onHandlerError: (error) => {
       // Log only the error class, never task text, credentials, interaction tokens, or raw provider messages.
@@ -142,6 +165,7 @@ const server = createSofiaApi(deps, {
   runStore: new FileRunRecordStore(runStoreDirectory),
   usageStorePath: path.join(workspace, ".sofia", "api-usage.json"),
   ...(discordTransport ? { discordInteractionRoute: { transport: discordTransport } } : {}),
+  chatApprovals,
 });
 const port = Number(process.env.PORT ?? 3000);
 if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error("Invalid PORT.");
@@ -158,6 +182,7 @@ server.listen(port, "0.0.0.0", () => {
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
     discordAbort.abort();
+    chatApprovals.shutdown();
     if (typeof discordRecoveryTimer !== "undefined") clearInterval(discordRecoveryTimer);
     void discordTransport?.stop();
     void discordGatewayTransport?.stop();

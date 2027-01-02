@@ -52,6 +52,7 @@ test("default inference limits leave output and run tokens uncapped", () => {
   assert.equal(anthropicMaxTokens(), DEFAULT_ANTHROPIC_MAX_TOKENS);
   assert.ok(DEFAULT_PROVIDER_TIMEOUT_MS >= 300_000);
   assert.ok(DEFAULT_BRAIN_TIMEOUT_MS >= 900_000);
+  assert.ok(DEFAULT_BRAIN_TIMEOUT_MS > 300_000, "Brain runs must outlast the default five-minute chat approval wait");
 });
 
 test("explicit environment values restore optional output and budget caps", () => {

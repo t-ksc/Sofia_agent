@@ -136,7 +136,7 @@ export class SofiaAgent {
       },
     });
 
-    emit({ type: "run.started", message: "Sofia Brain run started." });
+    emit({ type: "run.started", message: "Sofia Brain run started.", metadata: { brainRunId: brain.runId } });
     emit({
       type: "task.classified",
       message: `Task classified as ${kind}.`,

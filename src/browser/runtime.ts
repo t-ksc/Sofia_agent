@@ -2,6 +2,23 @@ import { createServer, request as httpRequest, type IncomingMessage, type Outgoi
 import { connect as connectTcp, isIP, type Socket } from "node:net";
 import { lookup } from "node:dns/promises";
 
+export interface BrowserPageState {
+  url: string;
+  title: string;
+  text: string;
+  elements: string[];
+}
+
+export interface BrowserActionTarget {
+  selector?: string;
+  text?: string;
+  role?: string;
+  name?: string;
+  frame?: string;
+  x?: number;
+  y?: number;
+}
+
 export interface BrowserPage {
   id: string;
   url(): Promise<string>;
@@ -19,6 +36,12 @@ export interface BrowserPage {
   reload(): Promise<void>;
   screenshot(): Promise<string>;
   close(): Promise<void>;
+  fill?(selector: string, text: string): Promise<void>;
+  hover?(target: BrowserActionTarget): Promise<void>;
+  clickTarget?(target: BrowserActionTarget): Promise<void>;
+  typeTarget?(target: BrowserActionTarget, text: string): Promise<void>;
+  state?(): Promise<BrowserPageState>;
+  setDialogAction?(action: "accept" | "dismiss", promptText?: string): void;
 }
 
 export interface BrowserSession {
@@ -26,6 +49,7 @@ export interface BrowserSession {
   newPage(): Promise<BrowserPage>;
   close(): Promise<void>;
   isClosed?(): boolean;
+  pages?(): BrowserPage[];
 }
 
 export interface BrowserLaunchOptions {
@@ -62,7 +86,7 @@ export interface PlaywrightContextHandle {
   newPage(): Promise<PlaywrightPageHandle>;
   route(pattern: string, handler: (route: PlaywrightRouteHandle) => Promise<void>): Promise<void>;
   close(): Promise<void>;
-  on?(event: "close", listener: () => void): void;
+  on?(event: "close" | "page", listener: ((page?: PlaywrightPageHandle) => void) | (() => void)): void;
 }
 
 export interface PlaywrightPageHandle {
@@ -77,8 +101,14 @@ export interface PlaywrightPageHandle {
     fill(text: string, options?: Record<string, unknown>): Promise<void>;
     selectOption(value: string, options?: Record<string, unknown>): Promise<unknown>;
     press(key: string, options?: Record<string, unknown>): Promise<void>;
+    hover?(options?: Record<string, unknown>): Promise<void>;
   };
-  mouse: { wheel(x: number, y: number): Promise<void> };
+  getByText?(text: string, options?: Record<string, unknown>): { click(options?: Record<string, unknown>): Promise<void>; fill?(text: string, options?: Record<string, unknown>): Promise<void>; hover?(options?: Record<string, unknown>): Promise<void> };
+  getByRole?(role: string, options?: Record<string, unknown>): { click(options?: Record<string, unknown>): Promise<void>; fill?(text: string, options?: Record<string, unknown>): Promise<void>; hover?(options?: Record<string, unknown>): Promise<void> };
+  frameLocator?(selector: string): { locator(selector: string): { click(options?: Record<string, unknown>): Promise<void>; fill(text: string, options?: Record<string, unknown>): Promise<void>; hover?(options?: Record<string, unknown>): Promise<void> } };
+  mouse: { wheel(x: number, y: number): Promise<void>; click?(x: number, y: number): Promise<void>; move?(x: number, y: number): Promise<void> };
+  on?(event: "dialog" | "popup", listener: (payload: any) => void): void;
+  innerText?(selector?: string): Promise<string>;
   waitForTimeout(ms: number): Promise<void>;
   goBack(options?: Record<string, unknown>): Promise<unknown>;
   goForward(options?: Record<string, unknown>): Promise<unknown>;
@@ -515,10 +545,26 @@ export class PlaywrightBrowserRuntime implements BrowserRuntime {
       }
     };
 
+    const sessionPages = new Map<string, BrowserPage>();
+    const resolveLocator = (page: PlaywrightPageHandle, target: { selector?: string; text?: string; role?: string; name?: string; frame?: string }) => {
+      if (target.frame && page.frameLocator) return page.frameLocator(target.frame).locator(target.selector || "body");
+      if (target.selector) return page.locator(target.selector);
+      if (target.role && page.getByRole) return page.getByRole(target.role, target.name ? { name: target.name } : undefined);
+      if (target.text && page.getByText) return page.getByText(target.text, { exact: false });
+      throw new Error("Browser action requires a selector, text, role, or coordinates.");
+    };
+
     const wrapPage = (page: PlaywrightPageHandle, id: string): BrowserPage => {
       page.setDefaultTimeout(PAGE_TIMEOUT_MS);
       page.setDefaultNavigationTimeout(NAVIGATION_TIMEOUT_MS);
-      return {
+      let nextDialog: { action: "accept" | "dismiss"; promptText?: string } = { action: "dismiss" };
+      page.on?.("dialog", (dialog: { accept?: (text?: string) => Promise<void>; dismiss?: () => Promise<void> }) => {
+        const choice = nextDialog;
+        nextDialog = { action: "dismiss" };
+        if (choice.action === "accept") void dialog.accept?.(choice.promptText);
+        else void dialog.dismiss?.();
+      });
+      const wrapped: BrowserPage = {
         id,
         url: () => run(async () => page.url()),
         title: () => run(() => page.title()),
@@ -530,6 +576,7 @@ export class PlaywrightBrowserRuntime implements BrowserRuntime {
         }),
         click: (selector: string) => run(() => page.locator(selector).click({ timeout: PAGE_TIMEOUT_MS })),
         type: (selector: string, text: string) => run(() => page.locator(selector).fill(text, { timeout: PAGE_TIMEOUT_MS })),
+        fill: (selector: string, text: string) => run(() => page.locator(selector).fill(text, { timeout: PAGE_TIMEOUT_MS })),
         select: (selector: string, value: string) => run(async () => { await page.locator(selector).selectOption(value, { timeout: PAGE_TIMEOUT_MS }); }),
         scroll: (x: number, y: number) => run(() => page.mouse.wheel(x, y)),
         wait: (ms: number) => run(() => page.waitForTimeout(Math.max(0, Math.min(ms, 30_000)))),
@@ -538,13 +585,61 @@ export class PlaywrightBrowserRuntime implements BrowserRuntime {
         forward: () => run(async () => { await page.goForward({ waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS }); }),
         reload: () => run(async () => { await page.reload({ waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS }); }),
         screenshot: () => run(async () => (await page.screenshot({ type: "png", timeout: PAGE_TIMEOUT_MS })).toString("base64")),
-        close: () => run(() => page.close()),
-      } satisfies BrowserPage;
+        close: () => run(async () => { sessionPages.delete(id); await page.close(); }),
+        hover: (target) => run(async () => {
+          if (typeof target.x === "number" && typeof target.y === "number" && page.mouse.move) {
+            await page.mouse.move(target.x, target.y);
+            return;
+          }
+          const locator = resolveLocator(page, target);
+          if (locator.hover) await locator.hover({ timeout: PAGE_TIMEOUT_MS });
+          else await locator.click({ timeout: PAGE_TIMEOUT_MS, trial: true });
+        }),
+        clickTarget: (target) => run(async () => {
+          if (typeof target.x === "number" && typeof target.y === "number" && page.mouse.click) {
+            await page.mouse.click(target.x, target.y);
+            return;
+          }
+          try {
+            await resolveLocator(page, target).click({ timeout: PAGE_TIMEOUT_MS });
+          } catch (error) {
+            if (target.selector && target.text && page.getByText) {
+              await page.getByText(target.text).click({ timeout: PAGE_TIMEOUT_MS });
+              return;
+            }
+            throw error;
+          }
+        }),
+        typeTarget: (target, text) => run(async () => {
+          const locator = resolveLocator(page, target);
+          if (!locator.fill) throw new Error("Browser type target cannot be filled.");
+          await locator.fill(text, { timeout: PAGE_TIMEOUT_MS });
+        }),
+        state: () => run(async () => {
+          const text = page.innerText ? (await page.innerText("body")).slice(0, 1_500) : (await page.content()).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 1_500);
+          return {
+            url: page.url(),
+            title: await page.title(),
+            text,
+            elements: text.split(/[\n.]+/).map((item) => item.trim()).filter(Boolean).slice(0, 12),
+          };
+        }),
+        setDialogAction: (action, promptText) => { nextDialog = { action, ...(promptText ? { promptText } : {}) }; },
+      };
+      sessionPages.set(id, wrapped);
+      return wrapped;
     };
+
+    if (typeof liveContext.on === "function") {
+      liveContext.on("page", (popup) => {
+        if (popup && typeof popup === "object" && "goto" in popup) wrapPage(popup as PlaywrightPageHandle, crypto.randomUUID());
+      });
+    }
 
     return {
       id: crypto.randomUUID(),
       isClosed: () => closed,
+      pages: () => [...sessionPages.values()],
       newPage: () => run(async () => {
         const page = await liveContext.newPage();
         return wrapPage(page, crypto.randomUUID());

@@ -3,6 +3,11 @@ import type { ChatMessageDeduplicator } from "../integrations/chat-adapter.js";
 import type { DiscordChatSender } from "../integrations/messaging/discord-shared-chat-handler.js";
 import { createDiscordSharedChatHandler } from "../integrations/messaging/discord-shared-chat-handler.js";
 import type { VerifiedDiscordMessage } from "../integrations/messaging/discord.js";
+import {
+  parseDiscordApprovalCommand,
+  parseDiscordApprovalCustomId,
+  type DiscordApprovalBroker,
+} from "../integrations/messaging/discord-approval.js";
 
 export interface DiscordMessageHandlerOptions {
   jobRuntime: JobRuntime;
@@ -12,8 +17,10 @@ export interface DiscordMessageHandlerOptions {
   allowedChannelIds: ReadonlySet<string>;
   signal: AbortSignal;
   securityController?: { assertRunning(): void };
+  approvalBroker?: DiscordApprovalBroker;
+  pollIntervalMs?: number;
   onHandlerError?: (error: unknown) => void;
-  onChatError?: (kind: "completion_delivery_failed" | "completion_wait_failed") => void;
+  onChatError?: (kind: "completion_delivery_failed" | "completion_wait_failed" | "screenshot_delivery_failed") => void;
 }
 
 export function isDiscordPrincipalAllowed(
@@ -37,6 +44,34 @@ export function createDiscordMessageHandler(options: DiscordMessageHandlerOption
     try {
       options.securityController?.assertRunning();
       const principalId = "discord:" + message.author.id;
+      const componentDecision = message.componentCustomId
+        ? parseDiscordApprovalCustomId(message.componentCustomId)
+        : undefined;
+      const textDecision = parseDiscordApprovalCommand(message.content);
+      const approvalDecision = componentDecision ?? textDecision;
+      if (approvalDecision) {
+        if (!options.approvalBroker) {
+          await options.sender.sendMessage(message.channelId, "Discord approval is not available.", undefined, message.id);
+          return;
+        }
+        const result = options.approvalBroker.decide({
+          approvalId: approvalDecision.approvalId,
+          decision: approvalDecision.decision,
+          platform: "discord",
+          userId: message.author.id,
+          channelId: message.channelId,
+          principalId,
+        });
+        const reply = result.accepted
+          ? (approvalDecision.decision === "approve"
+            ? "อนุมัติแล้ว / Approved. Sofia will continue the exact browser action."
+            : "ปฏิเสธแล้ว / Denied. Sofia will not perform that browser action.")
+          : result.reason === "replay"
+            ? "This approval was already used. / คำขอนี้อนุมัติไปแล้ว"
+            : "This approval cannot be accepted. / ไม่สามารถใช้คำขอนุมัตินี้ได้";
+        await options.sender.sendMessage(message.channelId, reply, undefined, message.componentCustomId ? undefined : message.id);
+        return;
+      }
       const command = message.content.trim().split(/\s+/, 1)[0] ?? "";
       const argument = message.content.trim().slice(command.length).trim();
       if (command === "/status" || command === "/cancel" || command === "/resume") {
@@ -88,6 +123,7 @@ export function createDiscordMessageHandler(options: DiscordMessageHandlerOption
           return;
         }
         const cancelled = await options.jobRuntime.cancel(job.id);
+        if (cancelled) options.approvalBroker?.unbindJob(job.id);
         await options.sender.sendMessage(
           message.channelId,
           cancelled ? "Cancellation requested for job " + job.id + "." : "Job " + job.id + " is already terminal or cannot be cancelled.",
@@ -103,6 +139,8 @@ export function createDiscordMessageHandler(options: DiscordMessageHandlerOption
         allowedUserIds: options.allowedUserIds,
         allowedChannelIds: options.allowedChannelIds,
         signal: options.signal,
+        ...(options.approvalBroker ? { approvalBroker: options.approvalBroker } : {}),
+        ...(options.pollIntervalMs !== undefined ? { pollIntervalMs: options.pollIntervalMs } : {}),
         onError: (kind) => options.onChatError?.(kind),
       });
       const reply = await handleDiscordChat(message);

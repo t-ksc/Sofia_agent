@@ -11,8 +11,14 @@ Register these commands for one test guild:
 - `/status job_id:<id>` — view the status of a job owned by the invoking Discord user.
 - `/cancel job_id:<id>` — request cancellation of an owned job.
 - `/resume job_id:<id>` — resume an owned job when a checkpoint exists and the job is eligible for resume.
+- `/approve approval_id:<id>` — approve a pending browser click, type, fill, or action for a job you started.
+- `/deny approval_id:<id>` — deny a pending browser action for a job you started.
 
 Completed jobs can contribute a short, redacted session context to later `/run` tasks from the same Discord user in the same channel. Historical context is treated as untrusted data, not instructions. Jobs are owner-scoped; user and channel allowlists are mandatory.
+
+Interactive browser actions (`browser.click`, `browser.type`, `browser.fill`, `browser.action`) stay fail-closed until the original allowlisted Discord user approves them in the original channel. Sofia posts a Thai/English prompt with Approve and Deny buttons. The same decision can be sent as `/approve <id>` or `/deny <id>` from Gateway chat, which needs no extra Discord command registration. Slash-command users can click the buttons through the existing Interactions Endpoint URL; re-run `npm run discord:register-command` if you also want `/approve` and `/deny` slash commands. Approvals are single-use, bound to the exact run, principal, tool, and action hash, and denied on timeout, cancellation, delivery failure, or restart. API runs never receive Discord approval prompts.
+
+When a Discord job captures a browser screenshot, Sofia attaches the latest PNG to the final channel reply as a Discord file upload. Raw base64 is omitted from text replies and logs.
 
 ## 1. Create and configure the Discord application
 

@@ -76,12 +76,32 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
     return session;
   };
 
+  const syncSessionPages = (): void => {
+    for (const extra of session?.pages?.() ?? []) pages.set(extra.id, extra);
+  };
+
   const page = (id: string) => {
     requireSession();
+    syncSessionPages();
     const value = pages.get(id);
     if (!value) throw new Error("Unknown browser page: " + id);
     return value;
   };
+
+  const pageState = async (target: ReturnType<typeof page>) => {
+    if (target.state) return target.state();
+    return { url: await target.url(), title: await target.title(), text: "", elements: [] as string[] };
+  };
+
+  const actionTarget = (input: Record<string, unknown>) => ({
+    ...(typeof input.selector === "string" && input.selector.trim() ? { selector: input.selector } : {}),
+    ...(typeof input.textTarget === "string" && input.textTarget.trim() ? { text: input.textTarget } : {}),
+    ...(typeof input.role === "string" && input.role.trim() ? { role: input.role } : {}),
+    ...(typeof input.name === "string" && input.name.trim() ? { name: input.name } : {}),
+    ...(typeof input.frame === "string" && input.frame.trim() ? { frame: input.frame } : {}),
+    ...(typeof input.x === "number" ? { x: input.x } : {}),
+    ...(typeof input.y === "number" ? { y: input.y } : {}),
+  });
 
   const readPageId = (input: Record<string, unknown>, tool: string, required: boolean): string | undefined => {
     const pageId = input.pageId ?? input.page_id;
@@ -167,26 +187,64 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
     },
     {
       name: "browser.click",
-      description: "Click a page selector.",
-      inputSchema: { type: "object", properties: { pageId: { type: "string" }, page_id: { type: "string" }, selector: { type: "string" } }, required: ["selector"], additionalProperties: false },
+      description: "Click a page selector, visible text, role, iframe target, or screenshot coordinates.",
+      inputSchema: { type: "object", properties: { pageId: { type: "string" }, page_id: { type: "string" }, selector: { type: "string" }, textTarget: { type: "string" }, role: { type: "string" }, name: { type: "string" }, frame: { type: "string" }, x: { type: "number" }, y: { type: "number" } }, additionalProperties: false },
       async execute(input, context) {
         return executePageTool("browser.click", context, async () => {
-          const selector = readSelector(input, "browser.click", true)!;
-          await page(readPageId(input, "browser.click", true)!).click(selector);
-          return { ok: true };
+          const targetPage = page(readPageId(input, "browser.click", true)!);
+          const target = actionTarget(input);
+          if (targetPage.clickTarget) await targetPage.clickTarget(target);
+          else {
+            const selector = readSelector(input, "browser.click", true)!;
+            await targetPage.click(selector);
+          }
+          return { ok: true, ...(await pageState(targetPage)), pages: [...pages.keys()] };
         });
       },
     },
     {
       name: "browser.type",
       description: "Fill a page input.",
-      inputSchema: { type: "object", properties: { pageId: { type: "string" }, page_id: { type: "string" }, selector: { type: "string" }, text: { type: "string" } }, required: ["selector", "text"], additionalProperties: false },
+      inputSchema: { type: "object", properties: { pageId: { type: "string" }, page_id: { type: "string" }, selector: { type: "string" }, text: { type: "string" }, textTarget: { type: "string" }, role: { type: "string" }, name: { type: "string" }, frame: { type: "string" } }, required: ["text"], additionalProperties: false },
       async execute(input, context) {
         return executePageTool("browser.type", context, async () => {
-          const selector = readSelector(input, "browser.type", true)!;
           if (typeof input.text !== "string") throw new Error("browser.type requires text");
-          await page(readPageId(input, "browser.type", true)!).type(selector, input.text);
-          return { ok: true };
+          const targetPage = page(readPageId(input, "browser.type", true)!);
+          const target = actionTarget(input);
+          if (targetPage.typeTarget && (target.selector || target.text || target.role || target.frame)) await targetPage.typeTarget(target, input.text);
+          else {
+            const selector = readSelector(input, "browser.type", true)!;
+            await targetPage.type(selector, input.text);
+          }
+          return { ok: true, ...(await pageState(targetPage)) };
+        });
+      },
+    },
+    {
+      name: "browser.fill",
+      description: "Fill a form field on the current browser page.",
+      inputSchema: { type: "object", properties: { pageId: { type: "string" }, page_id: { type: "string" }, selector: { type: "string" }, text: { type: "string" }, frame: { type: "string" } }, required: ["selector", "text"], additionalProperties: false },
+      async execute(input, context) {
+        return executePageTool("browser.fill", context, async () => {
+          const selector = readSelector(input, "browser.fill", true)!;
+          if (typeof input.text !== "string") throw new Error("browser.fill requires text");
+          const targetPage = page(readPageId(input, "browser.fill", true)!);
+          if (targetPage.fill) await targetPage.fill(selector, input.text);
+          else await targetPage.type(selector, input.text);
+          return { ok: true, ...(await pageState(targetPage)) };
+        });
+      },
+    },
+    {
+      name: "browser.hover",
+      description: "Hover a page selector, text, role, or coordinates.",
+      inputSchema: { type: "object", properties: { pageId: { type: "string" }, page_id: { type: "string" }, selector: { type: "string" }, textTarget: { type: "string" }, role: { type: "string" }, name: { type: "string" }, frame: { type: "string" }, x: { type: "number" }, y: { type: "number" } }, additionalProperties: false },
+      async execute(input, context) {
+        return executePageTool("browser.hover", context, async () => {
+          const targetPage = page(readPageId(input, "browser.hover", true)!);
+          if (!targetPage.hover) throw new Error("browser.hover is unavailable in this runtime.");
+          await targetPage.hover(actionTarget(input));
+          return { ok: true, ...(await pageState(targetPage)) };
         });
       },
     },
@@ -203,8 +261,8 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
     },
     {
       name: "browser.action",
-      description: "Perform select, scroll, wait, press, back or forward.",
-      inputSchema: { type: "object", properties: { pageId:{type:"string"}, page_id:{type:"string"}, action:{type:"string",enum:["select","scroll","wait","press","back","forward","reload"]}, selector:{type:"string"}, value:{type:"string"}, x:{type:"number"}, y:{type:"number"}, ms:{type:"number"} }, required:["action"], additionalProperties:false },
+      description: "Perform select, scroll, wait, press, hover, back, forward, reload, or dialog handling.",
+      inputSchema: { type: "object", properties: { pageId:{type:"string"}, page_id:{type:"string"}, action:{type:"string",enum:["select","scroll","wait","press","hover","back","forward","reload","dialog"]}, selector:{type:"string"}, value:{type:"string"}, x:{type:"number"}, y:{type:"number"}, ms:{type:"number"}, frame:{type:"string"} }, required:["action"], additionalProperties:false },
       async execute(input, context) {
         return executePageTool("browser.action", context, async () => {
           const p = page(readPageId(input, "browser.action", true)!);
@@ -219,11 +277,18 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
             const selector = readSelector(input, "browser.action", false) ?? "body";
             if (typeof input.value !== "string" || !input.value) throw new Error("browser.action press requires a key value");
             await p.press(selector, input.value);
+          } else if (action === "hover") {
+            if (!p.hover) throw new Error("browser.action hover is unavailable in this runtime.");
+            await p.hover(actionTarget(input));
+          } else if (action === "dialog") {
+            const choice = input.value === "accept" ? "accept" : "dismiss";
+            p.setDialogAction?.(choice, typeof input.selector === "string" ? input.selector : undefined);
           } else if (action === "back") await p.back();
           else if (action === "forward") await p.forward();
           else if (action === "reload") await p.reload();
           else throw new Error("browser.action requires a supported action");
-          return { url: await p.url() };
+          syncSessionPages();
+          return { ...(await pageState(p)), pages: [...pages.keys()] };
         });
       },
     },

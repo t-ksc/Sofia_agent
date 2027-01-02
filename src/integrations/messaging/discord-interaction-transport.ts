@@ -1,5 +1,6 @@
 import { verifyDiscordRequest } from "./platform-security.js";
 import type { DiscordTransport, VerifiedDiscordMessage } from "./discord.js";
+import { discordJsonBody, encodeDiscordMultipart, type DiscordOutboundPayload } from "./discord-multipart.js";
 
 interface DiscordInteraction {
   type?: number;
@@ -9,6 +10,8 @@ interface DiscordInteraction {
   token?: string;
   data?: {
     name?: string;
+    custom_id?: string;
+    component_type?: number;
     options?: Array<{ name?: string; type?: number; value?: unknown }>;
   };
   user?: { id?: string; username?: string; bot?: boolean };
@@ -77,36 +80,52 @@ export function createDiscordInteractionTransport(options: DiscordInteractionTra
     try { options.onError?.(event, status); } catch { /* logging must not alter transport behavior */ }
   }
 
-  async function sendInteractionMessage(interactionId: string, text: string): Promise<{ messageId: string }> {
+  async function postDiscordPayload(url: string, method: "POST" | "PATCH", payload: DiscordOutboundPayload, authorized: boolean): Promise<{ messageId: string }> {
+    if (!controller || controller.signal.aborted) throw new Error("Discord transport is stopped.");
+    const multipart = Boolean(payload.files?.length);
+    const encoded = multipart ? encodeDiscordMultipart(payload) : undefined;
+    const headers: Record<string, string> = authorized
+      ? { authorization: `Bot ${options.botToken}` }
+      : {};
+    if (encoded) headers["content-type"] = encoded.contentType;
+    else headers["content-type"] = "application/json";
+    const response = await fetchImpl(url, {
+      method,
+      headers,
+        body: encoded ? new Uint8Array(encoded.body) : discordJsonBody(payload),
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      notify("delivery_failed", response.status);
+      throw new Error("Discord message delivery failed.");
+    }
+    const result: unknown = await response.json();
+    if (!result || typeof result !== "object" || !("id" in result) || typeof result.id !== "string") {
+      throw new Error("Discord API response omitted message ID.");
+    }
+    return { messageId: result.id };
+  }
+
+  async function sendInteractionPayload(interactionId: string, payload: DiscordOutboundPayload): Promise<{ messageId: string }> {
     const pending = pendingInteractions.get(interactionId);
     if (!pending || pending.expiresAt <= Date.now()) {
       pendingInteractions.delete(interactionId);
       throw new Error("Discord interaction token expired.");
     }
-    if (!controller || controller.signal.aborted) throw new Error("Discord transport is stopped.");
     const original = !pending.originalResponded;
     const base = `https://discord.com/api/v10/webhooks/${encodeURIComponent(pending.applicationId)}/${encodeURIComponent(pending.token)}`;
     const url = original ? `${base}/messages/@original` : base;
     try {
-      const response = await fetchImpl(url, {
-        method: original ? "PATCH" : "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ content: text }),
-        signal: controller.signal,
-      });
-      if (!response.ok) {
-        notify("delivery_failed", response.status);
-        throw new Error("Discord interaction response failed.");
-      }
-      const result: unknown = await response.json();
-      if (!result || typeof result !== "object" || !("id" in result) || typeof result.id !== "string") {
-        throw new Error("Discord interaction response omitted message ID.");
-      }
+      const sent = await postDiscordPayload(url, original ? "PATCH" : "POST", payload, false);
       pending.originalResponded = true;
-      return { messageId: result.id };
+      return sent;
     } catch {
       throw new Error("Discord interaction response failed.");
     }
+  }
+
+  async function sendInteractionMessage(interactionId: string, text: string): Promise<{ messageId: string }> {
+    return sendInteractionPayload(interactionId, { content: text });
   }
 
   const transport: DiscordInteractionTransport = {
@@ -141,7 +160,7 @@ export function createDiscordInteractionTransport(options: DiscordInteractionTra
         return { status: 400, body: { error: "Invalid Discord request body." } };
       }
       if (interaction.type === 1) return { status: 200, body: { type: 1 } };
-      if (interaction.type !== 2 || !interaction.id || !interaction.channel_id) {
+      if ((interaction.type !== 2 && interaction.type !== 3) || !interaction.id || !interaction.channel_id) {
         return { status: 400, body: { error: "Unsupported Discord interaction." } };
       }
       if (!/^\d{1,24}$/.test(interaction.id) || !/^\d{1,24}$/.test(interaction.channel_id) ||
@@ -156,10 +175,6 @@ export function createDiscordInteractionTransport(options: DiscordInteractionTra
       if (pendingInteractions.size >= 5_000) {
         return { status: 503, body: { error: "Discord interaction capacity reached." } };
       }
-      const incomingCommand = interaction.data?.name;
-      if (!incomingCommand || !commandNames.includes(incomingCommand)) {
-        return { status: 200, body: { type: 4, data: { content: "Unsupported command.", flags: 64 } } };
-      }
       const author = interaction.member?.user ?? interaction.user;
       if (!author?.id || !/^\d{1,24}$/.test(author.id) || author.bot) {
         return { status: 200, body: { type: 4, data: { content: "This command is not available to bots.", flags: 64 } } };
@@ -170,25 +185,48 @@ export function createDiscordInteractionTransport(options: DiscordInteractionTra
           (allowedChannels && (!allowedChannels.length || !allowedChannels.includes(interaction.channel_id)))) {
         return { status: 200, body: { type: 4, data: { content: "You are not authorized to use Sofia in this channel.", flags: 64 } } };
       }
-      const optionName = incomingCommand === commandName ? taskOptionName : "job_id";
-      const optionValue = interaction.data?.options?.find((option) => option.name === optionName)?.value;
-      const argument = typeof optionValue === "string" ? optionValue : "";
-      const event: VerifiedDiscordMessage = {
-        signatureVerified: true,
-        id: interaction.id,
-        channelId: interaction.channel_id,
-        author: { id: author.id, ...(author.username ? { username: author.username } : {}), bot: false },
-        content: incomingCommand === commandName
-          ? (argument ? `${commandPrefix} ${argument}` : commandPrefix)
-          : (argument ? `/${incomingCommand} ${argument}` : `/${incomingCommand}`),
-        createdAt: now,
-        attachments: [],
-      };
+      let event: VerifiedDiscordMessage;
+      if (interaction.type === 3) {
+        const customId = interaction.data?.custom_id;
+        if (!customId || customId.length > 100 || /[\r\n\0]/.test(customId)) {
+          return { status: 400, body: { error: "Invalid Discord component interaction." } };
+        }
+        event = {
+          signatureVerified: true,
+          id: interaction.id,
+          channelId: interaction.channel_id,
+          author: { id: author.id, ...(author.username ? { username: author.username } : {}), bot: false },
+          content: "",
+          createdAt: now,
+          attachments: [],
+          componentCustomId: customId,
+        };
+      } else {
+        const incomingCommand = interaction.data?.name;
+        if (!incomingCommand || !commandNames.includes(incomingCommand)) {
+          return { status: 200, body: { type: 4, data: { content: "Unsupported command.", flags: 64 } } };
+        }
+        const optionName = incomingCommand === commandName ? taskOptionName : incomingCommand === "approve" || incomingCommand === "deny" ? "approval_id" : "job_id";
+        const optionValue = interaction.data?.options?.find((option) => option.name === optionName)?.value;
+        const argument = typeof optionValue === "string" ? optionValue : "";
+        event = {
+          signatureVerified: true,
+          id: interaction.id,
+          channelId: interaction.channel_id,
+          author: { id: author.id, ...(author.username ? { username: author.username } : {}), bot: false },
+          content: incomingCommand === commandName
+            ? (argument ? `${commandPrefix} ${argument}` : commandPrefix)
+            : (argument ? `/${incomingCommand} ${argument}` : `/${incomingCommand}`),
+          createdAt: now,
+          attachments: [],
+        };
+      }
       pendingInteractions.set(event.id, {
         applicationId: interaction.application_id,
         token: interaction.token,
         expiresAt: now + 14 * 60_000,
-        originalResponded: false,
+        // Type 6 already acknowledges component clicks; do not emit a fallback reply.
+        originalResponded: interaction.type === 3,
       });
       const handler = callback;
       void Promise.resolve().then(() => handler(event)).then(async () => {
@@ -213,41 +251,28 @@ export function createDiscordInteractionTransport(options: DiscordInteractionTra
         pendingInteractions.delete(event.id);
         notify("inbound_handler_failed");
       });
-      return { status: 200, body: { type: 5 } };
+      // Component clicks must be acknowledged within Discord's 3-second window.
+      return { status: 200, body: interaction.type === 3 ? { type: 6 } : { type: 5 } };
     },
-    async sendMessage(channelId, text, replyToMessageId, interactionId) {
+    async sendPayload(channelId, payload, replyToMessageId, interactionId) {
       if (!active || !controller || controller.signal.aborted) throw new Error("Discord transport is stopped.");
       if (interactionId && pendingInteractions.has(interactionId)) {
-        return sendInteractionMessage(interactionId, text);
+        return sendInteractionPayload(interactionId, payload);
       }
       if (!/^\d{1,24}$/.test(channelId)) throw new Error("Invalid Discord channel ID.");
       try {
-        const response = await fetchImpl(`https://discord.com/api/v10/channels/${channelId}/messages`, {
-          method: "POST",
-          headers: {
-            authorization: `Bot ${options.botToken}`,
-            "content-type": "application/json",
-          },
-          body: JSON.stringify({
-            content: text,
-            ...(replyToMessageId && /^\d{1,24}$/.test(replyToMessageId)
-              ? { message_reference: { message_id: replyToMessageId, fail_if_not_exists: false } }
-              : {}),
-          }),
-          signal: controller.signal,
-        });
-        if (!response.ok) {
-          notify("delivery_failed", response.status);
-          throw new Error("Discord message delivery failed.");
-        }
-        const result: unknown = await response.json();
-        if (!result || typeof result !== "object" || !("id" in result) || typeof result.id !== "string") {
-          throw new Error("Discord API response omitted message ID.");
-        }
-        return { messageId: result.id };
+        return await postDiscordPayload(
+          `https://discord.com/api/v10/channels/${channelId}/messages`,
+          "POST",
+          { ...payload, ...(replyToMessageId ? { replyToMessageId } : {}) },
+          true,
+        );
       } catch {
         throw new Error("Discord message delivery failed.");
       }
+    },
+    async sendMessage(channelId, text, replyToMessageId, interactionId) {
+      return transport.sendPayload!(channelId, { content: text }, replyToMessageId, interactionId);
     },
     async stop() {
       active = false;

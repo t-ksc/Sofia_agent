@@ -11,6 +11,7 @@ import type { SecurityAuditSink } from "../security/audit.js";
 import { SecurityController } from "../security/controller.js";
 import type { ToolGateway, ToolExecutionContext, ToolResult, WorkspaceSnapshot, WorkspaceCheckpoint, ToolCall } from "./types.js";
 import { RuntimeCheckpointManager, type CheckpointManager } from "./checkpoint.js";
+import { browserScreenshotStore, redactScreenshotPayload } from "../browser/screenshot-store.js";
 
 function digest(value:string){return createHash("sha256").update(value).digest("hex");}
 function deepFreeze<T>(value:T):T {
@@ -139,6 +140,10 @@ export class RegistryToolGateway implements ToolGateway {
       let data:unknown;
       executionStarted = true;
       data=await registeredTool.execute(input,{runtime:this.dependencies.runtime,signal:boundSignal.signal});
+      if (call.tool === "browser.screenshot" || canonicalName === "browser.screenshot") {
+        const captured = browserScreenshotStore.captureFromToolResult(context.runId, context.principalId, data);
+        data = captured ?? redactScreenshotPayload(data);
+      }
       const safeData = redactSecrets(data);
       await this.audit?.record({id:randomUUID(),at:new Date().toISOString(),runId:context.runId,principalId:context.principalId,toolName:call.tool,actionHash:assessment.actionHash,risk:assessment.risk,decision:"completed",input:redactSecrets(input),result:safeData});
       return{ok:true,outcome:"completed",data:safeData,evidenceId};

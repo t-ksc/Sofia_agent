@@ -1,6 +1,7 @@
 import type { AgentResult } from "../agent/types.js";
 import type { RunRecordStore } from "./run-record-store.js";
 import type { DiscordInteractionTransport } from "../integrations/messaging/discord-interaction-transport.js";
+import type { ChatApprovalBroker } from "../integrations/messaging/chat-approval.js";
 
 export interface AgentRunInput {
   task: string;
@@ -62,4 +63,5 @@ export interface SofiaApiConfig {
     path?: string;
     maxBodyBytes?: number;
   };
+  chatApprovals?: ChatApprovalBroker;
 }

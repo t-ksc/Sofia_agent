@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Register Sofia /run, /status, /cancel, and /resume commands in one Discord guild.
+ * Register Sofia /run, /status, /cancel, /resume, /approve, and /deny commands in one Discord guild.
  * Required environment variables: DISCORD_APPLICATION_ID, DISCORD_GUILD_ID,
  * DISCORD_BOT_TOKEN. This deliberately uses the single-command endpoint (POST),
  * never the bulk-overwrite endpoint, so other guild commands are preserved.
@@ -67,6 +67,28 @@ const commands = [
       type: 3,
       required: true,
       max_length: 64,
+    }],
+  },
+  {
+    name: "approve",
+    description: "Approve a pending Sofia browser action",
+    options: [{
+      name: "approval_id",
+      description: "Approval ID from Sofia's prompt",
+      type: 3,
+      required: true,
+      max_length: 32,
+    }],
+  },
+  {
+    name: "deny",
+    description: "Deny a pending Sofia browser action",
+    options: [{
+      name: "approval_id",
+      description: "Approval ID from Sofia's prompt",
+      type: 3,
+      required: true,
+      max_length: 32,
     }],
   },
 ];

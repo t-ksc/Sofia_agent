@@ -11,10 +11,18 @@ export interface TelegramUpdate {
     from?: { id: number | string; username?: string; first_name?: string };
     document?: { file_id: string; file_name?: string; mime_type?: string; file_size?: number };
   };
+  callback_query?: {
+    id: string;
+    data?: string;
+    from?: { id: number | string; username?: string };
+    message?: { message_id: number; chat: { id: number | string } };
+  };
 }
 export interface TelegramTransport {
   start(signal: AbortSignal, onUpdate: (update: TelegramUpdate) => Promise<void>): Promise<void>;
-  sendMessage(chatId: string, text: string, replyToMessageId?: string): Promise<{ messageId: string }>;
+  sendMessage(chatId: string, text: string, replyToMessageId?: string, replyMarkup?: unknown): Promise<{ messageId: string }>;
+  sendPhoto?(chatId: string, caption: string, bytes: Uint8Array, filename: string): Promise<{ messageId: string }>;
+  answerCallbackQuery?(callbackQueryId: string, text?: string): Promise<void>;
   stop(): Promise<void>;
 }
 /** Adapter mapping already-authenticated Telegram updates to the shared gateway contract. */
