@@ -74,7 +74,8 @@ export function parseComputerAction(value: unknown): ComputerAction | undefined 
   if (record.type === "tab_switch") {
     const index = finiteNumber(record.index);
     if (index === undefined || !Number.isInteger(index) || index < 0 || index > 49) return undefined;
-    return { type: "tab_switch", index };\n  }\n  if (record.type === "tab_close") {
+    return { type: "tab_switch", index };
+  }\n  if (record.type === "tab_close") {
     const index = finiteNumber(record.index);
     if (index !== undefined && (!Number.isInteger(index) || index < 0 || index > 49)) return undefined;
     return { type: "tab_close", ...(index !== undefined ? { index } : {}) };
