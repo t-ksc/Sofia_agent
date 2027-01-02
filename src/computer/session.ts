@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { firstObviousAction } from "./actions.js";
 import { executeActionBatch } from "./batch.js";
 import type { ComputerUseConfig } from "./config.js";
@@ -41,6 +41,7 @@ export class LiveComputerSession {
   lastMessage = "";
   liveViewUrl: string | undefined;
   private readonly steering: string[] = [];
+  private readonly recoveryEvents: NonNullable<LiveComputerSessionInfo["recoveryEvents"]> = [];
   private lastFrame: ComputerFrame | undefined;
   private lastTree: string | undefined;
   private abort = new AbortController();
@@ -63,6 +64,7 @@ export class LiveComputerSession {
       status: this.status,
       ...(this.liveViewUrl ? { liveViewUrl: this.liveViewUrl } : {}),
       metrics: this.metrics.snapshot(),
+      ...(this.recoveryEvents.length ? { recoveryEvents: [...this.recoveryEvents] } : {}),
       ...(this.lastMessage ? { lastMessage: this.lastMessage } : {}),
     };
   }
@@ -145,6 +147,7 @@ export class LiveComputerSession {
 
       let consecutiveEmptyPlans = 0;
       let consecutivePlannerFailures = 0;
+      let recoveryAttempts = 0;
       const repeatedActionFailures = new Map<string, number>();
       while (!this.abort.signal.aborted && this.metrics.steps < this.options.config.maxSteps) {
         await this.waitIfPaused();
@@ -187,8 +190,11 @@ export class LiveComputerSession {
             : /timeout|network|fetch|provider|rate.?limit/i.test(message)
               ? "transient_model_failure"
               : "planner_failure";
+          recoveryAttempts += 1;
+          const stopped = consecutivePlannerFailures >= 2 || recoveryAttempts > 8;
+          this.recordRecovery({ category, actionFingerprint: "planner", evidenceFingerprint: this.evidenceFingerprint(observation), strategy: "fresh_observation_and_bounded_replan", outcome: stopped ? "stopped" : "replanned" });
           this.lastMessage = "Sofia กำลังวิเคราะห์ข้อผิดพลาดของโมเดลและขอแผนใหม่ค่ะ";
-          if (consecutivePlannerFailures >= 2) {
+          if (stopped) {
             this.status = "failed";
             this.lastMessage = "Sofia ขอแผนใหม่แล้วแต่โมเดลยังล้มเหลวซ้ำ จึงหยุดอย่างปลอดภัยค่ะ: " + message.slice(0, 500);
             break;
@@ -234,7 +240,8 @@ export class LiveComputerSession {
         this.metrics.steps += executed.results.length;
         const failedAction = executed.results.find((item) => !item.ok || !item.verified);
         if (failedAction) {
-          const actionKey = JSON.stringify(failedAction.action);
+          recoveryAttempts += 1;
+          const actionKey = createHash("sha256").update(JSON.stringify(failedAction.action)).digest("hex");
           const attempts = (repeatedActionFailures.get(actionKey) ?? 0) + 1;
           repeatedActionFailures.set(actionKey, attempts);
           const detail = failedAction.detail.slice(0, 800);
@@ -245,11 +252,13 @@ export class LiveComputerSession {
               : /permission|denied|approval|captcha|bot/i.test(detail)
                 ? "permission_or_safety_boundary"
                 : "action_or_verification_failure";
+          const stopped = attempts >= 3 || recoveryAttempts > 8;
+          this.recordRecovery({ category: kind, actionFingerprint: actionKey.slice(0, 16), evidenceFingerprint: this.evidenceFingerprint(observation), strategy: kind === "stale_or_missing_element" ? "refresh_dom_and_relocate_target" : kind === "page_transition_or_timeout" ? "wait_then_reobserve" : kind === "permission_or_safety_boundary" ? "stop_at_safety_boundary" : "reobserve_and_choose_alternative", outcome: stopped ? "stopped" : "replanned" });
           this.steering.push(
             "RECOVERY: The previous action failed (" + kind + ", attempt " + attempts + "): " + detail +
             ". Do not repeat the same action blindly. Take a fresh screenshot and DOM observation, identify the intended control again, prefer a unique visible role/name or stable selector, and choose a different recovery action. If the state may already have changed, verify it before acting. If the failure is permission/safety related, stop rather than bypassing it."
           );
-          if (attempts >= 3) {
+          if (stopped) {
             this.status = "failed";
             this.lastMessage = "Sofia พบความล้มเหลวซ้ำกับการกระทำเดิม 3 ครั้ง จึงหยุดเพื่อป้องกันการคลิกผิดหรือทำซ้ำค่ะ";
             break;
@@ -280,6 +289,29 @@ export class LiveComputerSession {
       this.metrics.log();
       await this.options.onStatus?.(this);
     }
+  }
+
+  private evidenceFingerprint(observation: ComputerObservation): string {
+    // Hash evidence rather than retaining page text, URLs, or user-entered values.
+    return createHash("sha256")
+      .update((observation.title ?? "") + "\n" + observation.tree)
+      .digest("hex")
+      .slice(0, 16);
+  }
+
+  private recordRecovery(event: {
+    category: string;
+    actionFingerprint: string;
+    evidenceFingerprint: string;
+    strategy: string;
+    outcome: "replanned" | "stopped";
+  }): void {
+    this.recoveryEvents.push({
+      ...event,
+      at: new Date().toISOString(),
+      attempt: this.recoveryEvents.length + 1,
+    });
+    if (this.recoveryEvents.length > 24) this.recoveryEvents.splice(0, this.recoveryEvents.length - 24);
   }
 
   private approvalFn() {
