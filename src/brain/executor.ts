@@ -1741,9 +1741,10 @@ export class SofiaBrain {
 
       if (!understanding || !currentPlan) throw new Stop("Run state is incomplete");
 
-      // Browser sessions are disposed after each Brain.run. On resume, recreate
-      // the session before reconciliation observes an in-flight page action;
-      // otherwise browser.observe targets a stale pageId and recovery deadlocks.
+      // Browser sessions are process-local and are disposed when a Brain.run ends.
+      // Recreate a page from the last durable browser observation BEFORE reconciling
+      // in-flight actions; otherwise browser.observe sees a stale pageId and cannot
+      // establish whether the previous click/type/navigation took effect.
       if (resumed) {
         const remainingBrowserPageWork = currentPlan.steps.some((step) =>
           step.call.tool.startsWith("browser.") &&
@@ -1751,11 +1752,50 @@ export class SofiaBrain {
           !completedStepIds.has(step.id),
         );
         if (remainingBrowserPageWork) {
+          const lastBrowserObservation = [...this.observations].reverse().find((item) =>
+            item.ok && item.tool.startsWith("browser.") && item.tool !== "browser.screenshot",
+          );
+          const observedUrl = lastBrowserObservation?.preview.match(/"url"\s*:\s*"((?:https?:\\/\\/)[^"]+)"/)?.[1];
+          const hasBrowserSetup = currentPlan.steps.some((step) => isBrowserSessionSetupCall(step.call.tool));
+          if (observedUrl && !hasBrowserSetup) {
+            // The browser.open result becomes the fresh active page. Old pageIds
+            // intentionally resolve to that active page through browser tools'
+            // stale-page fallback; no old click/type action is replayed here.
+            const restored = await this.io(() => this.dependencies.tools.execute(
+              { tool: "browser.open", input: { url: observedUrl } },
+              {
+                runId: this.runId,
+                ...(input.principalId ? { principalId: input.principalId } : {}),
+                signal: this.signal,
+                requireApproval: false,
+                notifyApproval: () => {},
+              },
+            ));
+            if (restored.ok && restored.evidenceId) {
+              const rendered = preview(restored.data);
+              const fenced = fenceUntrustedOutput("browser.open.resume", rendered.text);
+              this.observations.push({
+                stepId: "browser-session-restored",
+                tool: "browser.open",
+                ok: true,
+                evidenceId: restored.evidenceId,
+                preview: fenced.text,
+                truncated: rendered.truncated,
+                ...(fenced.suspicious ? { suspicious: true } : {}),
+              });
+              this.evidenceIndex.push(restored.evidenceId);
+            } else {
+              throw new Stop("Browser session could not be restored from the last durable page observation.");
+            }
+          }
+          // A planned browser.open/setup node must run again after process restart.
+          // Its new pageId is then available to downstream steps through step outputs.
           for (const step of currentPlan.steps) {
             if (isBrowserSessionSetupCall(step.call.tool) && completedStepIds.has(step.id)) {
               completedStepIds.delete(step.id);
             }
           }
+          await checkpointState(currentPlan);
         }
       }
 
