@@ -60,6 +60,12 @@ function validateAgent(agent: ArmyAgentDefinition, limits: ArmyLimits): ArmyAgen
   }
   const labels = agent.capabilityLabels.map((label) => requiredText(label, "Capability label", 80));
   if (new Set(labels).size !== labels.length) throw new ArmyValidationError("Agent capability labels must be unique.");
+  if (agent.dependsOnAgentIds !== undefined) {
+    if (!Array.isArray(agent.dependsOnAgentIds) || agent.dependsOnAgentIds.length > limits.maxAgentsPerArmy) {
+      throw new ArmyValidationError("Agent dependencies exceed the configured limit.");
+    }
+    for (const dependencyId of agent.dependsOnAgentIds) requiredText(dependencyId, "Agent dependency ID", 128);
+  }
   if (agent.modelRouteId !== undefined) requiredText(agent.modelRouteId, "Model route ID", 128);
   return {
     id, role, name, objective, capabilityLabels: labels,
