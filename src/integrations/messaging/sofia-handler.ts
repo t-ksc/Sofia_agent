@@ -40,7 +40,7 @@ export function createMessagingAccessCheck(policy: ChatAccessPolicy) {
  * By default ordinary text is treated as a natural-language task, while slash
  * commands other than the configured run command are ignored. Authorization,
  * deduplication, and task-length validation remain in the existing dispatcher.
- * Attachments alone never trigger execution.
+ * Attachment-only messages start a run so Sofia can read images, PDFs, and text files.
  *
  * Do not also pass this same deduplicator to createMessagingGateway, because the
  * existing command handler claims the provider/channel/message key itself.
@@ -66,10 +66,13 @@ export function createSofiaMessagingHandler(options: SofiaMessagingHandlerOption
     // adapter/platform instead of accidentally treating them as agent tasks.
     if (!isRunCommand && text.startsWith("/")) return;
     if (!isRunCommand && !naturalLanguageEnabled) return;
-    // Do not trigger an empty run for attachment-only messages.
-    if (!text) return;
+    const hasAttachments = (message.attachments ?? []).length > 0;
+    // Image-only or file-only messages still start a run so Sofia can read them.
+    if (!text && !hasAttachments) return;
 
-    const task = isRunCommand ? text.slice(prefix.length).trim() : text;
+    const task = isRunCommand
+      ? (text.slice(prefix.length).trim() || (hasAttachments ? "Look at the attached image or file and answer from what it contains." : ""))
+      : (text || (hasAttachments ? "Look at the attached image or file and answer from what it contains." : ""));
     const result = await handleCommand({
       platform: message.platform,
       messageId: message.messageId,
@@ -77,6 +80,7 @@ export function createSofiaMessagingHandler(options: SofiaMessagingHandlerOption
       conversationId: message.identity.conversationId,
       command: "run",
       task,
+      ...(hasAttachments ? { attachments: message.attachments } : {}),
     });
     switch (result.status) {
       case "accepted":

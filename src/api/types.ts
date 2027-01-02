@@ -23,6 +23,8 @@ export interface AgentRunInput {
     probe: { tool: string; input: Record<string, unknown> };
   }>;
   priority?: "normal" | "high";
+  /** Image URLs or base64 payloads for vision-capable chat understanding. */
+  images?: Array<{ url?: string; base64?: string; mediaType?: string; filename?: string }>;
 }
 
 export type AgentRunStatus = "queued" | "running" | "completed" | "failed" | "cancelled";

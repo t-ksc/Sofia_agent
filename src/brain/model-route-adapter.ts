@@ -10,11 +10,28 @@ import { MeteredProviderError, type InternalRoute, type PackedPrompt, type Prepa
  * When no owner output cap is configured, usage above the reservation is
  * settled and logged rather than treated as a hard failure.
  */
+const IMAGE_TOKEN_ESTIMATE = 1_200;
+
+function stripImagePayloads(value: unknown, images: { count: number }): unknown {
+  if (Array.isArray(value)) return value.map((item) => stripImagePayloads(item, images));
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    if (typeof record.base64 === "string" && typeof record.mediaType === "string") {
+      images.count += 1;
+      return { mediaType: record.mediaType, base64: "[image]" };
+    }
+    return Object.fromEntries(Object.entries(record).map(([key, item]) => [key, stripImagePayloads(item, images)]));
+  }
+  return value;
+}
+
 export function estimatePromptTokensUpperBound(value: unknown): number {
-  const characters = Array.from(JSON.stringify(value));
+  const images = { count: 0 };
+  const sanitized = stripImagePayloads(value, images);
+  const characters = Array.from(JSON.stringify(sanitized));
   const nonAscii = characters.filter((character) => character.codePointAt(0)! > 0x7f).length;
   const ascii = characters.length - nonAscii;
-  return Math.ceil(ascii / 3) + nonAscii;
+  return Math.ceil(ascii / 3) + nonAscii + images.count * IMAGE_TOKEN_ESTIMATE;
 }
 
 function taskKindForPhase(phase: string): TaskKind {

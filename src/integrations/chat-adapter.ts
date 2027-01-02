@@ -23,6 +23,7 @@ export interface VerifiedChatCommand {
   command: string;
   /** User-requested task text. */
   task: string;
+  attachments?: import("./messaging/types.js").MessagingAttachment[];
 }
 
 export interface ChatRunStarter {
@@ -30,6 +31,8 @@ export interface ChatRunStarter {
     task: string;
     context?: string;
     sessionId?: string;
+    images?: Array<{ mediaType: "image/png" | "image/jpeg" | "image/webp"; base64: string }>;
+    attachments?: import("./messaging/types.js").MessagingAttachment[];
   }, signal?: AbortSignal, options?: { idempotencyKey?: string }): Promise<{ id: string; status: string; error?: string }>;
 }
 
@@ -101,6 +104,7 @@ export function createChatCommandHandler(options: ChatCommandHandlerOptions) {
         task,
         sessionId,
         context: `Origin: ${command.platform} chat integration. Conversation ID: ${command.conversationId}.`,
+        ...(command.attachments?.length ? { attachments: command.attachments } : {}),
       }, undefined, { idempotencyKey });
       return { status: "accepted", runId: run.id, runStatus: run.status };
     } catch (error) {

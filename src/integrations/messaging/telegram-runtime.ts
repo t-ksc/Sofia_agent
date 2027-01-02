@@ -14,6 +14,9 @@ import { createTelegramApprovalAdapter } from "./telegram-approval-adapter.js";
 import { browserScreenshotStore } from "../../browser/screenshot-store.js";
 import type { ConversationMemoryService } from "../../memory/service.js";
 import { chatConversationSessionId } from "../../memory/conversation-key.js";
+import { appendMediaContext, defaultImageTask, ingestMessagingAttachments } from "../../media/ingest.js";
+import { telegramMessageAttachments, telegramMessageText } from "./telegram.js";
+import type { ChatRunStarter } from "../chat-adapter.js";
 
 export interface TelegramMessagingRuntime {
   start(): Promise<void>;
@@ -172,7 +175,7 @@ export function createTelegramMessagingRuntime(
         [...allowedUsers][0] !== [...allowedChats][0] || [...allowedChats][0]?.startsWith("-")) {
       throw new Error("Telegram owner-only mode requires exactly one matching private user and chat ID.");
     }
-    const client = new SofiaClient({ apiKey, baseUrl });
+    const apiClient = new SofiaClient({ apiKey, baseUrl });
     const apiPrincipalId = createHash("sha256").update(apiKey).digest("hex").slice(0, 32);
     const ownerUserId = [...allowedUsers][0]!;
     const ownerChatId = [...allowedChats][0]!;
@@ -188,6 +191,33 @@ export function createTelegramMessagingRuntime(
     const dedupeDirectory = path.resolve(env.SOFIA_CHAT_DEDUPE_DIR ?? path.join(workspace, ".sofia", "chat-dedupe"));
     const deduplicator = new FileChatMessageDeduplicator(dedupeDirectory);
     let gateway: MessagingGateway | undefined;
+    const telegramTransport = createTelegramHttpTransport({
+      token,
+      onError: (event, status, failureKind) => onWarning(
+        "Telegram transport " + event +
+        (failureKind ? " [" + failureKind + "]" : "") +
+        (typeof status === "number" ? " (HTTP " + status + ")" : "") + ".",
+      ),
+    });
+    const client: ChatRunStarter & { waitForRun: SofiaClient["waitForRun"] } = {
+      waitForRun: (id, options) => apiClient.waitForRun(id, options),
+      async start(input, signal, options) {
+        const media = await ingestMessagingAttachments(input.attachments ?? [], {
+          resolveBytes: async (attachment) => {
+            if (!telegramTransport.downloadFile) return undefined;
+            return Buffer.from(await telegramTransport.downloadFile(attachment.id));
+          },
+        });
+        const task = defaultImageTask(input.task, media) || input.task;
+        const context = appendMediaContext(input.context, media);
+        return apiClient.start({
+          task,
+          ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+          ...(context ? { context } : {}),
+          ...(media.images.length ? { images: media.images } : {}),
+        }, signal, options);
+      },
+    };
     const handler = createSofiaMessagingHandler({
       client, accessPolicy, deduplicator, commandPrefix: "/run",
       onAccepted: ({ runId, runStatus, message }) => {
@@ -232,14 +262,6 @@ export function createTelegramMessagingRuntime(
         });
       },
     });
-    const telegramTransport = createTelegramHttpTransport({
-      token,
-      onError: (event, status, failureKind) => onWarning(
-        "Telegram transport " + event +
-        (failureKind ? " [" + failureKind + "]" : "") +
-        (typeof status === "number" ? " (HTTP " + status + ")" : "") + ".",
-      ),
-    });
     if (approvals) approvals.registerAdapter(createTelegramApprovalAdapter(telegramTransport));
     const adapter = createTelegramAdapter(telegramTransport);
     const originalStart = adapter.start.bind(adapter);
@@ -268,8 +290,10 @@ export function createTelegramMessagingRuntime(
           return;
         }
         const msg = update.message;
+        const attachments = msg ? telegramMessageAttachments(msg) : [];
+        const text = msg ? telegramMessageText(msg) : "";
         if (!msg || !Number.isSafeInteger(update.update_id) || !Number.isSafeInteger(msg.message_id) ||
-            !msg.from || !msg.chat || (!msg.text && !msg.document)) return;
+            !msg.from || !msg.chat || (!text && attachments.length === 0)) return;
         const inbound = {
           platform: "telegram" as const,
           messageId: String(msg.message_id),
@@ -279,8 +303,8 @@ export function createTelegramMessagingRuntime(
             channelId: String(msg.chat.id),
             conversationId: String(msg.chat.id),
           },
-          text: msg.text ?? "",
-          attachments: [],
+          text,
+          attachments,
           receivedAt: msg.date * 1000,
         };
         await onMessage(inbound);

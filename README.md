@@ -144,7 +144,7 @@ Sofia has a shared messaging gateway with Telegram and Discord adapters. These a
 
 - **Telegram:** Bot API long polling, allowlisted user/chat IDs, bounded message delivery, run-completion reporting, and deduplication.
 - **Discord:** Signed interaction verification, deferred interaction responses, allowlisted users/channels, and durable job commands.
-- **Natural-language chat:** Ordinary text messages are treated as tasks by the shared Sofia messaging handler by default, so users do not need to prefix every request with `/run`. The explicit `/run <task>` command remains supported. Other slash commands are ignored by the task dispatcher, and attachment-only messages do not start runs.
+- **Natural-language chat:** Ordinary text messages are treated as tasks by the shared Sofia messaging handler by default, so users do not need to prefix every request with `/run`. The explicit `/run <task>` command remains supported. Other slash commands are ignored by the task dispatcher. Image, PDF, and text attachments start a run so Sofia can read them with the vision route.
 - **Safety:** Integrations are opt-in. Configure explicit user and conversation allowlists, keep tokens/API keys server-side, expose Discord interactions over HTTPS, and use shared Redis-backed rate limiting/deduplication before multi-replica operation.
 
 The adapter and transport foundations are implemented, but this does not mean a bot is already configured or live in a server. A real provider-side smoke test is still required for each deployment. Start with a test environment and follow [Messaging Gateway configuration and acceptance checks](docs/MESSAGING_GATEWAY.md).

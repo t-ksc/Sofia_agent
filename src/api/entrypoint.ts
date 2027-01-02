@@ -184,6 +184,7 @@ const server = createSofiaApi(deps, {
   allowedOrigins: (process.env.SOFIA_ALLOWED_ORIGINS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
   runStore: new FileRunRecordStore(runStoreDirectory),
   usageStorePath: path.join(workspace, ".sofia", "api-usage.json"),
+  maxBodyBytes: 28_000_000,
   ...(discordTransport ? { discordInteractionRoute: { transport: discordTransport } } : {}),
   chatApprovals,
 });

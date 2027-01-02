@@ -45,6 +45,14 @@ test("Discord Gateway identifies with minimum guild/message-content intents and 
   } });
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(received, [{ id: "123456789", content: "สวัสดี Sofia" }]);
+  socket.server({ op: 0, t: "MESSAGE_CREATE", s: 3, d: {
+    id: "123456790", channel_id: "222222222", guild_id: "333333333",
+    author: { id: "444444444", username: "member", bot: false },
+    content: "", timestamp: "2026-11-07T10:00:01.000Z",
+    attachments: [{ id: "att-1", filename: "cat.png", content_type: "image/png", size: 12, url: "https://cdn.discordapp.com/attachments/1/2/cat.png" }],
+  } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(received.length, 2);
   controller.abort();
   await transport.stop();
 });

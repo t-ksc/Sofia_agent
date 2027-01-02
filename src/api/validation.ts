@@ -7,6 +7,19 @@ export function validateAgentRunInput(value: unknown): { valid: true; input: Age
   const input = value as Record<string, unknown>;
   if (typeof input.task !== "string" || !input.task.trim()) return { valid: false, error: "task_required" };
   if (input.task.length > 100_000) return { valid: false, error: "task_too_long" };
+  if (input.images !== undefined) {
+    if (!Array.isArray(input.images) || input.images.length > 4) return { valid: false, error: "invalid_images" };
+    for (const image of input.images) {
+      if (image === null || typeof image !== "object" || Array.isArray(image)) return { valid: false, error: "invalid_images" };
+      const item = image as Record<string, unknown>;
+      const hasUrl = typeof item.url === "string" && item.url.trim().length > 0 && item.url.length <= 2_048;
+      const hasBase64 = typeof item.base64 === "string" && item.base64.trim().length > 0 && item.base64.length <= 28_000_000;
+      if (!hasUrl && !hasBase64) return { valid: false, error: "invalid_images" };
+      if (item.mediaType !== undefined && (typeof item.mediaType !== "string" || item.mediaType.length > 64)) {
+        return { valid: false, error: "invalid_images" };
+      }
+    }
+  }
   if (input.context !== undefined && typeof input.context !== "string" && (input.context === null || typeof input.context !== "object" || Array.isArray(input.context))) {
     return { valid: false, error: "invalid_context" };
   }

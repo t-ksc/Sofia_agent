@@ -52,6 +52,14 @@ test("API run validation accepts configured model route IDs and automatic routin
   assert.equal(validateAgentRunInput({ task: "inspect", modelRouteId: "auto" }).valid, true);
 });
 
+test("API run validation accepts image URLs and base64 payloads", () => {
+  assert.equal(validateAgentRunInput({
+    task: "what is this?",
+    images: [{ url: "https://example.com/cat.png" }, { base64: "aaaa", mediaType: "image/png" }],
+  }).valid, true);
+  assert.equal(validateAgentRunInput({ task: "x", images: [{}] }).valid, false);
+});
+
 test("API run validation rejects malformed model route selectors", () => {
   assert.deepEqual(validateAgentRunInput({ task: "inspect", modelRouteId: "../secret" }), {
     valid: false,

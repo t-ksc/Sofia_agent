@@ -1,5 +1,6 @@
 import type { DiscordTransport, VerifiedDiscordMessage } from "./discord.js";
 import { discordJsonBody, encodeDiscordMultipart, type DiscordOutboundPayload } from "./discord-multipart.js";
+import { collectDiscordMessageAttachments } from "../../media/discord-attachments.js";
 
 interface DiscordGatewayPayload {
   op?: number;
@@ -185,24 +186,21 @@ export function createDiscordGatewayTransport(options: DiscordGatewayTransportOp
         const data = payload.d;
         const author = data?.author;
         if (!data?.guild_id || !data?.id || !data?.channel_id || !author?.id ||
-            author.bot === true || data.webhook_id || author.id === botUserId ||
-            typeof data.content !== "string") return;
-        const attachments = Array.isArray(data.attachments) ? data.attachments.slice(0, 10).flatMap((item: any) => {
-          if (!item || typeof item.id !== "string") return [];
-          return [{
-            id: item.id,
-            ...(typeof item.filename === "string" ? { filename: item.filename.slice(0, 255) } : {}),
-            ...(typeof item.content_type === "string" ? { contentType: item.content_type.slice(0, 128) } : {}),
-            ...(typeof item.size === "number" && Number.isFinite(item.size) ? { sizeBytes: item.size } : {}),
-            ...(typeof item.url === "string" && item.url.startsWith("https://cdn.discordapp.com/") ? { url: item.url } : {}),
-          }];
-        }) : [];
+            author.bot === true || data.webhook_id || author.id === botUserId) return;
+        const content = typeof data.content === "string" ? data.content : "";
+        const attachments = collectDiscordMessageAttachments({
+          id: data.id,
+          attachments: data.attachments,
+          embeds: data.embeds,
+          referenced_message: data.referenced_message,
+        });
+        if (!content && attachments.length === 0) return;
         const message: VerifiedDiscordMessage = {
           signatureVerified: true,
           id: String(data.id),
           channelId: String(data.channel_id),
           author: { id: String(author.id), ...(typeof author.username === "string" ? { username: author.username.slice(0, 128) } : {}), bot: false },
-          content: data.content.slice(0, 20_000),
+          content: content.slice(0, 20_000),
           createdAt: typeof data.timestamp === "string" ? Date.parse(data.timestamp) || Date.now() : Date.now(),
           attachments,
         };
