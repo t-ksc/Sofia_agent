@@ -849,7 +849,12 @@ export class SofiaBrain {
         const confirmed = await this.confirmBrowserNavigation({ ...step, call }, principalId);
         if (confirmed) result = confirmed;
       }
-      if (result && !result.ok && (call.tool === "browser.click" || call.tool === "browser.search" || isSearchSubmitBrowserCall(call.tool, call.input))) {
+      if (result && !result.ok && (
+        call.tool === "browser.click" ||
+        call.tool === "browser.action" ||
+        call.tool === "browser.search" ||
+        isSearchSubmitBrowserCall(call.tool, call.input)
+      )) {
         const confirmed = await this.confirmBrowserActionAfterTimeout(
           { ...step, call },
           principalId,
