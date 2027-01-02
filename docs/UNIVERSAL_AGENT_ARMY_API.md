@@ -4,7 +4,7 @@ The Army API is an additive management layer over the existing Sofia API. It doe
 
 ## Enable access
 
-Grant the API key these scopes explicitly in `SOFIA_API_SCOPES` (the default API scopes do not include Army access):
+The default API key scopes include Army read/write/execute access. Set `SOFIA_API_SCOPES` explicitly when you need to restrict those permissions:
 
 - `army:read` — list and read the caller's armies.
 - `army:write` — create, update, and archive the caller's armies.
