@@ -188,6 +188,7 @@ export class LiveComputerSession {
       let consecutiveEmptyPlans = 0;
       let consecutivePlannerFailures = 0;
       let recoveryAttempts = 0;
+      let goalVerificationPending = false;
       const repeatedActionFailures = new Map<string, number>();
       while (!this.abort.signal.aborted && this.metrics.steps < this.options.config.maxSteps) {
         await this.waitIfPaused();
@@ -258,9 +259,25 @@ export class LiveComputerSession {
 
         if (plan.actions.length === 0) {
           if (plan.done) {
-            this.status = "completed";
-            break;
+            if (goalVerificationPending) {
+              this.recordRecovery({
+                category: "goal_verification",
+                actionFingerprint: "task-goal",
+                evidenceFingerprint: this.evidenceFingerprint(observation),
+                strategy: "fresh_observation_matches_task",
+                outcome: "verified",
+              });
+              this.status = "completed";
+              this.lastMessage = plan.say || "ตรวจสอบสถานะล่าสุดแล้ว และยืนยันว่าเป้าหมายสำเร็จค่ะ";
+              break;
+            }
+            goalVerificationPending = true;
+            this.steering.push(
+              "GOAL VERIFICATION REQUIRED: The previous plan claimed the task was done. Independently inspect this fresh screenshot, URL, and DOM against the user's original task. If every requested outcome is visibly satisfied, return { actions: [], done: true }. If not, return the smallest safe corrective action plan and do not claim completion."
+            );
+            continue;
           }
+          goalVerificationPending = false;
           consecutiveEmptyPlans += 1;
           if (consecutiveEmptyPlans >= 3) {
             this.status = "failed";
@@ -270,6 +287,8 @@ export class LiveComputerSession {
           continue;
         }
         consecutiveEmptyPlans = 0;
+        // A corrective action invalidates any earlier completion claim.
+        goalVerificationPending = false;
 
         const batch = plan.actions.slice(0, this.options.config.batchSize);
         const executed = await executeActionBatch(this.options.surface, batch, observation.tree + "\n" + this.options.task, {
@@ -317,8 +336,10 @@ export class LiveComputerSession {
         }
         if (executed.unexpected) this.metrics.unexpectedStates += 1;
         if (plan.done && !executed.unexpected) {
-          this.status = "completed";
-          break;
+          goalVerificationPending = true;
+          this.steering.push(
+            "GOAL VERIFICATION REQUIRED: Actions have finished, but completion is not yet confirmed. Re-observe the page on the next turn and compare the actual state with the user's original goal. Only return done after the requested outcome is evidenced; otherwise plan a minimal correction."
+          );
         }
       }
       if (this.status === "running") this.status = "completed";
