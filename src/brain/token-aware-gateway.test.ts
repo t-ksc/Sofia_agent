@@ -494,6 +494,45 @@ test("gateway keeps a normal complete response on the first call", async () => {
   assert.equal(calls, 1);
 });
 
+test("fast conversational phases learn provider latency and prefer the faster eligible route", async () => {
+  const budget = makeBudget();
+  const calls: string[] = [];
+  const slow = {
+    ...route(async () => ({ value: { route: "slow" }, usage: { inputTokens: 4, outputTokens: 2 }, finishReason: "complete" as const })),
+    id: "slow",
+    prepare() {
+      return {
+        inputTokensUpperBound: 13,
+        invoke: async () => {
+          calls.push("slow");
+          await new Promise((resolve) => setTimeout(resolve, 120));
+          return { value: { route: "slow" }, usage: { inputTokens: 4, outputTokens: 2 }, finishReason: "complete" as const };
+        },
+      };
+    },
+  };
+  const fast = {
+    ...route(async () => ({ value: { route: "fast" }, usage: { inputTokens: 4, outputTokens: 2 }, finishReason: "complete" as const })),
+    id: "fast",
+    prepare() {
+      return {
+        inputTokensUpperBound: 13,
+        invoke: async () => {
+          calls.push("fast");
+          return { value: { route: "fast" }, usage: { inputTokens: 4, outputTokens: 2 }, finishReason: "complete" as const };
+        },
+      };
+    },
+  };
+  const gateway = new TokenAwareGateway(budget, [slow, fast]);
+  const conversationalRequest = { ...request(), phase: "understand" as const };
+
+  assert.deepEqual(await gateway.generate(conversationalRequest), { route: "slow" });
+  assert.deepEqual(await gateway.generate(conversationalRequest), { route: "fast" });
+  assert.deepEqual(await gateway.generate(conversationalRequest), { route: "fast" });
+  assert.deepEqual(calls, ["slow", "fast", "fast"]);
+});
+
 test("uncapped output does not fail when actual usage exceeds a reserved output of zero", async () => {
   const budget = makeBudget(10_000);
   const gateway = new TokenAwareGateway(budget, [{
