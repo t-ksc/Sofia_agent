@@ -1,4 +1,4 @@
-export const SOFIA_UI_HTML = String.raw\`<!doctype html>
+export const SOFIA_UI_HTML = String.raw`<!doctype html>
 <html lang="th"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#090b0e"><title>Sofia — Agent Interface</title>
 <style>
 :root{color-scheme:dark;font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#090b0e;color:#e8edf2}
@@ -18,4 +18,4 @@ async function connect(){token=$("key").value.trim();if(!token){$("connectError"
 async function refreshTasks(){const d=await api("/v1/jobs");const list=Array.isArray(d.jobs)?d.jobs:[];$("activeCount").textContent=String(list.filter(j=>j.status==="running"||j.status==="queued").length);$("tasks").replaceChildren();if(!list.length){$("tasks").innerHTML='<div class="empty">No recent tasks</div>';return}list.slice(0,8).forEach(j=>{const row=document.createElement("div");row.className="taskrow";const left=document.createElement("span");left.textContent=(j.task||j.id||"Task").slice(0,70);const right=document.createElement("span");right.className="pill "+(j.status==="failed"?"failed":j.status==="running"||j.status==="queued"?"running":"");right.textContent=j.status||"unknown";row.append(left,right);$("tasks").append(row)})}
 async function runTask(){const task=$("task").value.trim();if(!task)return;if(!token){$("error").textContent="Connect API ก่อนส่งงาน";return}const btn=$("send");btn.disabled=true;$("error").textContent="";bubble(task,"user");$("task").value="";try{const d=await api("/v1/agent/runs",{method:"POST",body:JSON.stringify({task,async:true})});bubble("รับงานแล้วค่ะ · Run ID: "+(d.id||"unknown")+"\nสถานะ: "+(d.status||"queued"),"assistant");await refreshTasks()}catch(e){bubble("ส่งงานไม่สำเร็จ: "+e.message,"assistant");$("error").textContent=e.message}finally{btn.disabled=false}}
 $("connect").addEventListener("click",connect);$("send").addEventListener("click",runTask);$("task").addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();runTask()}});$("key").addEventListener("keydown",e=>{if(e.key==="Enter")connect()});
-</script></body></html>\`;\n
+</script></body></html>`;
