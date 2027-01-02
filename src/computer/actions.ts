@@ -73,9 +73,13 @@ export function parseComputerAction(value: unknown): ComputerAction | undefined 
   }
   if (record.type === "tab_switch") {
     const index = finiteNumber(record.index);
-    if (index === undefined || !Number.isInteger(index) || index < 0 || index > 49) return undefined;\n    return { type: "tab_switch", index };\n  }\n  if (record.type === "tab_close") {
+    if (index === undefined || !Number.isInteger(index) || index < 0 || index > 49) return undefined;
+    return { type: "tab_switch", index };\n  }\n  if (record.type === "tab_close") {
     const index = finiteNumber(record.index);
-    if (index !== undefined && (!Number.isInteger(index) || index < 0 || index > 49)) return undefined;\n    return { type: "tab_close", ...(index !== undefined ? { index } : {}) };\n  }\n  const applicationId = optionalString(record.applicationId, 80);
+    if (index !== undefined && (!Number.isInteger(index) || index < 0 || index > 49)) return undefined;
+    return { type: "tab_close", ...(index !== undefined ? { index } : {}) };
+  }
+  const applicationId = optionalString(record.applicationId, 80);
   if (!applicationId) return undefined;
   return { type: "launch", applicationId };
 }
