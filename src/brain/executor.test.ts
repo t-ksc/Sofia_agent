@@ -327,7 +327,7 @@ test("Brain completes a coding loop only after trusted verification", async () =
 
 test("Brain feeds a failed verification into a specialist and executes its validated proposal", async () => {
   let writes = 0;
-  const events: string[] = [];
+  const events: Array<{ type: string; recoveryStrategy?: string; recoveryOutcome?: string; recoveryFingerprint?: string }> = [];
 
   const tools = makeTools();
   const originalExecute = tools.execute.bind(tools);
@@ -382,7 +382,7 @@ test("Brain feeds a failed verification into a specialist and executes its valid
       allowShell: false,
       allowNetwork: false,
       onEvent(event) {
-        events.push(event.type);
+        events.push({ type: event.type, recoveryStrategy: event.recoveryStrategy, recoveryOutcome: event.recoveryOutcome, recoveryFingerprint: event.recoveryFingerprint });
       },
     },
     limits: {
@@ -415,8 +415,10 @@ test("Brain feeds a failed verification into a specialist and executes its valid
   assert.equal(report.completed, true, report.summary);
   assert.equal(report.state, "completed", report.summary);
   assert.equal(writes, 2, report.summary);\n  assert.equal(specialistCalls, 2);
-  assert.ok(events.includes("brain.subagent.completed"));
-  assert.equal(events.includes("brain.replan.started"), false);
+  assert.ok(events.some((event) => event.type === "brain.subagent.completed"));
+  assert.ok(events.some((event) => event.type === "brain.recovery.replanned" && event.recoveryStrategy === "switch_subagent_role" && event.recoveryOutcome === "replanned" && /^[a-f0-9]{16}$/.test(event.recoveryFingerprint ?? "")));
+  assert.ok(events.some((event) => event.type === "brain.recovery.completed" && event.recoveryStrategy === "switch_subagent_role" && event.recoveryOutcome === "completed"));
+  assert.equal(events.some((event) => event.type === "brain.replan.started"), false);
   assert.ok(events.includes("brain.verification.completed"));
 
   const trace = brain.getExecutionTrace();
