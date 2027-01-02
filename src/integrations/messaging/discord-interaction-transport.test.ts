@@ -94,3 +94,64 @@ test("Discord transport accepts additional allowlisted slash command names and f
   await transport.stop();
 });
 
+test("HTTP /join from a guild voice-channel text chat is accepted for an allowlisted user", async () => {
+  let received = "";
+  const transport = createDiscordInteractionTransport({
+    publicKeyHex,
+    botToken,
+    additionalCommandNames: ["join", "leave"],
+    allowedUserIds: ["333333333333"],
+    allowedChannelIds: ["123456789"],
+    fetchImpl: async () => response({ id: "987654321" }),
+  });
+  await transport.start(new AbortController().signal, async (event) => { received = event.content; });
+  const body = Buffer.from(JSON.stringify({
+    type: 2,
+    id: "222222222224",
+    application_id: "111111111111",
+    token: "interaction-token-abc",
+    channel_id: "777777777777",
+    guild_id: "444444444444",
+    member: { user: { id: "333333333333", username: "owner" } },
+    data: { name: "join" },
+  }));
+  assert.deepEqual(await transport.handleRequest(signed(body)), { status: 200, body: { type: 5 } });
+  for (let attempt = 0; attempt < 20 && !received; attempt++) await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(received, "/join");
+  await transport.stop();
+});
+
+test("HTTP rejects a non-allowlisted user and a non-voice command from a closed channel with distinct Thai reasons", async () => {
+  const transport = createDiscordInteractionTransport({
+    publicKeyHex,
+    botToken,
+    additionalCommandNames: ["join", "status"],
+    allowedUserIds: ["333333333333"],
+    allowedChannelIds: ["123456789"],
+  });
+  await transport.start(new AbortController().signal, async () => {});
+  const userDenied = await transport.handleRequest(signed(Buffer.from(JSON.stringify({
+    type: 2,
+    id: "222222222225",
+    application_id: "111111111111",
+    token: "interaction-token-abc",
+    channel_id: "123456789",
+    guild_id: "444444444444",
+    member: { user: { id: "999999999999", username: "stranger" } },
+    data: { name: "join" },
+  }))));
+  assert.equal(userDenied.body.data && (userDenied.body.data as { content?: string }).content, "บัญชีนี้ยังใช้โซเฟียไม่ได้ค่ะ");
+  const channelDenied = await transport.handleRequest(signed(Buffer.from(JSON.stringify({
+    type: 2,
+    id: "222222222226",
+    application_id: "111111111111",
+    token: "interaction-token-abc",
+    channel_id: "777777777777",
+    guild_id: "444444444444",
+    member: { user: { id: "333333333333", username: "owner" } },
+    data: { name: "status", options: [{ name: "job_id", type: 3, value: "job-12345678" }] },
+  }))));
+  assert.equal(channelDenied.body.data && (channelDenied.body.data as { content?: string }).content, "ห้องนี้ยังไม่อยู่ในรายการที่อนุญาตค่ะ");
+  await transport.stop();
+});
+

@@ -141,6 +141,14 @@ export function voiceLeaveNoticeThai(): string {
   return "โซเฟียออกจากห้องเสียงแล้วค่ะ";
 }
 
+export function discordUserNotAllowedThai(): string {
+  return "บัญชีนี้ยังใช้โซเฟียไม่ได้ค่ะ";
+}
+
+export function discordChannelNotAllowedThai(): string {
+  return "ห้องนี้ยังไม่อยู่ในรายการที่อนุญาตค่ะ";
+}
+
 export function voiceNeedGuildThai(): string {
   return "เข้าห้องเสียงในเซิร์ฟเวอร์ก่อน แล้วค่อยเรียกโซเฟียค่ะ";
 }
@@ -215,6 +223,8 @@ export function userFacingThaiTemplates(): string[] {
     voiceProgressNoticeThai(),
     voiceJoinNoticeThai(),
     voiceLeaveNoticeThai(),
+    discordUserNotAllowedThai(),
+    discordChannelNotAllowedThai(),
     voiceNeedGuildThai(),
     voiceNeedChannelThai(),
     voiceJoinFailedThai(),

@@ -90,6 +90,15 @@ test("unauthorized Discord channels cannot invoke /status, /cancel, or /resume",
   assert.deepEqual(h.sent, []);
 });
 
+test("allowlisted users can invoke voice-unrelated commands only in allowlisted channels", async () => {
+  const h = harness();
+  await h.handle({
+    ...message("111111111111111111", "777777777777777777", "/status " + JOB_ID),
+    guildId: "444444444444444444",
+  });
+  assert.deepEqual(h.calls, []);
+});
+
 test("allowlisted Discord users can still read owned job status", async () => {
   const h = harness();
   await h.handle(message("111111111111111111", "222222222222222222", "/status " + JOB_ID));

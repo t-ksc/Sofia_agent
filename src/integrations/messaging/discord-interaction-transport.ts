@@ -15,6 +15,7 @@ import {
   discordSlashCommandNames,
   isDiscordSlashCommandName,
 } from "./discord-slash-command.js";
+import { discordAccessDenial, discordAccessDenialThai, logDiscordAccessDenied } from "./discord-access.js";
 
 interface DiscordInteraction {
   type?: number;
@@ -58,6 +59,7 @@ export interface DiscordInteractionTransportOptions {
   /** Explicit allowlists; all other users/channels are denied before dispatch. */
   allowedUserIds?: string[];
   allowedChannelIds?: string[];
+  getActiveVoiceChannelIds?: () => Iterable<string>;
   fetchImpl?: typeof fetch;
   onError?: (event: "inbound_handler_failed" | "delivery_failed", status?: number) => void;
 }
@@ -210,9 +212,23 @@ export function createDiscordInteractionTransport(options: DiscordInteractionTra
       }
       const allowedUsers = options.allowedUserIds;
       const allowedChannels = options.allowedChannelIds;
-      if ((allowedUsers && (!allowedUsers.length || !allowedUsers.includes(author.id))) ||
-          (allowedChannels && (!allowedChannels.length || !allowedChannels.includes(interaction.channel_id)))) {
-        return { status: 200, body: { type: 4, data: { content: "You are not authorized to use Sofia in this channel.", flags: 64 } } };
+      if (allowedUsers || allowedChannels) {
+        const commandName = interaction.type === 2 && typeof interaction.data?.name === "string" ? interaction.data.name : "";
+        const denial = discordAccessDenial({
+          userId: author.id,
+          channelId: interaction.channel_id,
+          guildId: typeof interaction.guild_id === "string" ? interaction.guild_id : undefined,
+          content: commandName ? "/" + commandName : "",
+          allowedUserIds: new Set(allowedUsers ?? [author.id]),
+          allowedChannelIds: new Set(allowedChannels ?? [interaction.channel_id]),
+          activeVoiceChannelIds: new Set(options.getActiveVoiceChannelIds?.() ?? []),
+        });
+        if ((allowedUsers && !allowedUsers.length) || (allowedChannels && !allowedChannels.length) || denial) {
+          const reason = denial
+            ?? (allowedUsers && !allowedUsers.includes(author.id) ? "user_not_allowed" : "channel_not_allowed");
+          logDiscordAccessDenied(reason);
+          return { status: 200, body: { type: 4, data: { content: discordAccessDenialThai(reason), flags: 64 } } };
+        }
       }
       let event: VerifiedDiscordMessage;
       if (interaction.type === 3) {
