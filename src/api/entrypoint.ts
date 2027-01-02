@@ -56,7 +56,7 @@ if (process.env.SOFIA_BROWSER_AUTO_APPROVE?.trim().toLowerCase() === "owner") {
   chatApprovals.addOwnerPrincipal(apiPrincipalId);
 }
 // Telegram is an optional, explicitly enabled bridge into the existing Sofia API/Core.
-const telegramRuntime = createTelegramMessagingRuntime(process.env, workspace, undefined, chatApprovals);
+const telegramRuntime = createTelegramMessagingRuntime(process.env, workspace, undefined, chatApprovals, deps.conversationMemory);
 
 const discordPublicKey = process.env.DISCORD_PUBLIC_KEY?.trim();
 const discordBotToken = process.env.DISCORD_BOT_TOKEN?.trim();
@@ -108,6 +108,7 @@ if (discordConfigured) {
     allowedChannelIds: discordAllowedChannelIds,
     signal: discordAbort.signal,
     approvalBroker: chatApprovals,
+    ...(deps.conversationMemory ? { conversationMemory: deps.conversationMemory } : {}),
     ...(deps.securityController ? { securityController: deps.securityController } : {}),
     onHandlerError: (error) => {
       // Log only the error class, never task text, credentials, interaction tokens, or raw provider messages.

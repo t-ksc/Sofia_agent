@@ -4,6 +4,13 @@ import type { JobRuntime } from "../../brain/job-runtime.js";
 import type { ChatMessageDeduplicator } from "../chat-adapter.js";
 import type { VerifiedDiscordMessage } from "./discord.js";
 import { createDiscordSharedChatHandler } from "./discord-shared-chat-handler.js";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { FileConversationStore } from "../../memory/conversation-store.js";
+import { ConversationMemoryService } from "../../memory/service.js";
+import { loadConversationMemoryConfig } from "../../memory/config.js";
+import { conversationMemoryKey } from "../../memory/conversation-key.js";
 
 function harness() {
   const submissions: Array<Record<string, unknown>> = [];
@@ -98,4 +105,65 @@ test("shared Discord handler accepts ordinary natural language and rechecks allo
   const denied = await handle(message("interaction-4", "outsider", "channel-1", "/run do something"));
   assert.equal(denied, "Access denied.");
   assert.equal(h.submissions.length, 1);
+});
+
+test("Discord follow-up jobs receive durable conversation history from the previous turn", async () => {
+  const root = await mkdtemp(join(tmpdir(), "sofia-discord-memory-"));
+  try {
+    const h = harness();
+    const config = { ...loadConversationMemoryConfig({}), enabled: true };
+    const memory = new ConversationMemoryService({
+      store: new FileConversationStore(join(root, "conversations"), config),
+      config,
+    });
+    const handle = createDiscordSharedChatHandler({
+      runtime: {
+        async submit(input: Record<string, unknown>) {
+          h.submissions.push(input);
+          const id = "job-" + h.submissions.length;
+          return { id, status: "queued" };
+        },
+        async get(id: string) {
+          return { id, status: "completed", result: { summary: "Bangkok is sunny today." }, snapshot: { observations: [] } };
+        },
+        async list() { return []; },
+        async markNotificationDelivered() {},
+      } as unknown as JobRuntime,
+      sender: {
+        async sendMessage() { return { messageId: "sent" }; },
+      },
+      deduplicator: {
+        claim() { return true; },
+        release() {},
+      },
+      allowedUserIds: new Set(["user-1"]),
+      allowedChannelIds: new Set(["channel-1"]),
+      signal: new AbortController().signal,
+      pollIntervalMs: 0,
+      conversationMemory: memory,
+    });
+    await handle(message("m1", "user-1", "channel-1", "What's the weather in Bangkok today?"));
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      const context = await memory.buildContext({
+        conversationKey: conversationMemoryKey({
+          platform: "discord",
+          tenantId: "discord:user-1",
+          userId: "user-1",
+          channelId: "channel-1",
+          conversationId: "channel-1",
+        }),
+        principalId: "discord:user-1",
+        platform: "discord",
+        task: "and tomorrow?",
+      });
+      if (context.includes("Bangkok is sunny today")) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    await handle(message("m2", "user-1", "channel-1", "and tomorrow?"));
+    assert.equal(h.submissions.length, 2);
+    assert.match(String(h.submissions[1]?.context ?? ""), /What's the weather in Bangkok today\?/);
+    assert.match(String(h.submissions[1]?.context ?? ""), /Bangkok is sunny today/);
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+  }
 });

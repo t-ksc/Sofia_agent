@@ -8,6 +8,8 @@ import { messagingSessionKey } from "./session-key.js";
 import type { DiscordApprovalBroker } from "./discord-approval.js";
 import { browserScreenshotStore } from "../../browser/screenshot-store.js";
 import type { DiscordOutboundPayload } from "./discord-multipart.js";
+import type { ConversationMemoryService } from "../../memory/service.js";
+import { conversationMemoryKey } from "../../memory/conversation-key.js";
 
 export interface DiscordChatSender {
   sendMessage(channelId: string, text: string, replyToMessageId?: string, interactionId?: string): Promise<{ messageId: string }>;
@@ -24,6 +26,7 @@ export interface DiscordSharedChatHandlerOptions {
   commandPrefix?: string;
   pollIntervalMs?: number;
   approvalBroker?: DiscordApprovalBroker;
+  conversationMemory?: ConversationMemoryService;
   onError?: (kind: "completion_delivery_failed" | "completion_wait_failed" | "screenshot_delivery_failed") => void;
 }
 
@@ -62,15 +65,40 @@ export function createDiscordSharedChatHandler(options: DiscordSharedChatHandler
     const channelId = message.channelId;
     const principalId = "discord:" + senderId;
     const sessionKey = messagingSessionKey({ platform: "discord", userId: senderId, channelId, conversationId: channelId });
+    const memoryKey = conversationMemoryKey({
+      platform: "discord",
+      tenantId: principalId,
+      userId: senderId,
+      channelId,
+      conversationId: channelId,
+    });
 
     const client = {
       async start(input: { task: string; context?: string; sessionId?: string }) {
         options.signal.throwIfAborted();
         const session = sessionKey;
-        const memory = await buildDiscordSessionContext(options.runtime, session);
-        const context = [input.context, memory]
+        const durableMemory = options.conversationMemory?.enabled
+          ? await options.conversationMemory.buildContext({
+              conversationKey: memoryKey,
+              principalId,
+              platform: "discord",
+              task: input.task,
+            })
+          : "";
+        const legacyMemory = options.conversationMemory?.enabled
+          ? ""
+          : await buildDiscordSessionContext(options.runtime, session);
+        const context = [input.context, durableMemory, legacyMemory]
           .filter((value) => typeof value === "string" && value.trim())
           .join("\n\n");
+        if (options.conversationMemory?.enabled) {
+          await options.conversationMemory.recordUserTurn({
+            conversationKey: memoryKey,
+            platform: "discord",
+            principalId,
+            text: input.task,
+          });
+        }
         const job = await options.runtime.submit({
           task: input.task,
           principalId,
@@ -113,6 +141,16 @@ export function createDiscordSharedChatHandler(options: DiscordSharedChatHandler
                 ? "Sofia completed the task."
                 : "Sofia job " + result.status + ".") + "\nJob ID: " + result.id + "\n" + result.summary;
             const job = await options.runtime.get(result.id);
+            if (options.conversationMemory?.enabled) {
+              await options.conversationMemory.recordAssistantTurn({
+                conversationKey: memoryKey,
+                platform: "discord",
+                principalId,
+                summary: result.summary,
+                jobId: result.id,
+                ...(job?.snapshot?.observations ? { observations: job.snapshot.observations } : {}),
+              }).catch(() => undefined);
+            }
             const brainRunId = job?.snapshot?.runId;
             const screenshot = brainRunId ? browserScreenshotStore.take(brainRunId, principalId) : undefined;
             try {

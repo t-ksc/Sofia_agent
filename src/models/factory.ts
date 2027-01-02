@@ -1,4 +1,5 @@
 import { FileUserMemoryStore } from "../brain/user-memory.js";
+import { createConversationMemoryService } from "../memory/service.js";
 import { SqliteSessionStore } from "../session/sqlite-store.js";
 import { TokenBudget, type BudgetLimit } from "../brain/token-budget.js";
 import { TokenAwareGateway } from "../brain/token-aware-gateway.js";
@@ -142,9 +143,11 @@ export function createSofiaAgentDependencies(workspace=process.cwd(),approval?:A
       ? new BrowserProfileSessionManager(new BrowserProfileStore(process.env.SOFIA_BROWSER_PROFILE_DIR), () => new PlaywrightBrowserRuntime({ allowedHosts: policy.browserAllowedHosts }))
       : undefined;
   const brainFactory=createBrainFactory(config,provider,workspace,evolution,{runtime,tools,policy,approval,security,audit,profileSessions});
-  const jobRuntime=new DurableJobRuntime(brainFactory,new FileRunStore(workspace),workspace);
+  const runStore = new FileRunStore(workspace);
+  const jobRuntime=new DurableJobRuntime(brainFactory,runStore,workspace);
   const userMemoryStore = new FileUserMemoryStore();
-  return{router:new ModelRouter(config.routes),provider,reviewer:new Reviewer(),runtime,tools,policy,brainFactory,jobRuntime,securityController:security,securityAudit:memoryAudit,userMemoryStore,learningDiagnostics:()=>evolution.getDiagnostics(),closeBrowserProfiles:()=>profileSessions?.closeAll() ?? Promise.resolve()};
+  const conversationMemory = createConversationMemoryService(userMemoryStore);
+  return{router:new ModelRouter(config.routes),provider,reviewer:new Reviewer(),runtime,tools,policy,brainFactory,jobRuntime,runStore,securityController:security,securityAudit:memoryAudit,userMemoryStore,conversationMemory,learningDiagnostics:()=>evolution.getDiagnostics(),closeBrowserProfiles:()=>profileSessions?.closeAll() ?? Promise.resolve()};
 }
 
 /** Create dependencies with opt-in durable SQLite transcripts; close the store on shutdown. */

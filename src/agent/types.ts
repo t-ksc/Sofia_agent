@@ -48,6 +48,8 @@ export interface AgentDependencies {
  /** Optional transcript store; used only when sessionId is provided. */
  /** Optional explicit user-scoped memory store; writes require an explicit API action. */
  userMemoryStore?: import("../brain/user-memory.js").UserMemoryStore;
+ conversationMemory?: import("../memory/service.js").ConversationMemoryService;
+ runStore?: import("../brain/run-store.js").RunStore;
  sessionStore?: { getOrCreate(id: string): { id: string; messages: string[]; updatedAt: number }; save(session: { id: string; messages: string[]; updatedAt: number }): void };
  learningDiagnostics?: () => unknown;
  closeBrowserProfiles?: () => Promise<void>;

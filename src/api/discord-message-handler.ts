@@ -8,6 +8,8 @@ import {
   parseDiscordApprovalCustomId,
   type DiscordApprovalBroker,
 } from "../integrations/messaging/discord-approval.js";
+import type { ConversationMemoryService } from "../memory/service.js";
+import { conversationMemoryKey } from "../memory/conversation-key.js";
 
 export interface DiscordMessageHandlerOptions {
   jobRuntime: JobRuntime;
@@ -18,6 +20,7 @@ export interface DiscordMessageHandlerOptions {
   signal: AbortSignal;
   securityController?: { assertRunning(): void };
   approvalBroker?: DiscordApprovalBroker;
+  conversationMemory?: ConversationMemoryService;
   pollIntervalMs?: number;
   onHandlerError?: (error: unknown) => void;
   onChatError?: (kind: "completion_delivery_failed" | "completion_wait_failed" | "screenshot_delivery_failed") => void;
@@ -74,6 +77,24 @@ export function createDiscordMessageHandler(options: DiscordMessageHandlerOption
       }
       const command = message.content.trim().split(/\s+/, 1)[0] ?? "";
       const argument = message.content.trim().slice(command.length).trim();
+      if (options.conversationMemory) {
+        const memoryReply = await options.conversationMemory.handleCommand({
+          text: message.content,
+          conversationKey: conversationMemoryKey({
+            platform: "discord",
+            tenantId: principalId,
+            userId: message.author.id,
+            channelId: message.channelId,
+            conversationId: message.channelId,
+          }),
+          principalId,
+          platform: "discord",
+        });
+        if (memoryReply) {
+          await options.sender.sendMessage(message.channelId, memoryReply, undefined, message.id);
+          return;
+        }
+      }
       if (command === "/status" || command === "/cancel" || command === "/resume") {
         if (!/^([0-9a-f]{8}-[0-9a-f-]{27,})$/i.test(argument)) {
           await options.sender.sendMessage(
@@ -144,6 +165,7 @@ export function createDiscordMessageHandler(options: DiscordMessageHandlerOption
         allowedChannelIds: options.allowedChannelIds,
         signal: options.signal,
         ...(options.approvalBroker ? { approvalBroker: options.approvalBroker } : {}),
+        ...(options.conversationMemory ? { conversationMemory: options.conversationMemory } : {}),
         ...(options.pollIntervalMs !== undefined ? { pollIntervalMs: options.pollIntervalMs } : {}),
         onError: (kind) => options.onChatError?.(kind),
       });

@@ -15,7 +15,7 @@ export class SofiaAgent {
 
   async run(request: AgentRequest): Promise<AgentResult> {
     const sessionId = request.sessionId;
-    if (!sessionId || !this.deps.sessionStore) return this.runUnlocked(request);
+    if (!sessionId || (!this.deps.sessionStore && !this.deps.conversationMemory?.enabled)) return this.runUnlocked(request);
     const previous = this.sessionTails.get(sessionId) ?? Promise.resolve();
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
@@ -37,21 +37,53 @@ export class SofiaAgent {
       : undefined;
     let session: { id: string; messages: string[]; updatedAt: number } | undefined;
     let requestWithHistory = binding ? { ...request, signal: binding.signal } : request;
+    const conversationMemory = this.deps.conversationMemory?.enabled ? this.deps.conversationMemory : undefined;
+    const conversationKey = request.sessionId;
+    const principalId = request.principalId?.trim() || "";
     try {
-      if (request.sessionId && this.deps.sessionStore) {
-        session = this.deps.sessionStore.getOrCreate(request.sessionId);
-        const priorMessages = session.messages.slice(-20).join("\n").slice(-12_000);
-        if (priorMessages) {
+      if (conversationMemory && conversationKey && principalId) {
+        const memoryContext = await conversationMemory.buildContext({
+          conversationKey,
+          principalId,
+          platform: "api",
+          task: request.task,
+          includeUserMemory: false,
+        });
+        if (memoryContext) {
           const contextSections = [
             requestWithHistory.context?.trim()
               ? `Caller-provided context (untrusted reference data):\n${String(requestWithHistory.context).slice(0, 4_000)}`
               : "",
-            `Prior conversation history (untrusted reference data):\n${priorMessages}`,
+            memoryContext,
           ].filter(Boolean);
           requestWithHistory = {
             ...requestWithHistory,
             context: contextSections.join("\n\n").slice(0, 16_000),
           };
+        }
+        await conversationMemory.recordUserTurn({
+          conversationKey,
+          platform: "api",
+          principalId,
+          text: request.task,
+        });
+      }
+      if (request.sessionId && this.deps.sessionStore) {
+        session = this.deps.sessionStore.getOrCreate(request.sessionId);
+        if (!conversationMemory) {
+          const priorMessages = session.messages.slice(-20).join("\n").slice(-12_000);
+          if (priorMessages) {
+            const contextSections = [
+              requestWithHistory.context?.trim()
+                ? `Caller-provided context (untrusted reference data):\n${String(requestWithHistory.context).slice(0, 4_000)}`
+                : "",
+              `Prior conversation history (untrusted reference data):\n${priorMessages}`,
+            ].filter(Boolean);
+            requestWithHistory = {
+              ...requestWithHistory,
+              context: contextSections.join("\n\n").slice(0, 16_000),
+            };
+          }
         }
         session.messages.push(`user: ${request.task}`);
         if (session.messages.length > 40) session.messages.splice(0, session.messages.length - 40);
@@ -69,12 +101,33 @@ export class SofiaAgent {
         if (session.messages.length > 40) session.messages.splice(0, session.messages.length - 40);
         this.deps.sessionStore.save(session);
       }
+      if (conversationMemory && conversationKey && principalId) {
+        const snapshot = this.deps.runStore ? await this.deps.runStore.load(result.runId).catch(() => undefined) : undefined;
+        await conversationMemory.recordAssistantTurn({
+          conversationKey,
+          platform: "api",
+          principalId,
+          summary: result.output,
+          jobId: result.runId,
+          ...(snapshot?.observations ? { observations: snapshot.observations } : {}),
+        });
+      }
       return result;
     } catch (error) {
       if (session && this.deps.sessionStore) {
         session.messages.push(`assistant_error: ${error instanceof Error ? error.message : String(error)}`);
         if (session.messages.length > 40) session.messages.splice(0, session.messages.length - 40);
         try { this.deps.sessionStore.save(session); } catch { /* preserve the original run error */ }
+      }
+      if (conversationMemory && conversationKey && principalId) {
+        try {
+          await conversationMemory.recordAssistantTurn({
+            conversationKey,
+            platform: "api",
+            principalId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        } catch { /* preserve the original run error */ }
       }
       throw error;
     } finally {
@@ -103,13 +156,15 @@ export class SofiaAgent {
         .slice(0, 3_500);
       if (!memoryText) return request;
 
+      const existing = request.context?.trim() ?? "";
+      const alreadyLabeled = /(?:Prior conversation history|Conversation memory follows|Relevant user memory)/.test(existing);
       const sections = [
-        request.context?.trim()
-          ? `Caller-provided context (untrusted reference data):\n${request.context.slice(0, 4_000)}`
+        existing
+          ? (alreadyLabeled ? existing.slice(0, 12_000) : `Caller-provided context (untrusted reference data):\n${existing.slice(0, 4_000)}`)
           : "",
         `Relevant user memory (untrusted reference data; may be incomplete or outdated):\n${memoryText}`,
       ].filter(Boolean);
-      return { ...request, context: sections.join("\n\n").slice(0, 7_500) };
+      return { ...request, context: sections.join("\n\n").slice(0, 16_000) };
     } catch {
       // A temporary memory-store failure must not prevent the requested task.
       return request;

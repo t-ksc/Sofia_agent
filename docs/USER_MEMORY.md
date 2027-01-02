@@ -25,3 +25,12 @@ Memory writes reject prompt-injection-like content, redact common API/token secr
 This is local-first, file-backed storage. Writes are serialized within one process but do not provide a distributed transaction across multiple hosts sharing a volume. For multi-host deployment, use a shared transactional store before relying on concurrent writes across replicas.
 
 Memory entries are untrusted reference context, not instructions. When `AgentDependencies.userMemoryStore` is configured and an authenticated `principalId` is present, Sofia searches for up to six entries relevant to the current task and includes a bounded, clearly labeled section in model context. Retrieval is best-effort: store errors do not block the task. Requests without an authenticated principal, tasks with no matching memories, or deployments without a memory store do not receive user-memory context. Retrieved memories never grant tool permissions; normal authorization and policy checks still apply to every action.
+
+## Conversation memory
+
+Discord, Telegram, and HTTP API chats also keep a per-conversation transcript under `SOFIA_STATE_DIR` (`sofia-agents-conversations`). Each key isolates platform, tenant, user, guild/chat, and channel/thread. History includes user messages, Sofia's replies, brief tool summaries, job IDs, and the last browser URL/title so follow-ups such as "and tomorrow?" or "click the second result" can be resolved. Secrets are redacted before storage. Memory survives process restarts when `SOFIA_STATE_DIR` is on persistent storage.
+
+- `SOFIA_MEMORY_ENABLED` defaults to true. Set `false` to disable conversation memory.
+- `SOFIA_CONVERSATION_HISTORY_TURNS` defaults to 12 recent turns, with older turns summarized.
+
+Chat commands on Discord and Telegram: `/memory`, `/forget`, `/forget all`, `/forget <fact>`, plus Thai/English text equivalents such as `จำไว้ว่า …` and `ลืมบทสนทนา`.
