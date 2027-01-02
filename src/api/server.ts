@@ -20,6 +20,7 @@ import type { ChatImage } from "../models/types.js";
 import { currentRuntimeHealth } from "../watchdog/runtime-watchdog.js";
 import { getAssistantScheduler } from "../scheduler/runtime.js";
 import { handleAssistantChat } from "../scheduler/commands.js";
+import { SOFIA_UI_HTML } from "./ui.js";
 import { AgentIdentityChallengeStore, createAgentIdentity, proveAgentIdentity, verifyAgentIdentityProof, type AgentIdentityProof, verifyAgentIdentity } from "../security/agent-identity.js";
 
 async function prepareApiMedia(input: AgentRunInput): Promise<{ task: string; context?: string; images?: ChatImage[] }> {
@@ -366,6 +367,17 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
       }
 
       if (Date.now() - lastPruneAt > 30_000) { lastPruneAt = Date.now(); prune(); }
+
+      if (req.method === "GET" && (req.url === "/" || req.url === "/app")) {
+        res.writeHead(200, {
+          "content-type": "text/html; charset=utf-8",
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+          "referrer-policy": "no-referrer",
+        });
+        res.end(SOFIA_UI_HTML);
+        return;
+      }
 
       if (req.method === "OPTIONS") {
         const allowed = config.allowedOrigins;
