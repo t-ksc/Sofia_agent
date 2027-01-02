@@ -31,6 +31,15 @@ test("every Brain phase prompt includes Sofia's feminine persona", async () => {
   }
 });
 
+test("understanding prompt routes weather as read-only lookup and forbids UI clicks", async () => {
+  const prompt = await promptFor("understand");
+  assert.match(prompt, /current weather/);
+  assert.match(prompt, /read-only information lookup/);
+  assert.match(prompt, /Do not plan browser\\.click/);
+  assert.match(prompt, /browser\\.search/);
+  assert.match(prompt, /browser\\.observe/);
+});
+
 test("understanding prompt contains the exact parsed fields and risk enum", async () => {
   const prompt = await promptFor("understand");
   for (const field of ["objective", "constraints", "assumptions", "requiredCapabilities", "requiredTools", "risk", "successCriteria", "ambiguities"]) {
