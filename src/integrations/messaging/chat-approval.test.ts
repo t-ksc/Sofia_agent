@@ -130,6 +130,49 @@ test("Telegram and Discord adapters send buttons and image uploads", async () =>
   assert.deepEqual(discordUploads, ["sofia-screenshot.png"]);
 });
 
+test("approval wait notifications fire so longer Brain timeouts can pause during a decision", async () => {
+  const events: Array<{ waiting: boolean; runId: string }> = [];
+  const approvals = broker({
+    timeoutMs: 400,
+    onApprovalWait: (event) => events.push({ waiting: event.waiting, runId: event.runId }),
+  });
+  approvals.registerAdapter({
+    platform: "api",
+    supportsButtons: false,
+    async sendApprovalPrompt() {},
+    async sendImage() {},
+  });
+  approvals.bindTarget({
+    platform: "api",
+    userId: "owner",
+    channelId: "run-wait",
+    principalId: "owner",
+    brainRunId: "run-wait",
+  });
+  const pending = approvals.handler({
+    runId: "run-wait",
+    principalId: "owner",
+    toolName: "browser.click",
+    input: { selector: "button" },
+    actionHash: "hash-wait",
+    risk: "high",
+  });
+  for (let i = 0; i < 20 && events.length === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(events[0], { waiting: true, runId: "run-wait" });
+  const approvalId = approvals.listPending("owner")[0]?.id;
+  assert.equal(typeof approvalId, "string");
+  approvals.decide({
+    approvalId: String(approvalId),
+    decision: "approve",
+    platform: "api",
+    userId: "owner",
+    channelId: "run-wait",
+    principalId: "owner",
+  });
+  assert.equal(await pending, true);
+  assert.deepEqual(events.at(-1), { waiting: false, runId: "run-wait" });
+});
+
 test("concurrent chat runs do not leak approvals across users or channels", async () => {
   const approvals = broker({ timeoutMs: 500 });
   const prompts: Array<{ channelId: string; approvalId: string }> = [];

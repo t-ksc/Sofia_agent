@@ -13,6 +13,35 @@ import { CronScheduler, type CronScheduleInput } from "../brain/cron-scheduler.j
 import { createUserMemoryEntry, type UserMemoryKind } from "../brain/user-memory.js";
 import { browserScreenshotStore } from "../browser/screenshot-store.js";
 import { createApiApprovalAdapter } from "../integrations/messaging/api-approval-adapter.js";
+import { brainTimeoutMs } from "../brain/inference-limits.js";
+
+function createPausableTimeout(timeoutMs: number, onTimeout: () => void) {
+  let remaining = timeoutMs;
+  let startedAt = Date.now();
+  let paused = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const arm = () => {
+    timer = setTimeout(onTimeout, Math.max(1, remaining));
+    startedAt = Date.now();
+  };
+  arm();
+  return {
+    pause() {
+      if (paused) return;
+      paused = true;
+      if (timer) clearTimeout(timer);
+      remaining = Math.max(1, remaining - (Date.now() - startedAt));
+    },
+    resume() {
+      if (!paused) return;
+      paused = false;
+      arm();
+    },
+    clear() {
+      if (timer) clearTimeout(timer);
+    },
+  };
+}
 
 interface ActiveRun {
   id: string;
@@ -189,7 +218,7 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
     }
   }
   const activeByKey = new Map<string, number>();
-  const requestTimeoutMs = integerSetting("requestTimeoutMs", config.requestTimeoutMs, 120_000, 1, 2_147_483_647);
+  const requestTimeoutMs = integerSetting("requestTimeoutMs", config.requestTimeoutMs, brainTimeoutMs(), 1, 2_147_483_647);
   const maxConcurrentRunsPerKey = integerSetting("maxConcurrentRunsPerKey", config.maxConcurrentRunsPerKey, 4, 0, 256);
   const retention = integerSetting("runRetentionMs", config.runRetentionMs, 24 * 60 * 60 * 1000, 0, 365 * 24 * 60 * 60 * 1000);
   let lastPruneAt = 0;
@@ -217,7 +246,12 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
       run.status = "running";
       run.updatedAt = Date.now();
       void persist(run).catch(() => undefined);
-      const timer = setTimeout(() => run.controller.abort(), requestTimeoutMs);
+      const timer = createPausableTimeout(requestTimeoutMs, () => run.controller.abort());
+      const stopWait = chatApprovals?.onApprovalWait((event) => {
+        if (event.runId !== run.brainRunId) return;
+        if (event.waiting) timer.pause();
+        else timer.resume();
+      });
       try {
         const result = await agent.run({
           principalId: run.ownerKeyId,
@@ -266,7 +300,8 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
           run.error = error instanceof Error ? error.message : "Agent failed";
         }
       } finally {
-        clearTimeout(timer);
+        stopWait?.();
+        timer.clear();
         run.updatedAt = Date.now();
         void persist(run).catch(() => undefined);
         const current = activeByKey.get(run.ownerKeyId) ?? 1;
@@ -538,9 +573,14 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
         }
         const runId = randomUUID();
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), requestTimeoutMs);
+        const timer = createPausableTimeout(requestTimeoutMs, () => controller.abort());
         const run: ActiveRun = { id: runId, status: "queued", controller, createdAt: Date.now(), updatedAt: Date.now(), ownerKeyId: auth.keyId, desktopCapabilities: desktopCapabilitiesFromScopes(auth.scopes) };
         runs.set(runId, run);
+        const stopWait = chatApprovals?.onApprovalWait((event) => {
+          if (event.runId !== run.brainRunId) return;
+          if (event.waiting) timer.pause();
+          else timer.resume();
+        });
         void persist(run).catch(() => undefined);
         res.writeHead(200, {
           ...headers(origin, config),
@@ -568,6 +608,18 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
             signal: controller.signal,
             onEvent: (event) => {
               if (!countToolCall(auth.keyId, controller, event)) return;
+              const brainRunId = typeof event.metadata?.brainRunId === "string" ? event.metadata.brainRunId : undefined;
+              if (brainRunId) {
+                run.brainRunId = brainRunId;
+                chatApprovals?.bindTarget({
+                  platform: "api",
+                  userId: auth.keyId,
+                  channelId: run.id,
+                  principalId: auth.keyId,
+                  apiRunId: run.id,
+                  brainRunId,
+                });
+              }
               send({ type: "event", runId, event });
             },
           });
@@ -585,7 +637,8 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
         send({ type: "done", runId });
         run.updatedAt = Date.now();
         void persist(run).catch(() => undefined);
-        clearTimeout(timer);
+        stopWait?.();
+        timer.clear();
         res.off("close", abortOnDisconnect);
         if (!res.destroyed) return res.end();
         return;
@@ -676,8 +729,14 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
         }
 
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), requestTimeoutMs);
+        const timer = createPausableTimeout(requestTimeoutMs, () => controller.abort());
         const runId = randomUUID();
+        let brainRunId: string | undefined;
+        const stopWait = chatApprovals?.onApprovalWait((event) => {
+          if (event.runId !== brainRunId) return;
+          if (event.waiting) timer.pause();
+          else timer.resume();
+        });
         try {
           const result = await agent.run({
             principalId: auth.keyId,
@@ -689,7 +748,21 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
             ...(input.maxSteps ? { maxSteps: input.maxSteps } : {}),
             ...(input.acceptanceCriteria?.length ? { acceptanceCriteria: normalizeAcceptanceCriteria(input.acceptanceCriteria) } : {}),
             signal: controller.signal,
-            onEvent: (event) => { countToolCall(auth.keyId, controller, event); },
+            onEvent: (event) => {
+              countToolCall(auth.keyId, controller, event);
+              const nextBrainRunId = typeof event.metadata?.brainRunId === "string" ? event.metadata.brainRunId : undefined;
+              if (nextBrainRunId) {
+                brainRunId = nextBrainRunId;
+                chatApprovals?.bindTarget({
+                  platform: "api",
+                  userId: auth.keyId,
+                  channelId: runId,
+                  principalId: auth.keyId,
+                  apiRunId: runId,
+                  brainRunId,
+                });
+              }
+            },
           });
           if (controller.signal.aborted) {
             const reason = controller.signal.reason instanceof Error ? controller.signal.reason.message : "Request timed out or was cancelled.";
@@ -703,7 +776,8 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
             error: controller.signal.aborted ? "Request timed out or was cancelled." : error instanceof Error ? error.message : "Agent failed",
           }, origin, config);
         } finally {
-          clearTimeout(timer);
+          stopWait?.();
+          timer.clear();
         }
       }
 

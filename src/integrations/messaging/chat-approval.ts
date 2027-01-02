@@ -69,6 +69,7 @@ export interface ChatApprovalBrokerOptions {
   audit?: SecurityAuditSink;
   now?: () => number;
   onDeliveryError?: (platform: string) => void;
+  onApprovalWait?: (event: { waiting: boolean; runId: string; principalId?: string }) => void;
 }
 
 interface PendingApproval {
@@ -153,6 +154,7 @@ export class ChatApprovalBroker {
   private readonly autoApproveOwner: boolean;
   private allowSensitiveAutoApprove: boolean;
   private audit: SecurityAuditSink | undefined;
+  private readonly waitListeners = new Set<(event: { waiting: boolean; runId: string; principalId?: string }) => void>();
 
   constructor(private readonly options: ChatApprovalBrokerOptions = {}) {
     const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -164,7 +166,20 @@ export class ChatApprovalBroker {
     this.autoApproveOwner = (options.autoApproveMode ?? "").trim().toLowerCase() === "owner";
     this.allowSensitiveAutoApprove = options.allowSensitiveAutoApprove === true;
     this.audit = options.audit;
+    if (options.onApprovalWait) this.waitListeners.add(options.onApprovalWait);
     for (const principal of options.ownerPrincipals ?? []) this.owners.add(principal);
+  }
+
+  onApprovalWait(listener: (event: { waiting: boolean; runId: string; principalId?: string }) => void): () => void {
+    this.waitListeners.add(listener);
+    return () => this.waitListeners.delete(listener);
+  }
+
+  private notifyWait(waiting: boolean, request: ApprovalRequest): void {
+    const event = { waiting, runId: request.runId, ...(request.principalId ? { principalId: request.principalId } : {}) };
+    for (const listener of this.waitListeners) {
+      try { listener(event); } catch { /* timeout bookkeeping must not change the approval decision */ }
+    }
   }
 
   registerAdapter(adapter: ChatApprovalAdapter): void {
@@ -334,6 +349,7 @@ export class ChatApprovalBroker {
       return false;
     }
 
+    this.notifyWait(true, request);
     return await new Promise<boolean>((resolve) => {
       const timer = setTimeout(() => this.settle(approvalId, false), this.timeoutMs);
       timer.unref?.();
@@ -428,6 +444,7 @@ export class ChatApprovalBroker {
     if (!pending) return;
     this.pending.delete(approvalId);
     clearTimeout(pending.timer);
+    this.notifyWait(false, pending.request);
     this.used.add(approvalId);
     if (this.used.size > USED_LIMIT) {
       const first = this.used.values().next().value;
