@@ -45,6 +45,16 @@ test("owner gating blocks side-effecting tools for non-owners", async () => {
   assert.match(denied.error?.message ?? "", /Only the owner/);
 });
 
+test("non-owner can perform public GET fetches but not POST fetches", async () => {
+  const { isSideEffectingTool } = await import("./owner-access.js");
+  assert.equal(isSideEffectingTool("http.fetch", ["network", "read"], { url: "https://example.com" }), false);
+  assert.equal(isSideEffectingTool("http.fetch", ["network", "read"], { url: "https://example.com", method: "HEAD" }), false);
+  assert.equal(isSideEffectingTool("http.fetch", ["network", "read"], { url: "https://example.com", method: "POST", body: "x=1" }), true);
+  const { isIdempotentRetryableCall } = await import("../brain/tool-retry.js");
+  assert.equal(isIdempotentRetryableCall("http.fetch", { url: "https://example.com" }, ["network", "read"]), true);
+  assert.equal(isIdempotentRetryableCall("http.fetch", { url: "https://example.com", method: "POST" }, ["network", "read"]), false);
+});
+
 test("shell output redacts environment secrets", async () => {
   const previous = process.env.SOFIA_API_KEY;
   process.env.SOFIA_API_KEY = "super-secret-api-key-value";
