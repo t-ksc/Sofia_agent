@@ -177,14 +177,13 @@ test("API exposes a pinned-key-verifiable Sofia identity and signs verifier chal
     const identityPayload = await identityResponse.json() as { identity: import("../security/agent-identity.js").AgentIdentity };
     assert.equal(verifyAgentIdentity(identityPayload.identity, keys.publicKey, "sofia:test"), true);
 
-    const challenge = "external-verifier-challenge-123456";
+    const verifierChallenges = new AgentIdentityChallengeStore();
+    const challenge = verifierChallenges.issue();
     const proofResponse = await fetch(base + "/v1/identity/proof", {
       method: "POST", headers, body: JSON.stringify({ audience: "verifier:customer-42", challenge }),
     });
     assert.equal(proofResponse.status, 200);
     const proofPayload = await proofResponse.json() as { proof: import("../security/agent-identity.js").AgentIdentityProof };
-    const verifierChallenges = new AgentIdentityChallengeStore();
-    verifierChallenges.issue(60_000);
     assert.equal(proofPayload.proof.audience, "verifier:customer-42");
     assert.equal(proofPayload.proof.challenge, challenge);
     assert.equal(proofPayload.proof.agentId, "sofia:test");
@@ -192,7 +191,7 @@ test("API exposes a pinned-key-verifiable Sofia identity and signs verifier chal
       proof: proofPayload.proof,
       identity: identityPayload.identity,
       audience: "verifier:customer-42",
-      challengeStore: { consume: (value: string) => value === challenge },
+      challengeStore: verifierChallenges,
     }), true);
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
