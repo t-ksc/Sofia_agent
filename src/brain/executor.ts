@@ -689,13 +689,13 @@ export class SofiaBrain {
       const fallbackRole = firstRole === "debugger" ? "explorer" : "debugger";
       const failure = errorMessage(firstError).slice(0, 1_000);
       const failureFingerprint = createHash("sha256").update(firstRole + ":" + failure).digest("hex").slice(0, 16);
-      this.emit({ type: "brain.recovery.replanned", category: "tool_error", recoveryStrategy: "switch_subagent_role", recoveryOutcome: "replanned", recoveryFingerprint: failureFingerprint });
+      this.emit({ type: "brain.recovery.replanned", category: "tool_error", recoveryStrategy: "switch_subagent_role:" + firstRole + "->" + fallbackRole, recoveryOutcome: "replanned", recoveryFingerprint: failureFingerprint });
       try {
         result = await runRole(fallbackRole, task + "\n\nRECOVERY CONTEXT: The " + firstRole +
           " subagent failed: " + failure + ". Reassess the supplied evidence independently. Do not assume the previous attempt succeeded.");
-        this.emit({ type: "brain.recovery.completed", category: "tool_error", recoveryStrategy: "switch_subagent_role", recoveryOutcome: "completed", recoveryFingerprint: failureFingerprint });
+        this.emit({ type: "brain.recovery.completed", category: "tool_error", recoveryStrategy: "switch_subagent_role:" + firstRole + "->" + fallbackRole, recoveryOutcome: "completed", recoveryFingerprint: failureFingerprint });
       } catch (fallbackError) {
-        this.emit({ type: "brain.recovery.stopped", category: "tool_error", recoveryStrategy: "switch_subagent_role", recoveryOutcome: "stopped", recoveryFingerprint: failureFingerprint });
+        this.emit({ type: "brain.recovery.stopped", category: "tool_error", recoveryStrategy: "switch_subagent_role:" + firstRole + "->" + fallbackRole, recoveryOutcome: "stopped", recoveryFingerprint: failureFingerprint });
         throw new RecoverableFailure("tool_error", "Subagent " + firstRole + " failed and fallback " + fallbackRole +
           " also failed: " + errorMessage(fallbackError).slice(0, 1_000), false, "failed");
       }
