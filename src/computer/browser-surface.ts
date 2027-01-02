@@ -60,11 +60,11 @@ interface CdpLike {
 export function isStableClickSelector(selector: string): boolean {
   const value = selector.trim();
   if (!value || value.length > 2048) return false;
-  return /^#[A-Za-z_][\\w-]*$/.test(value)
-    || /^\\[data-testid=(?:"[^"]+"|'[^']+')\\]$/.test(value)
-    || /^\\[name=(?:"[^"]+"|'[^']+')\\]$/.test(value)
-    || /^\\[role=(?:"[^"]+"|'[^']+')\\]\\[aria-label=(?:"[^"]+"|'[^']+')\\]$/.test(value)
-    || /^\\[aria-label=(?:"[^"]+"|'[^']+')\\]$/.test(value);
+  return /^#[A-Za-z_][\w-]*$/.test(value)
+    || /^\[data-testid=(?:"[^"]+"|'[^']+')\]$/.test(value)
+    || /^\[name=(?:"[^"]+"|'[^']+')\]$/.test(value)
+    || /^\[role=(?:"[^"]+"|'[^']+')\]\[aria-label=(?:"[^"]+"|'[^']+')\]$/.test(value)
+    || /^\[aria-label=(?:"[^"]+"|'[^']+')\]$/.test(value);
 }
 
 export function scaleComputerCoordinates(
