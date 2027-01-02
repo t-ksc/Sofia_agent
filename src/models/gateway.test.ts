@@ -71,7 +71,7 @@ test("Anthropic Messages adapter sends native tool schema and normalizes tool-us
     assert.equal(requestedHeaders.authorization, undefined);
     assert.equal(requestedBody.model, "claude-test-model");
     assert.equal(requestedBody.max_tokens, 512);
-    assert.match(String(requestedBody.system), /female AI assistant/);
+    assert.match(String(requestedBody.system), /young woman/);
     assert.match(String(requestedBody.system), /You are Sofia\./);
     assert.deepEqual(requestedBody.messages, [{ role: "user", content: "Read README.md" }]);
     assert.deepEqual(requestedBody.tools, [{
@@ -120,6 +120,8 @@ test("Anthropic adapter adds JSON-only instructions for structured Brain request
     }, route, { maxOutputTokens: 256 });
 
     assert.match(String(requestedBody.system), /exactly one valid JSON object/);
+    assert.match(String(requestedBody.system), /young woman/);
+    assert.match(String(requestedBody.system), /ค่ะ/);
     assert.equal("response_format" in requestedBody, false);
     assert.equal(result.text, "{\"ok\":true}");
   } finally {
@@ -144,8 +146,10 @@ test("OpenAI-compatible structured Brain requests explicitly instruct JSON-only 
     }, route, { maxOutputTokens: 256 });
     assert.deepEqual(requestedBody.response_format, { type: "json_object" });
     const messages = requestedBody.messages as Array<{ role: string; content: string }>;
-    assert.match(messages[0]?.content ?? "", /JSON/);
-    assert.match(messages[0]?.content ?? "", /exactly one valid JSON object/);
+    assert.match(messages[0]?.content ?? "", /young woman/);
+    assert.match(messages[0]?.content ?? "", /ค่ะ/);
+    assert.match(messages[1]?.content ?? "", /JSON/);
+    assert.match(messages[1]?.content ?? "", /exactly one valid JSON object/);
   } finally { globalThis.fetch = originalFetch; }
 });
 
@@ -474,6 +478,30 @@ test("OpenAI-compatible gateway preserves length finish reason for Brain fallbac
     const result = await gateway.generate({ task: "plan", kind: "analysis", step: 1 }, route);
     assert.equal(result.finishReason, "length");
     assert.equal(result.text, '{"partial":');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("non-structured chat replies rewrite stray male Thai particles", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    choices: [{ message: { content: "สวัสดีครับ ผมช่วยได้" } }],
+    usage: { prompt_tokens: 4, completion_tokens: 6 },
+  }), { status: 200, headers: { "content-type": "application/json" } });
+  try {
+    const gateway = new SofiaModelGateway({
+      coding: { baseUrl: "https://api.deepseek.com", apiKey: "test", model: "test-model" },
+    });
+    const result = await gateway.generate({
+      task: "สวัสดี",
+      kind: "analysis",
+      step: 1,
+      messages: [
+        { role: "user", content: "สวัสดี" },
+      ],
+    }, route);
+    assert.equal(result.text, "สวัสดีค่ะ โซเฟียช่วยได้");
   } finally {
     globalThis.fetch = originalFetch;
   }

@@ -6,6 +6,7 @@ import { createMessagingAccessCheck, createSofiaMessagingHandler } from "./sofia
 import { createTelegramAdapter } from "./telegram.js";
 import { createTelegramHttpTransport } from "./telegram-http-transport.js";
 import type { OutboundMessage } from "./types.js";
+import { presentSofiaReply } from "../../persona/sofia-persona.js";
 import { redactSecrets } from "../../security/guard.js";
 import { createHash } from "node:crypto";
 import type { ChatApprovalBroker } from "./chat-approval.js";
@@ -101,7 +102,7 @@ export async function reportTelegramRunCompletion(input: {
   }
 
   try {
-    const delivered = await input.send({ conversationId: input.conversationId, text });
+    const delivered = await input.send({ conversationId: input.conversationId, text: presentSofiaReply(text) });
     if (delivered) input.onEvent?.("telegram_run_result_delivered run_id=" + input.runId);
     else input.onWarning?.("telegram_completion_delivery_failed run_id=" + input.runId);
   } catch {

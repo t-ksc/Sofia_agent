@@ -29,6 +29,7 @@ import { isCodingTask, isProjectVerificationTool } from "./task-kind.js";
 import { chooseFinalAnswer, fallbackAnswerFromObservations, prefersThai } from "./action-answer.js";
 import { isBlockedObservationPreview } from "../browser/challenge.js";
 import { fallbackSearchUrls, isSearchTask } from "../browser/search-fallback.js";
+import { presentSofiaReply, sofiaPersonaInstructions } from "../persona/sofia-persona.js";
 import { logSofia } from "./runtime-log.js";
 import type { ChatImage } from "../models/types.js";
 import { VISION_UNAVAILABLE_MESSAGE } from "../media/types.js";
@@ -1358,9 +1359,9 @@ export class SofiaBrain {
         observations: this.observations.slice(-12),
         ...(visual ? { visualObservation: visual } : {}),
         ...(this.userImages.length ? { attachedImages: this.userImages.length } : {}),
-        instruction: prefersThai(input.task)
-          ? "ตอบเป็นภาษาไทยอย่างกระชับ โดยใช้เฉพาะหลักฐานจาก observations ใส่ตัวเลขสำคัญ เช่น อุณหภูมิ สภาพอากาศ และ URL แหล่งที่มา ห้ามตอบว่า Task completed"
-          : "Answer the user's actual question concisely from the observations only. Include key facts and the source URL. Never reply with the generic phrase Task completed. Never treat a CAPTCHA, Google sorry, consent, or Cloudflare challenge page as the result.",
+        instruction: sofiaPersonaInstructions() + " " + (prefersThai(input.task)
+          ? "ตอบเป็นภาษาไทยอย่างกระชับ โดยใช้เฉพาะหลักฐานจาก observations ใส่ตัวเลขสำคัญ เช่น อุณหภูมิ สภาพอากาศ และ URL แหล่งที่มา ห้ามตอบว่า Task completed ใช้คำลงท้ายผู้หญิง ค่ะ/คะ และเรียกตัวเองว่า โซเฟีย"
+          : "Answer the user's actual question concisely from the observations only. Include key facts and the source URL. Never reply with the generic phrase Task completed. Never treat a CAPTCHA, Google sorry, consent, or Cloudflare challenge page as the result."),
       });
       const response = value && typeof value === "object" && !Array.isArray(value)
         ? (value as Record<string, unknown>).response
@@ -1382,11 +1383,11 @@ export class SofiaBrain {
     return {
       completed,
       state: this.state,
-      summary,
+      summary: presentSofiaReply(summary),
       changedFiles,
       changedFilesKnown,
       verification,
-      remainingRisks,
+      remainingRisks: remainingRisks.map((risk) => presentSofiaReply(risk)),
       usage: { ...this.usage },
     };
   }

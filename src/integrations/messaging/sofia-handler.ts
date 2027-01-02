@@ -4,6 +4,7 @@ import {
   type ChatMessageDeduplicator,
   type ChatRunStarter,
 } from "../chat-adapter.js";
+import { jobAcceptedMessage } from "../../persona/i18n.js";
 import type { InboundMessage } from "./types.js";
 
 export interface SofiaMessagingHandlerOptions {
@@ -89,7 +90,7 @@ export function createSofiaMessagingHandler(options: SofiaMessagingHandlerOption
         } catch {
           // Completion notifications must never prevent the normal acceptance acknowledgement.
         }
-        return `รับคำขอแล้วครับ กำลังเริ่มทำงาน (รหัสงาน: ${result.runId.slice(0, 8)})`;
+        return jobAcceptedMessage(result.runId.slice(0, 8));
       case "forbidden":
         return "Access denied.";
       case "rejected":

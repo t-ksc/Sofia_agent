@@ -4,6 +4,8 @@
  * reconciliation; only non-idempotent external effects require that path.
  */
 
+import { reconcilingPausedNotice } from "../persona/i18n.js";
+
 const IDEMPOTENT_BROWSER_TOOLS = new Set([
   "browser.open",
   "browser.goto",
@@ -149,11 +151,5 @@ export function dedupeDiagnosticText(parts: readonly unknown[], limit = 6000): s
 }
 
 export function reconcilingChatMessage(jobId: string): string {
-  return [
-    "งานนี้หยุดชั่วคราว เพราะยังยืนยันผลของการกระทำบนหน้าเว็บไม่ได้",
-    "This job paused because Sofia could not confirm a page action.",
-    "Job ID: " + jobId,
-    "ส่ง /resume " + jobId + " เพื่อให้ Sofia ตรวจสอบหน้าแล้วทำต่อ หรือ /cancel " + jobId + " เพื่อยกเลิก",
-    "Send /resume " + jobId + " so Sofia can check the page and continue, or /cancel " + jobId + " to stop.",
-  ].join("\n");
+  return reconcilingPausedNotice(jobId);
 }

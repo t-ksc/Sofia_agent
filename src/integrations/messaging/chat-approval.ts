@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import type { ApprovalHandler, ApprovalRequest } from "../../agent/approval.js";
 import type { JobRuntime } from "../../brain/job-runtime.js";
 import { redactSecrets } from "../../security/guard.js";
+import { approvalPromptThai } from "../../persona/i18n.js";
 import type { SecurityAuditSink } from "../../security/audit.js";
 import { isIrreversibleAction, ownerFullAccessEnabled } from "../../security/owner-access.js";
 
@@ -150,7 +151,7 @@ export function formatChatApprovalMessage(request: ApprovalRequest, approvalId: 
   const action = typeof request.input.action === "string" ? request.input.action : undefined;
   const minutes = Math.max(1, Math.round(timeoutMs / 60_000));
   return [
-    "Sofia ต้องการอนุมัติการกระทำบนเบราว์เซอร์ก่อนดำเนินการ",
+    approvalPromptThai(),
     "Sofia needs approval before this browser action.",
     "",
     "Action / การกระทำ: " + request.toolName,

@@ -10,6 +10,7 @@ import { browserScreenshotStore } from "../../browser/screenshot-store.js";
 import type { DiscordOutboundPayload } from "./discord-multipart.js";
 import type { ConversationMemoryService } from "../../memory/service.js";
 import { conversationMemoryKey } from "../../memory/conversation-key.js";
+import { presentSofiaReply } from "../../persona/sofia-persona.js";
 import { splitMessage } from "./format.js";
 import { ingestDiscordAttachments, appendMediaContext, defaultImageTask } from "../../media/ingest.js";
 import type { ChatImage } from "../../models/types.js";
@@ -41,7 +42,7 @@ function sanitizeDiscordReply(text: string): string {
 }
 
 function formatDiscordJobReply(status: string, jobId: string, summary: string): string {
-  const answer = sanitizeDiscordReply(summary).trim();
+  const answer = presentSofiaReply(sanitizeDiscordReply(summary)).trim();
   if (status === "reconciling") return answer;
   if (status === "completed") {
     return answer + (jobId ? "\n\n`" + jobId + "`" : "");

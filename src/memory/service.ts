@@ -9,6 +9,15 @@ import { loadConversationMemoryConfig, type ConversationMemoryConfig } from "./c
 import { buildConversationContext, assistantReplyFromOutcome } from "./context.js";
 import { FileConversationStore } from "./conversation-store.js";
 import { extractFactsFromMessage } from "./facts.js";
+import {
+  memoryClearedAllNotice,
+  memoryClearedConversationNotice,
+  memoryDisabledNotice,
+  memoryForgotNotice,
+  memoryNoMatchNotice,
+  memoryRememberedNotice,
+  memorySaveFailedNotice,
+} from "../persona/i18n.js";
 import { clipMemoryText } from "./sanitize.js";
 
 export interface ConversationMemoryServiceOptions {
@@ -154,7 +163,7 @@ export class ConversationMemoryService {
   }): Promise<string | undefined> {
     const command = parseMemoryCommand(input.text);
     if (!command) return undefined;
-    if (!this.enabled) return "Memory is disabled on this server. / ระบบความจำถูกปิดอยู่";
+    if (!this.enabled) return memoryDisabledNotice();
     return this.executeCommand(command, input);
   }
 
@@ -179,27 +188,27 @@ export class ConversationMemoryService {
     }
     if (command.type === "forget-conversation") {
       await this.store.clear(input.conversationKey);
-      return "Cleared this conversation history. / ลบบทสนทนานี้แล้ว";
+      return memoryClearedConversationNotice();
     }
     if (command.type === "forget-all") {
       await this.store.clear(input.conversationKey);
       await this.userMemory?.clear(input.principalId);
-      return "Cleared this conversation and saved facts. / ลบบทสนทนาและความจำทั้งหมดแล้ว";
+      return memoryClearedAllNotice();
     }
     if (command.type === "forget-fact") {
       if (!this.userMemory) return "No saved facts store is available.";
       const matches = await this.userMemory.find(input.principalId, command.query, 8);
-      if (!matches.length) return "No matching saved fact. / ไม่พบความจำที่ตรงกัน";
+      if (!matches.length) return memoryNoMatchNotice();
       for (const entry of matches) await this.userMemory.delete(input.principalId, entry.id);
-      return "Forgot " + matches.length + " matching fact(s). / ลบความจำที่ตรงกันแล้ว";
+      return memoryForgotNotice(matches.length);
     }
     const saved = [
       ...await this.captureFacts(input.principalId, command.text),
       ...await this.captureFacts(input.principalId, "remember that " + command.text),
       ...await this.captureFacts(input.principalId, "จำไว้ว่า " + command.text),
     ];
-    if (!saved.length) return "I could not save that memory. / บันทึกความจำนั้นไม่ได้";
-    return "Remembered: " + [...new Set(saved)].join("; ") + " / จำไว้แล้ว";
+    if (!saved.length) return memorySaveFailedNotice();
+    return memoryRememberedNotice([...new Set(saved)].join("; "));
   }
 
   help(): string {
