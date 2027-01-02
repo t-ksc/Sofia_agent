@@ -7,6 +7,13 @@ import {
   UNLIMITED_TOKENS,
 } from "./inference-limits.js";
 import { userFacingBrainFailure } from "./user-facing-error.js";
+import {
+  isBrowserNavigationCall,
+  isBrowserSessionSetupCall,
+  isIdempotentRetryableCall,
+  navigationObserveAccepts,
+} from "./tool-retry.js";
+import { logSofia } from "./runtime-log.js";
 
 import {
   digest,
@@ -51,16 +58,6 @@ import type {
   VerificationResult,
 } from "./types.js";
 
-function canonicalHttpUrl(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  try {
-    const url = new URL(value);
-    return url.protocol === "http:" || url.protocol === "https:" ? url.href : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 const DEFAULT_LIMITS: BrainLimits = {
   maxSteps: 40,
   maxToolCalls: 100,
@@ -96,8 +93,9 @@ class RecoverableFailure extends Error {
   constructor(
     readonly category: FailureCategory,
     message: string,
-    /** True only when the gateway proves the tool was rejected before execution. */
+    /** True when the step may be retried or the adapter reported a definitive failure. */
     readonly retrySafe = false,
+    readonly outcome?: "completed" | "failed" | "not_started" | "safe_to_retry" | "uncertain",
   ) {
     super(message);
     this.name = "RecoverableFailure";
@@ -540,7 +538,8 @@ export class SofiaBrain {
 
       if (
         descriptor.effects.includes("network") &&
-        this.dependencies.allowNetwork === false
+        this.dependencies.allowNetwork === false &&
+        !step.call.tool.startsWith("browser.")
       ) {
         throw new RecoverableFailure(
           "network_error",
@@ -713,125 +712,66 @@ export class SofiaBrain {
       stepId: step.id,
     });
 
-    let result: ToolResult;
+    const retrySafeCall = isIdempotentRetryableCall(step.call.tool, step.call.input, descriptor.effects);
+    const maxAttempts = retrySafeCall && step.call.tool.startsWith("browser.") ? 3 : 1;
+    let result: ToolResult | undefined;
+    let lastFailure: unknown;
 
-    try {
-      result = await this.io(() =>
-        this.dependencies.tools.execute(step.call, {
-          runId: this.runId,
-          ...(principalId ? { principalId } : {}),
-          signal: this.signal,
-          requireApproval:
-            descriptor.effects.includes("destructive") ||
-            descriptor.effects.includes("write") ||
-            descriptor.effects.includes("shell"),
-          notifyApproval: (waiting) => {
-            if (waiting) {
-              this.pauseRunTimeout?.();
-              if (this.state === "executing") {
-                this.move("waiting_approval");
-              }
-            } else {
-              if (this.state === "waiting_approval") {
-                this.move("executing");
-              }
-              this.resumeRunTimeout?.();
-            }
-          },
-        }),
-      );
-    } catch (error) {
-      if (this.signal.aborted) throw error;
-
-      // A browser navigation can finish at the remote page even when the
-      // navigation call loses its acknowledgement (for example, a timeout
-      // after Chromium committed the document). Reconcile through a separate,
-      // read-only observation before classifying the side effect as uncertain.
-      // Never replay navigation automatically: only accept an exact URL match.
-      const navigationPageId = step.call.input.pageId ?? step.call.input.page_id;
-      if ((step.call.tool === "browser.goto" || step.call.tool === "browser.navigate") &&
-          typeof navigationPageId === "string" &&
-          typeof step.call.input.url === "string") {
-        try {
-          const observed = await this.dependencies.tools.execute(
-            { tool: "browser.observe", input: { pageId: navigationPageId } },
-            {
-              runId: this.runId,
-              ...(principalId ? { principalId } : {}),
-              signal: this.signal,
-              requireApproval: false,
-              notifyApproval: () => {},
-            },
-          );
-          const requestedUrl = new URL(step.call.input.url).href;
-          const observedData = observed.data && typeof observed.data === "object"
-            ? observed.data as Record<string, unknown>
-            : undefined;
-          const observedUrl = observed.ok && typeof observedData?.url === "string"
-            ? new URL(observedData.url).href
-            : undefined;
-          if (observed.ok && observed.evidenceId && observedUrl === requestedUrl) {
-            result = {
-              ok: true,
-              data: {
-                url: observedUrl,
-                title: observedData?.title,
-                reconciledAfterUncertainNavigation: true,
-              },
-              evidenceId: observed.evidenceId,
-            };
-          } else {
-            throw error;
-          }
-        } catch {
-          throw new RecoverableFailure(failureCategory(error), errorMessage(error));
-        }
-      } else {
-        throw new RecoverableFailure(failureCategory(error), errorMessage(error));
-      }
-    }
-
-    // RegistryToolGateway reports adapter exceptions as ok:false instead of
-    // throwing. Reconcile that path too; otherwise the in-flight marker remains
-    // set and the outer loop reports a generic uncertain-outcome failure even
-    // when the browser has already committed the requested navigation.
-    if (!result.ok && result.outcome !== "not_started" && result.outcome !== "safe_to_retry" &&
-        (step.call.tool === "browser.goto" || step.call.tool === "browser.navigate") &&
-        typeof (step.call.input.pageId ?? step.call.input.page_id) === "string" &&
-        typeof step.call.input.url === "string") {
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      lastFailure = undefined;
       try {
-        const observed = await this.dependencies.tools.execute(
-          { tool: "browser.observe", input: { pageId: String(step.call.input.pageId ?? step.call.input.page_id) } },
-          {
+        result = await this.io(() =>
+          this.dependencies.tools.execute(step.call, {
             runId: this.runId,
             ...(principalId ? { principalId } : {}),
             signal: this.signal,
-            requireApproval: false,
-            notifyApproval: () => {},
-          },
-        );
-        const requestedUrl = new URL(step.call.input.url).href;
-        const observedData = observed.data && typeof observed.data === "object"
-          ? observed.data as Record<string, unknown>
-          : undefined;
-        const observedUrl = observed.ok && typeof observedData?.url === "string"
-          ? new URL(observedData.url).href
-          : undefined;
-        if (observed.ok && observed.evidenceId && observedUrl === requestedUrl) {
-          result = {
-            ok: true,
-            data: {
-              url: observedUrl,
-              title: observedData?.title,
-              reconciledAfterUncertainNavigation: true,
+            requireApproval:
+              descriptor.effects.includes("destructive") ||
+              descriptor.effects.includes("write") ||
+              descriptor.effects.includes("shell"),
+            notifyApproval: (waiting) => {
+              if (waiting) {
+                this.pauseRunTimeout?.();
+                if (this.state === "executing") {
+                  this.move("waiting_approval");
+                }
+              } else {
+                if (this.state === "waiting_approval") {
+                  this.move("executing");
+                }
+                this.resumeRunTimeout?.();
+              }
             },
-            evidenceId: observed.evidenceId,
-          };
-        }
-      } catch {
-        // No reliable observation: retain the original failure and in-flight guard.
+          }),
+        );
+      } catch (error) {
+        if (this.signal.aborted) throw error;
+        lastFailure = error;
+        result = {
+          ok: false,
+          outcome: retrySafeCall ? "safe_to_retry" : "uncertain",
+          data: null,
+          evidenceId: "threw-" + step.id,
+          error: { category: failureCategory(error), message: errorMessage(error) },
+        };
       }
+
+      // A browser navigation can finish at the remote page even when the
+      // navigation call loses its acknowledgement. Confirm with a read-only
+      // observation, including same-site redirects such as apex ↔ www.
+      if (result && !result.ok && isBrowserNavigationCall(step.call.tool)) {
+        const confirmed = await this.confirmBrowserNavigation(step, principalId);
+        if (confirmed) result = confirmed;
+      }
+
+      if (result?.ok) break;
+      if (!retrySafeCall || attempt === maxAttempts) break;
     }
+
+    if (!result) {
+      throw new RecoverableFailure("tool_error", "Tool execution produced no result");
+    }
+    if (!result.ok && lastFailure && this.signal.aborted) throw lastFailure;
 
     const p = preview(result.data);
     const fenced = fenceUntrustedOutput(step.call.tool, p.text);
@@ -855,14 +795,67 @@ export class SofiaBrain {
     });
 
     if (!result.ok) {
+      const message = result.error?.message ?? "Tool execution failed";
+      logSofia("brain.tool.failed", {
+        runId: this.runId,
+        stepId: step.id,
+        tool: step.call.tool,
+        outcome: result.outcome ?? (retrySafeCall ? "safe_to_retry" : "uncertain"),
+        error: message.slice(0, 500),
+      });
+      const definitive = result.outcome === "not_started" ||
+        result.outcome === "safe_to_retry" ||
+        result.outcome === "failed" ||
+        retrySafeCall;
       throw new RecoverableFailure(
         result.error?.category ?? "tool_error",
-        result.error?.message ?? "Tool execution failed",
-        result.outcome === "not_started" || result.outcome === "safe_to_retry",
+        message,
+        definitive,
+        result.outcome ?? (definitive ? "failed" : "uncertain"),
       );
     }
 
     return observation;
+  }
+
+  private async confirmBrowserNavigation(
+    step: ExecutionPlan["steps"][number],
+    principalId?: string,
+  ): Promise<ToolResult | undefined> {
+    const navigationPageId = step.call.input.pageId ?? step.call.input.page_id;
+    if (typeof navigationPageId !== "string" || typeof step.call.input.url !== "string") {
+      return undefined;
+    }
+    try {
+      const observed = await this.dependencies.tools.execute(
+        { tool: "browser.observe", input: { pageId: navigationPageId } },
+        {
+          runId: this.runId,
+          ...(principalId ? { principalId } : {}),
+          signal: this.signal,
+          requireApproval: false,
+          notifyApproval: () => {},
+        },
+      );
+      const observedData = observed.data && typeof observed.data === "object"
+        ? observed.data as Record<string, unknown>
+        : undefined;
+      if (observed.ok && observed.evidenceId && navigationObserveAccepts(step.call.input.url, observedData?.url)) {
+        return {
+          ok: true,
+          outcome: "completed",
+          data: {
+            url: observedData?.url,
+            title: observedData?.title,
+            reconciledAfterUncertainNavigation: true,
+          },
+          evidenceId: observed.evidenceId,
+        };
+      }
+    } catch {
+      // Observation is best-effort; the caller retries idempotent navigation.
+    }
+    return undefined;
   }
 
   private async verify(
@@ -1176,48 +1169,49 @@ export class SofiaBrain {
           const step = stepsById.get(stepId);
           if (!step) throw new Stop("Cannot reconcile missing in-flight step: " + stepId);
 
-          if (step.call.tool === "browser.goto" || step.call.tool === "browser.navigate") {
-            const pageId = step.call.input.pageId ?? step.call.input.page_id;
-            const requestedUrl = canonicalHttpUrl(step.call.input.url);
-            if (typeof pageId !== "string" || !requestedUrl) {
-              throw new Stop("Cannot safely reconcile browser navigation with incomplete page or URL data: " + stepId);
+          if (isBrowserNavigationCall(step.call.tool)) {
+            const confirmed = await this.confirmBrowserNavigation(step, input.principalId);
+            if (confirmed?.evidenceId) {
+              reconciledBrowserSteps.push({
+                stepId, tool: step.call.tool, evidenceId: confirmed.evidenceId, data: confirmed.data,
+              });
+              continue;
             }
-            let observed: ToolResult;
-            try {
-              observed = await this.io(() => this.dependencies.tools.execute(
-                { tool: "browser.observe", input: { pageId } },
-                {
-                  runId: this.runId,
-                  ...(input.principalId ? { principalId: input.principalId } : {}),
-                  signal: this.signal,
-                  requireApproval: false,
-                  notifyApproval: () => {},
-                },
-              ));
-            } catch {
-              throw new Stop("Browser navigation remains uncertain; the original page could not be observed: " + stepId);
-            }
-            const observedData = observed.data && typeof observed.data === "object"
-              ? observed.data as Record<string, unknown>
-              : undefined;
-            const observedUrl = observed.ok ? canonicalHttpUrl(observedData?.url) : undefined;
-            if (!observed.ok || !observed.evidenceId || observedUrl !== requestedUrl) {
-              throw new Stop("Browser navigation remains uncertain; observed page does not confirm the requested destination: " + stepId);
-            }
-            reconciledBrowserSteps.push({
-              stepId, tool: step.call.tool, evidenceId: observed.evidenceId, data: observed.data,
-            });
+            // Navigation is idempotent: if the page cannot confirm the destination,
+            // drop the in-flight marker and retry instead of blocking the job.
+            clearInFlightStepIds.push(stepId);
             continue;
           }
 
           const effects = this.dependencies.tools.describe(step.call.tool)?.effects;
-          const safeReadOnly = Boolean(effects?.length) &&
-            effects!.every((effect) => effect === "read") &&
-            !step.call.tool.startsWith("browser.");
-          if (!safeReadOnly) {
-            throw new Stop("A persisted tool outcome is uncertain and cannot be replayed safely: " + stepId + " (" + step.call.tool + ")");
+          if (isIdempotentRetryableCall(step.call.tool, step.call.input, effects)) {
+            clearInFlightStepIds.push(stepId);
+            continue;
           }
-          clearInFlightStepIds.push(stepId);
+
+          if (step.call.tool.startsWith("browser.")) {
+            const pageId = step.call.input.pageId ?? step.call.input.page_id;
+            if (typeof pageId === "string") {
+              try {
+                await this.io(() => this.dependencies.tools.execute(
+                  { tool: "browser.observe", input: { pageId } },
+                  {
+                    runId: this.runId,
+                    ...(input.principalId ? { principalId: input.principalId } : {}),
+                    signal: this.signal,
+                    requireApproval: false,
+                    notifyApproval: () => {},
+                  },
+                ));
+              } catch {
+                // Observation is advisory; the user still has to confirm the page action.
+              }
+            }
+          }
+          throw new Stop(
+            "A persisted tool outcome is uncertain and cannot be replayed safely: " +
+            stepId + " (" + step.call.tool + "). Check the page, then resume this job.",
+          );
         }
 
         for (const stepId of clearInFlightStepIds) inFlightStepIds.delete(stepId);
@@ -1251,6 +1245,23 @@ export class SofiaBrain {
           this.emit({ type: "brain.tool.reconciled", stepId: reconciled.stepId, passed: true });
         }
       }
+
+      // Browser sessions are disposed after each Brain.run. If resume still has
+      // unfinished page work, replay session setup instead of addressing a dead page.
+      if (resumed) {
+        const remainingBrowserPageWork = currentPlan.steps.some((step) =>
+          step.call.tool.startsWith("browser.") &&
+          step.call.tool !== "browser.open" &&
+          !completedStepIds.has(step.id),
+        );
+        if (remainingBrowserPageWork) {
+          for (const step of currentPlan.steps) {
+            if (isBrowserSessionSetupCall(step.call.tool) && completedStepIds.has(step.id)) {
+              completedStepIds.delete(step.id);
+            }
+          }
+        }
+      }
       await checkpointState(currentPlan);
 
       let completed = false;
@@ -1277,22 +1288,39 @@ export class SofiaBrain {
               // Persist the intent before the tool can produce a side effect.
               await checkpointState(currentPlan);
             },
+            retainInFlightOnFailure: (step, error) => {
+              if (error instanceof RecoverableFailure && error.retrySafe) return false;
+              const effects = this.dependencies.tools.describe(step.call.tool)?.effects;
+              if (isIdempotentRetryableCall(step.call.tool, step.call.input, effects)) return false;
+              return error instanceof RecoverableFailure
+                ? error.outcome === "uncertain" || error.outcome === undefined
+                : true;
+            },
+            canReplayInFlight: (step) => {
+              const effects = this.dependencies.tools.describe(step.call.tool)?.effects;
+              return isIdempotentRetryableCall(step.call.tool, step.call.input, effects);
+            },
             execute: async (step) => {
               // All side effects remain inside Brain.executeStep -> ToolGateway.
               try {
                 await this.executeStep(step, input.principalId);
               } catch (error) {
-                if (error instanceof RecoverableFailure && error.retrySafe) {
-                  // Clear the durable intent only when the gateway proves the
-                  // adapter was rejected before it could start. If this checkpoint
-                  // fails, restore the guard and stop rather than risk a replay.
+                const retrySafe = error instanceof RecoverableFailure && error.retrySafe;
+                const idempotent = isIdempotentRetryableCall(
+                  step.call.tool,
+                  step.call.input,
+                  this.dependencies.tools.describe(step.call.tool)?.effects,
+                );
+                if (retrySafe || idempotent) {
+                  // Record a definitive failure (or a retry-safe miss) instead of
+                  // leaving the started marker dangling.
                   const previousInFlight = inFlightStepIds;
                   inFlightStepIds = new Set([...inFlightStepIds].filter((id) => id !== step.id));
                   try {
                     await checkpointState(currentPlan);
                   } catch {
                     inFlightStepIds = previousInFlight;
-                    throw new Stop("Could not durably clear a confirmed pre-execution tool rejection.");
+                    throw new Stop("Could not durably record a finished tool outcome.");
                   }
                 }
                 throw error;
@@ -1424,11 +1452,21 @@ export class SofiaBrain {
           if (this.signal.aborted) throw error;
           if (error instanceof Stop) throw error;
           if (inFlightStepIds.size > 0) {
-            throw new Stop(
-              "A tool step may have started but its outcome was not durably confirmed (" +
-              [...inFlightStepIds].join(", ") +
-              "). Automatic retry is blocked; reconcile the external side effect before resuming.",
-            );
+            const unresolved = [...inFlightStepIds].filter((stepId) => {
+              const step = currentPlan?.steps.find((candidate) => candidate.id === stepId);
+              if (!step) return true;
+              const effects = this.dependencies.tools.describe(step.call.tool)?.effects;
+              return !isIdempotentRetryableCall(step.call.tool, step.call.input, effects);
+            });
+            if (unresolved.length > 0) {
+              throw new Stop(
+                "A tool step may have started but its outcome was not durably confirmed (" +
+                unresolved.join(", ") +
+                "). Automatic retry is blocked; reconcile the external side effect before resuming.",
+              );
+            }
+            inFlightStepIds = new Set();
+            await checkpointState(currentPlan);
           }
 
           this.move("diagnosing");
@@ -1654,6 +1692,11 @@ export class SofiaBrain {
       });
 
       const visibleMessage = userFacingBrainFailure(message);
+      logSofia("brain.failed", {
+        runId: this.runId,
+        reason: message.slice(0, 500),
+        inFlightStepIds: [],
+      });
       if (visibleMessage !== message) {
         console.error("[Sofia Brain failure]", { reason: message.slice(0, 300) });
       }

@@ -1167,7 +1167,7 @@ test("Brain reconciles browser.navigate when the gateway returns an explicit fai
       },
     }],
   });
-  assert.equal(navigations, 1, "uncertain browser.navigate must not be replayed");
+  assert.equal(navigations, 1, "confirmed browser.navigate must not be replayed");
   assert.equal(observed, 2, "reconciliation observe plus acceptance-criterion observe");
   assert.equal(report.completed, true, report.summary);
 });
@@ -1472,3 +1472,149 @@ test("Brain does not complete a coding task whose read-only plan produced no fil
   });
   assert.equal(report.completed, false, report.summary);
 });
+
+test("Brain retries an interrupted browser navigation until the job completes", async () => {
+  const tools = makeTools();
+  const target = "https://www.google.com/";
+  let navigations = 0;
+  tools.listTools = () => [
+    { name: "browser.goto", description: "Navigate", effects: ["browser", "read"] as const },
+    { name: "browser.observe", description: "Observe", effects: ["read"] as const },
+  ];
+  tools.describe = (name) => name === "browser.goto"
+    ? { effects: ["browser", "read"] }
+    : name === "browser.observe" ? { effects: ["read"] } : undefined;
+  tools.execute = async (call) => {
+    if (call.tool === "browser.goto") {
+      navigations += 1;
+      if (navigations === 1) {
+        return {
+          ok: false,
+          outcome: "safe_to_retry",
+          data: null,
+          evidenceId: "goto-timeout",
+          error: { category: "network_error", message: "browser.goto timed out after 30000ms." },
+        };
+      }
+      return { ok: true, outcome: "completed", data: { url: target, title: "Google" }, evidenceId: "goto-ok" };
+    }
+    if (call.tool === "browser.observe") {
+      const url = navigations >= 2 ? target : "about:blank";
+      return { ok: true, outcome: "completed", data: { url, title: url === target ? "Google" : "" }, evidenceId: "observe-" + navigations };
+    }
+    return { ok: false, data: null, evidenceId: "unknown", error: { category: "tool_error", message: "unknown" } };
+  };
+  const brain = createSofiaBrain({
+    dependencies: { reasoner: makeReasoner(), tools, allowShell: false, allowNetwork: false, onRunSnapshot() {} },
+    limits: { maxSteps: 6, maxToolCalls: 12, maxReplans: 1, maxModelCalls: 4, maxTokens: 1000, maxContextTokens: 500, maxOutputTokens: 100, timeoutMs: 5000 },
+  });
+  const report = await brain.run({
+    task: "Open Google",
+    plan: {
+      strategy: "initial",
+      reason: "Navigate to Google.",
+      steps: [{ id: "goto-google", objective: "Open Google", dependencies: [], call: { tool: "browser.goto", input: { pageId: "page-1", url: "https://google.com" } } }],
+    },
+    acceptanceCriteria: [{
+      id: "page-open",
+      description: "The browser is on Google",
+      probe: { tool: "browser.observe", input: { pageId: "page-1" } },
+      evaluate(data) {
+        return { passed: !!data && typeof data === "object" && String((data as { url?: string }).url ?? "").includes("google.com"), detail: "Google is open." };
+      },
+    }],
+  });
+  assert.ok(navigations >= 2, "uncertain navigation must be retried automatically");
+  assert.equal(report.completed, true, report.summary);
+});
+
+test("Brain accepts a redirected navigation when observe shows the same site", async () => {
+  const tools = makeTools();
+  let navigations = 0;
+  tools.listTools = () => [
+    { name: "browser.goto", description: "Navigate", effects: ["browser", "read"] as const },
+    { name: "browser.observe", description: "Observe", effects: ["read"] as const },
+  ];
+  tools.describe = (name) => name === "browser.goto"
+    ? { effects: ["browser", "read"] }
+    : name === "browser.observe" ? { effects: ["read"] } : undefined;
+  tools.execute = async (call) => {
+    if (call.tool === "browser.goto") {
+      navigations += 1;
+      return {
+        ok: false,
+        outcome: "uncertain",
+        data: null,
+        evidenceId: "goto-redirect-ack",
+        error: { category: "network_error", message: "Navigation acknowledgement timed out" },
+      };
+    }
+    if (call.tool === "browser.observe") {
+      return { ok: true, data: { url: "https://www.google.com/", title: "Google" }, evidenceId: "observe-google" };
+    }
+    return { ok: false, data: null, evidenceId: "unknown", error: { category: "tool_error", message: "unknown" } };
+  };
+  const brain = createSofiaBrain({
+    dependencies: { reasoner: makeReasoner(), tools, allowShell: false, allowNetwork: false, onRunSnapshot() {} },
+    limits: { maxSteps: 4, maxToolCalls: 10, maxReplans: 1, maxModelCalls: 4, maxTokens: 1000, maxContextTokens: 500, maxOutputTokens: 100, timeoutMs: 5000 },
+  });
+  const report = await brain.run({
+    task: "Open Google",
+    plan: {
+      strategy: "initial",
+      reason: "Navigate to Google.",
+      steps: [{ id: "goto-google", objective: "Open Google", dependencies: [], call: { tool: "browser.goto", input: { pageId: "page-1", url: "https://google.com" } } }],
+    },
+    acceptanceCriteria: [{
+      id: "page-open",
+      description: "The browser is on Google",
+      probe: { tool: "browser.observe", input: { pageId: "page-1" } },
+      evaluate(data) {
+        return { passed: !!data && typeof data === "object" && String((data as { url?: string }).url ?? "").includes("google.com"), detail: "Google is open." };
+      },
+    }],
+  });
+  assert.equal(navigations, 1, "a committed same-site redirect must confirm navigation without replay");
+  assert.equal(report.completed, true, report.summary);
+});
+
+test("Brain reconciles an uncertain non-idempotent submit click instead of retrying it", async () => {
+  const tools = makeTools();
+  let clicks = 0;
+  tools.listTools = () => [
+    { name: "browser.click", description: "Click", effects: ["browser"] as const },
+    { name: "browser.observe", description: "Observe", effects: ["read"] as const },
+  ];
+  tools.describe = (name) => name === "browser.click"
+    ? { effects: ["browser"] }
+    : name === "browser.observe" ? { effects: ["read"] } : undefined;
+  tools.execute = async (call) => {
+    if (call.tool === "browser.click") {
+      clicks += 1;
+      return {
+        ok: false,
+        outcome: "uncertain",
+        data: null,
+        evidenceId: "click-timeout",
+        error: { category: "tool_error", message: "browser.click timed out after 15000ms." },
+      };
+    }
+    return { ok: true, data: { url: "https://example.com/", title: "Example" }, evidenceId: "observe" };
+  };
+  const brain = createSofiaBrain({
+    dependencies: { reasoner: makeReasoner(), tools, allowShell: false, allowNetwork: false, onRunSnapshot() {} },
+    limits: { maxSteps: 4, maxToolCalls: 10, maxReplans: 1, maxModelCalls: 4, maxTokens: 1000, maxContextTokens: 500, maxOutputTokens: 100, timeoutMs: 5000 },
+  });
+  const report = await brain.run({
+    task: "Submit the form",
+    plan: {
+      strategy: "initial",
+      reason: "Click submit.",
+      steps: [{ id: "submit-form", objective: "Submit", dependencies: [], call: { tool: "browser.click", input: { pageId: "page-1", selector: "button[type=submit]" } } }],
+    },
+  });
+  assert.equal(clicks, 1, "an uncertain submit click must not be replayed");
+  assert.equal(report.completed, false);
+  assert.match(report.summary, /outcome was not durably confirmed|cannot be replayed safely|reconcile/i);
+});
+

@@ -1,4 +1,5 @@
 import type { JobRecord, JobRuntime } from "../../brain/job-runtime.js";
+import { dedupeDiagnosticText, reconcilingChatMessage } from "../../brain/tool-retry.js";
 import { containsPromptInjection, redactSecrets } from "../../security/guard.js";
 
 export interface DiscordDurableJobResult {
@@ -67,24 +68,24 @@ export async function waitForDiscordTask(
   if (current.status === "completed") {
     return { id: current.id, status: "completed", summary: current.result?.summary?.trim() || "Sofia completed the task." };
   }
-  const failureDetails = [
+  if (current.status === "reconciling") {
+    return { id: current.id, status: "reconciling", summary: reconcilingChatMessage(current.id) };
+  }
+  const summary = dedupeDiagnosticText([
     current.error,
     current.result?.summary,
     ...(current.result?.remainingRisks ?? []),
     ...(current.result?.verification ?? [])
       .filter((item) => !item.passed)
       .map((item) => item.criterionId + ": " + item.detail),
-  ].map((item) => String(item ?? "").trim()).filter(Boolean);
-  const summary = [...new Set(failureDetails)].join("\\n").slice(0, 6000);
+  ]);
   return {
     id: current.id,
     status: current.status,
     summary: summary || (
       current.status === "cancelled"
         ? "Sofia job was cancelled."
-        : current.status === "reconciling"
-          ? "Sofia job requires side-effect reconciliation before it can continue. Automatic retry is blocked."
-          : "Sofia job failed without a diagnostic report. Check the job record and runtime logs."
+        : "Sofia job failed without a diagnostic report. Check the job record and runtime logs."
     ),
   };
 }

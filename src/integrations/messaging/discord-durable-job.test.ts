@@ -54,6 +54,40 @@ test("Discord durable job adapter returns failed job details without throwing aw
   assert.equal(result.id, "discord-job-12345678");
 });
 
+test("Discord durable job adapter dedupes nested failure text", async () => {
+  const records: JobRecord[] = [];
+  const runtime = runtimeFor(records);
+  const promise = runDiscordTaskAsDurableJob(runtime, "inspect repository", "discord:123", { pollIntervalMs: 0 });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const repeated = "A tool step may have started but its outcome was not durably confirmed (goto-google).";
+  records[0]!.status = "failed";
+  records[0]!.error = "Brain execution failed: " + repeated + "\\n" + repeated;
+  records[0]!.result = {
+    summary: "Brain execution failed: " + repeated,
+    remainingRisks: [repeated],
+    completed: false,
+    verification: [],
+  } as unknown as JobRecord["result"];
+  const result = await promise;
+  assert.equal(result.status, "failed");
+  assert.equal(result.summary.split(repeated).length - 1, 1);
+  assert.doesNotMatch(result.summary, /\\n/);
+});
+
+test("Discord reconciling jobs return one bilingual resume prompt", async () => {
+  const records: JobRecord[] = [];
+  const runtime = runtimeFor(records);
+  const promise = runDiscordTaskAsDurableJob(runtime, "submit the form", "discord:123", { pollIntervalMs: 0 });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  records[0]!.status = "reconciling";
+  records[0]!.error = "Uncertain side effects require reconciliation. Automatic retry is blocked. Brain execution failed: uncertain.\\nuncertain";
+  const result = await promise;
+  assert.equal(result.status, "reconciling");
+  assert.match(result.summary, /\/resume discord-job-12345678/);
+  assert.match(result.summary, /This job paused/);
+  assert.equal(result.summary.split("Automatic retry is blocked").length - 1, 0);
+});
+
 test("Discord durable job adapter rejects empty tasks before submitting", async () => {
   const runtime = runtimeFor([]);
   await assert.rejects(

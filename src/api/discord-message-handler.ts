@@ -111,8 +111,12 @@ export function createDiscordMessageHandler(options: DiscordMessageHandlerOption
           }
           await options.sender.sendMessage(message.channelId, "Resume requested for job " + job.id + ".", undefined, message.id);
           void options.jobRuntime.resume(job.id).then(async (resumed) => {
-            const summary = resumed.result?.summary?.trim() || resumed.error?.trim() || "Sofia finished processing the resumed job.";
-            const content = "Sofia resumed job " + resumed.status + ".\nJob ID: " + resumed.id + "\n" + summary;
+            const summary = resumed.status === "reconciling"
+              ? ""
+              : (resumed.result?.summary?.trim() || resumed.error?.trim() || "Sofia finished processing the resumed job.");
+            const content = resumed.status === "reconciling"
+              ? "งานนี้ยังยืนยันผลไม่ได้ / This job still needs a page check.\nJob ID: " + resumed.id + "\nส่ง /resume " + resumed.id + " อีกครั้งหลังตรวจหน้า หรือ /cancel " + resumed.id + "\nSend /resume " + resumed.id + " after checking the page, or /cancel " + resumed.id + " to stop."
+              : "Sofia resumed job " + resumed.status + ".\nJob ID: " + resumed.id + "\n" + summary;
             await options.sender.sendMessage(message.channelId, content.slice(0, 1700));
             await options.jobRuntime.markNotificationDelivered?.(resumed.id);
           }).catch(async () => {

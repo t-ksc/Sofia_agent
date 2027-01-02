@@ -23,7 +23,7 @@ export interface BrainRunSnapshot {
   plan: ExecutionPlan;
   acceptanceCriteria: AcceptanceCriterion[];
   completedStepIds: string[];
-  /** Persisted before execution; resumed runs reconcile browser navigation, retry pure reads, and block unresolved side effects. */
+  /** Persisted before execution; resumed runs retry idempotent actions and block unresolved non-idempotent side effects. */
   inFlightStepIds?: string[];
   checkpointId: string;
   baselineSnapshotId?: string;

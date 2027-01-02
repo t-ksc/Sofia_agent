@@ -689,6 +689,45 @@ test("autonomous workspace writes still reject traversal and credential paths", 
 });
 
 
+test("browser navigation stays allowed when unrestricted network tools are disabled", async () => {
+  let navigated = false;
+  const registry = new MapToolRegistry([{
+    name: "browser.goto",
+    description: "Navigate",
+    inputSchema: { type: "object", properties: { pageId: { type: "string" }, url: { type: "string" } }, required: ["pageId", "url"] },
+    async execute() { navigated = true; return { url: "https://example.com/" }; },
+  }]);
+  const gateway = new RegistryToolGateway(
+    { runtime: runtime(), tools: registry },
+    { ...defaultPolicy, allowNetwork: false, allowBrowser: true, allowedHosts: ["example.com"] },
+  );
+  const result = await gateway.execute(
+    { tool: "browser.goto", input: { pageId: "page-1", url: "https://example.com/" } },
+    { runId: "browser-without-network-flag", signal: new AbortController().signal, requireApproval: false, notifyApproval() {} },
+  );
+  assert.equal(result.ok, true, result.error?.message);
+  assert.equal(navigated, true);
+});
+
+test("idempotent browser navigation failures are safe to retry", async () => {
+  const registry = new MapToolRegistry([{
+    name: "browser.goto",
+    description: "Navigate",
+    inputSchema: { type: "object", properties: { pageId: { type: "string" }, url: { type: "string" } }, required: ["pageId", "url"] },
+    async execute() { throw new Error("browser.goto timed out after 30000ms."); },
+  }]);
+  const gateway = new RegistryToolGateway(
+    { runtime: runtime(), tools: registry },
+    { ...defaultPolicy, allowNetwork: false, allowBrowser: true },
+  );
+  const result = await gateway.execute(
+    { tool: "browser.goto", input: { pageId: "page-1", url: "https://example.com/" } },
+    { runId: "browser-goto-retry", signal: new AbortController().signal, requireApproval: false, notifyApproval() {} },
+  );
+  assert.equal(result.ok, false);
+  assert.equal(result.outcome, "safe_to_retry");
+});
+
 test("read-only tool failures are marked safe to retry", async () => {
   const registry = new MapToolRegistry([{
     name: "workspace.read_file",

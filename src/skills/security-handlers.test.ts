@@ -13,13 +13,23 @@ import { AdvancedSkillRegistry } from "./advanced-skill-runtime.js";
 test("permission policy evaluator denies network actions without an allowlisted host", () => {
   const result = permissionPolicyEvaluator({
     runId: "run-1",
-    toolName: "browser.open",
+    toolName: "custom.fetch",
     input: { url: "https://untrusted.example" },
     effects: ["network"],
   }) as { allowed: boolean; requireApproval: boolean; reason?: string };
   assert.equal(result.allowed, false);
   assert.equal(result.requireApproval, true);
   assert.match(result.reason ?? "", /allowlisted/);
+});
+
+test("permission policy evaluator allows public browser navigation when no host allowlist is configured", () => {
+  const result = permissionPolicyEvaluator({
+    runId: "run-1",
+    toolName: "browser.goto",
+    input: { pageId: "page-1", url: "https://example.com/" },
+    effects: ["browser", "read"],
+  }) as { allowed: boolean };
+  assert.equal(result.allowed, true);
 });
 
 test("permission policy evaluator validates required action fields", () => {

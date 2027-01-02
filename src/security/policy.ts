@@ -40,7 +40,9 @@ export function toolPermission(policy:ExecutionPolicy,name:string,effects:readon
   if(effects.includes("destructive")&&!policy.allowDestructive)return{allow:false};
   if(effects.includes("shell")&&!policy.allowShell)return{allow:false};
   if(effects.includes("write")&&!policy.allowFileWrite)return{allow:false};
-  if(effects.includes("network")&&!policy.allowNetwork)return{allow:false};
+  // Browser navigation is authorized by allowBrowser and the browser host
+  // allowlist. SOFIA_ALLOW_NETWORK must not disable goto/open/observe.
+  if(effects.includes("network")&&!policy.allowNetwork&&!name.startsWith("browser."))return{allow:false};
   if(effects.includes("browser")&&!policy.allowBrowser)return{allow:false};
   return override;
 }
