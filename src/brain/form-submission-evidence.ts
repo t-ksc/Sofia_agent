@@ -11,7 +11,7 @@ export function isFormSubmissionBrowserCall(tool: string, input: Record<string, 
     .filter((value): value is string => typeof value === "string")
     .join(" ");
   return FORM_SUBMIT_LABEL.test(target) ||
-    /(?:type\\s*=\\s*["']?submit|\\bsubmit\\b)/i.test(target);
+    /(?:type\s*=\s*["']?submit|\bsubmit\b)/i.test(target);
 }
 
 export function hasFormSubmissionConfirmation(data: unknown): boolean {
@@ -19,7 +19,7 @@ export function hasFormSubmissionConfirmation(data: unknown): boolean {
   const record = data as Record<string, unknown>;
   const text = [record.content, record.title]
     .filter((value): value is string => typeof value === "string")
-    .join("\\n")
+    .join("\n")
     .slice(0, 100_000);
   return Boolean(text && SUBMISSION_RECEIPT.test(text));
 }
