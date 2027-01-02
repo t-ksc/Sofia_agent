@@ -119,6 +119,14 @@ export class RegistryToolGateway implements ToolGateway {
     // the configured WorkspaceRuntime. Keep the shell capability mandatory, but do not
     // require an interactive approval callback for this bounded internal verification.
     // Production shell remains constrained by assertSecurityConfiguration + Docker.
+    // Public HTTP GET/HEAD requests are read-only lookups. They still pass
+    // the network capability and public-host checks above, but must not wait
+    // for an interactive approval that chat integrations cannot provide.
+    const scopedHttpRead = call.tool === "http.fetch"
+      && ["GET", "HEAD"].includes(String(input.method ?? "GET").toUpperCase())
+      && descriptor.effects.includes("network")
+      && descriptor.effects.includes("read")
+      && !descriptor.effects.some((effect) => effect === "write" || effect === "shell" || effect === "browser" || effect === "destructive");
     const scopedProjectVerification = call.tool === "project.verify"
       && descriptor.effects.length === 1
       && descriptor.effects[0] === "shell"
@@ -133,8 +141,8 @@ export class RegistryToolGateway implements ToolGateway {
       || (!ownerAutonomous && (
         permission.requireApproval === true
         || canonicalPermission.requireApproval === true
-        || (assessment.requireApproval && !(scopedWorkspaceWrite && assessment.risk === "medium") && !scopedBrowserRead && !scopedProjectVerification)
-        || descriptor.effects.some((effect) => (effect === "shell" && !scopedProjectVerification) || effect === "destructive" || (effect === "browser" && !scopedBrowserRead))
+        || (assessment.requireApproval && !(scopedWorkspaceWrite && assessment.risk === "medium") && !scopedBrowserRead && !scopedProjectVerification && !scopedHttpRead)
+        || descriptor.effects.some((effect) => (effect === "shell" && !scopedProjectVerification) || effect === "destructive" || (effect === "browser" && !scopedBrowserRead) || (effect === "network" && !scopedHttpRead && !scopedBrowserRead))
       ));
     const capabilitySecret=this.policy.capabilitySecret;
     const capability=capabilitySecret?issueCapability({principalId:context.principalId??"anonymous",runId:context.runId,tool:call.tool,effects:descriptor.effects,risk:assessment.risk},capabilitySecret):undefined;
