@@ -1,6 +1,6 @@
 # Sofia Universal Agent Army — Rattle + Rust Hybrid
 
-Status: architecture and additive foundation; not a production-ready army platform.
+Status: owner-scoped API, persistent Army registry, nested execution planning, and durable sequential member runs are implemented on the integration branch. The full Rattle + Rust production runtime is not yet complete or deployed.
 
 ## Goals
 
@@ -55,8 +55,30 @@ Rattle is currently a research preview. The upstream project says it is not secu
 
 - `rust/sofia_army_runtime`: first deterministic domain-validation crate.
 - `rattle/army_contracts`: Rattle source workstream for identity and limit primitives.
-- `src/universal-army` (future integration): API/application services that connect the existing Brain and Tool Gateway.
+- `src/army`: owner-scoped Army definitions, hierarchy/dependency validation, filesystem persistence, nested execution-plan generation, and durable parent-run coordination.
+- `src/api/server.ts` and `src/api/entrypoint.ts`: authenticated Army CRUD/run endpoints and startup recovery through the existing Job Runtime.
+- `python/sofia_runtime`: parallel research implementation of Army graph planning, allocation, durable worker checkpoints, provider usage and budgets; it is not the Railway TypeScript production entrypoint.
+- `rust/sofia_army_runtime`: deterministic domain validation; bounded production scheduling and execution integration remain unfinished.
 - Existing durable jobs, security, tools, and audit modules remain authoritative.
+
+## Current implementation status
+
+- [x] Owner-scoped Army CRUD API with explicit read/write/execute scopes.
+- [x] Persistent filesystem Army registry with hashed owner paths, atomic publication, optimistic versions, and soft archive.
+- [x] Owner-scoped durable parent runs with immutable snapshots, child Job Runtime IDs, cancellation, and startup recovery.
+- [x] Nested child Army expansion into an immutable execution plan.
+- [x] Commander-first, stable dependency-aware member ordering.
+- [x] Per-member execution through the existing Sofia Job Runtime, Brain, Tool Gateway, approvals, and audit path.
+- [x] API and domain regression tests added; PR CI is being enabled for TypeScript, Python, Rust, and CodeQL.
+- [ ] Parallel worker-pool execution with per-agent isolation and resource scheduling.
+- [ ] Durable authenticated Agent Message Bus, shared-memory scopes, and cross-agent message recovery.
+- [ ] Rust runtime integration as the authoritative scheduler/contract enforcement boundary.
+- [ ] Versioned TypeScript/Rust Contract Gateway and fail-closed compatibility checks.
+- [ ] Reproducible Rattle toolchain and archived real proof outputs; current Rattle files are not proofs.
+- [ ] Shared transactional persistence and worker fencing before multiple Railway replicas.
+- [ ] Full load, failure-injection, tenant-isolation, and production acceptance tests.
+
+The current TypeScript coordinator executes member jobs sequentially and is bounded to 1,000 expanded members per run and four parent runs per process. This is a safe integration milestone, not a claim of parallel or horizontally scalable execution.
 
 ## Delivery phases
 
