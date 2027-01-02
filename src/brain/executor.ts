@@ -1366,7 +1366,7 @@ export class SofiaBrain {
       return Boolean(
         descriptor &&
         descriptor.effects.length > 0 &&
-        descriptor.effects.every((effect) => effect === "read"),
+        descriptor.effects.every((effect) => effect === "read" || (tool.startsWith("browser.") && effect === "browser")),
       );
     };
     // Final evidence capture must never invoke an unclassified or mutating tool,
