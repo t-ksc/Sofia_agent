@@ -74,3 +74,22 @@ test("shell output redacts environment secrets", async () => {
     else process.env.SOFIA_API_KEY = previous;
   }
 });
+
+test("Telegram allowlist users are not implicitly promoted to Sofia owners", async () => {
+  const { loadOwnerPrincipals } = await import("./owner-access.js");
+  const principals = loadOwnerPrincipals({
+    TELEGRAM_ALLOWED_USER_IDS: "111,222",
+    TELEGRAM_BOT_TOKEN: "configured",
+    SOFIA_API_KEY: "general-api-key",
+  } as NodeJS.ProcessEnv);
+  assert.deepEqual(principals, []);
+});
+
+test("only explicitly configured Telegram owner IDs receive owner identity", async () => {
+  const { loadOwnerPrincipals } = await import("./owner-access.js");
+  const principals = loadOwnerPrincipals({
+    TELEGRAM_ALLOWED_USER_IDS: "111,222",
+    SOFIA_OWNER_TELEGRAM_USER_IDS: "999,888",
+  } as NodeJS.ProcessEnv);
+  assert.deepEqual(principals, ["telegram:999", "telegram:888"]);
+});
