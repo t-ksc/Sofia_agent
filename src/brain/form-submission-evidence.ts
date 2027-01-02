@@ -1,6 +1,6 @@
 /** Explicit evidence for browser form submissions. A missing submit button is not proof. */
 
-const FORM_SUBMIT_LABEL = /(?:^|\\b)(?:submit|send|ส่ง|ส่งคำตอบ|ส่งฟอร์ม|ยืนยันการส่ง)(?:$|\\b)/i;
+const FORM_SUBMIT_LABEL = /submit|send|ส่ง|ยืนยันการส่ง/i;
 const SUBMISSION_RECEIPT = /(?:your response has been recorded|response has been recorded|your response was submitted|response submitted successfully|form submitted successfully|thank you for your response|คำตอบของคุณได้รับการบันทึกแล้ว|บันทึกคำตอบของคุณแล้ว|ส่งคำตอบเรียบร้อยแล้ว|ส่งคำตอบแล้ว|ส่งแบบฟอร์มเรียบร้อยแล้ว|ได้รับคำตอบของคุณแล้ว)/i;
 
 export function isFormSubmissionBrowserCall(tool: string, input: Record<string, unknown> = {}): boolean {
