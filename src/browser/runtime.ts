@@ -25,6 +25,7 @@ export interface BrowserSession {
   id: string;
   newPage(): Promise<BrowserPage>;
   close(): Promise<void>;
+  isClosed?(): boolean;
 }
 
 export interface BrowserLaunchOptions {
@@ -35,6 +36,67 @@ export interface BrowserLaunchOptions {
 export interface BrowserRuntime {
   launch(options?: BrowserLaunchOptions): Promise<BrowserSession>;
 }
+
+export interface PlaywrightBrowserRuntimeOptions {
+  headless?: boolean;
+  allowedHosts?: readonly string[];
+  loadPlaywright?: () => Promise<PlaywrightModule>;
+}
+
+export interface PlaywrightModule {
+  chromium: {
+    launch(options: Record<string, unknown>): Promise<PlaywrightBrowserHandle>;
+    launchPersistentContext(directory: string, options: Record<string, unknown>): Promise<PlaywrightContextHandle>;
+  };
+}
+
+export interface PlaywrightBrowserHandle {
+  on?(event: "disconnected", listener: () => void): void;
+  newContext(): Promise<PlaywrightContextHandle>;
+  close(): Promise<void>;
+  isConnected?(): boolean;
+}
+
+export interface PlaywrightContextHandle {
+  browser(): PlaywrightBrowserHandle | null;
+  newPage(): Promise<PlaywrightPageHandle>;
+  route(pattern: string, handler: (route: PlaywrightRouteHandle) => Promise<void>): Promise<void>;
+  close(): Promise<void>;
+  on?(event: "close", listener: () => void): void;
+}
+
+export interface PlaywrightPageHandle {
+  setDefaultTimeout(timeout: number): void;
+  setDefaultNavigationTimeout(timeout: number): void;
+  url(): string;
+  title(): Promise<string>;
+  content(): Promise<string>;
+  goto(url: string, options?: Record<string, unknown>): Promise<unknown>;
+  locator(selector: string): {
+    click(options?: Record<string, unknown>): Promise<void>;
+    fill(text: string, options?: Record<string, unknown>): Promise<void>;
+    selectOption(value: string, options?: Record<string, unknown>): Promise<unknown>;
+    press(key: string, options?: Record<string, unknown>): Promise<void>;
+  };
+  mouse: { wheel(x: number, y: number): Promise<void> };
+  waitForTimeout(ms: number): Promise<void>;
+  goBack(options?: Record<string, unknown>): Promise<unknown>;
+  goForward(options?: Record<string, unknown>): Promise<unknown>;
+  reload(options?: Record<string, unknown>): Promise<unknown>;
+  screenshot(options?: Record<string, unknown>): Promise<Buffer>;
+  close(): Promise<void>;
+}
+
+export interface PlaywrightRouteHandle {
+  request(): { url(): string };
+  continue(): Promise<void>;
+  abort(reason?: string): Promise<void>;
+}
+
+const PAGE_TIMEOUT_MS = 15_000;
+const NAVIGATION_TIMEOUT_MS = 30_000;
+export const BROWSER_DISCONNECTED_MESSAGE = "Browser disconnected unexpectedly. Call browser.open to start a new session.";
+export const BROWSER_SESSION_CLOSED_MESSAGE = "Browser session is closed. Call browser.open to start a new session.";
 
 function isPrivateIpv4(host: string): boolean {
   const octets = host.split(".").map(Number);
@@ -80,6 +142,34 @@ function isPrivateIpv6(host: string): boolean {
   }
   // Only global-unicast IPv6 (2000::/3) is accepted.
   return !/^[23][0-9a-f]{0,3}:/i.test(value);
+}
+
+export function normalizeBrowserHost(host: string): string {
+  return host.toLowerCase().replace(/\.$/, "").replace(/^\[|\]$/g, "");
+}
+
+/**
+ * Empty allowlists keep the previous public-web behavior. A non-empty list
+ * matches an exact hostname or any subdomain of that hostname. IP literals
+ * match exactly so an allowlisted address cannot be widened by suffix rules.
+ */
+export function isBrowserHostAllowed(host: string, allowedHosts: readonly string[] = []): boolean {
+  if (allowedHosts.length === 0) return true;
+  const normalizedHost = normalizeBrowserHost(host);
+  if (!normalizedHost) return false;
+  return allowedHosts.some((allowed) => {
+    const normalizedAllowed = normalizeBrowserHost(allowed.trim());
+    if (!normalizedAllowed) return false;
+    if (normalizedHost === normalizedAllowed) return true;
+    if (isIP(normalizedAllowed) !== 0 || isIP(normalizedHost) !== 0) return false;
+    return normalizedHost.endsWith("." + normalizedAllowed);
+  });
+}
+
+export function assertBrowserHostAllowed(host: string, allowedHosts: readonly string[] = []): void {
+  if (!isBrowserHostAllowed(host, allowedHosts)) {
+    throw new Error("Browser navigation host is not allowlisted.");
+  }
 }
 
 /**
@@ -147,6 +237,40 @@ async function assertPublicResolvedHost(host: string): Promise<void> {
   await resolvePublicHostAddress(host);
 }
 
+export async function assertBrowserRequestAllowed(input: string, allowedHosts: readonly string[] = []): Promise<URL> {
+  const url = assertSafeBrowserUrl(input);
+  assertBrowserHostAllowed(url.hostname, allowedHosts);
+  await assertPublicResolvedHost(url.hostname);
+  return url;
+}
+
+export function createBrowserRouteHandler(allowedHosts: readonly string[] = []) {
+  return async (route: PlaywrightRouteHandle): Promise<void> => {
+    try {
+      await assertBrowserRequestAllowed(route.request().url(), allowedHosts);
+      await route.continue();
+    } catch {
+      await route.abort("blockedbyclient");
+    }
+  };
+}
+
+/**
+ * Chromium flags for headless Linux containers. `/dev/shm` is often too small
+ * for Chromium, so `--disable-dev-shm-usage` is always set. `--no-sandbox` is
+ * added only when the process UID is 0: Chromium refuses to start as root with
+ * the sandbox enabled, which is the default user of the official Playwright
+ * image unless the platform overrides it. Non-root processes keep the sandbox.
+ */
+export function chromiumContainerLaunchArgs(uid: number | undefined = typeof process.getuid === "function" ? process.getuid() : undefined): string[] {
+  const args = [
+    "--disable-quic",
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+    "--disable-dev-shm-usage",
+  ];
+  if (uid === 0) args.push("--no-sandbox");
+  return args;
+}
 
 export interface BrowserEgressProxy {
   readonly url: string;
@@ -174,7 +298,7 @@ function sendSocketError(socket: Socket, status: number): void {
  * the selected numeric IP address. This closes the DNS-check/connect TOCTOU
  * gap left by validating a URL while letting Chromium resolve the hostname.
  */
-export async function createBrowserEgressProxy(): Promise<BrowserEgressProxy> {
+export async function createBrowserEgressProxy(allowedHosts: readonly string[] = []): Promise<BrowserEgressProxy> {
   let closed = false;
   const clientSockets = new Set<Socket>();
   const upstreamSockets = new Set<Socket>();
@@ -184,6 +308,7 @@ export async function createBrowserEgressProxy(): Promise<BrowserEgressProxy> {
         const target = assertSafeBrowserUrl(request.url ?? "");
         if (target.protocol !== "http:") throw new Error("Only HTTP proxy requests are supported without CONNECT.");
         if ((target.port ? Number(target.port) : 80) !== 80) throw new Error("Only standard HTTP port 80 is allowed.");
+        assertBrowserHostAllowed(target.hostname, allowedHosts);
         const address = await resolvePublicHostAddress(target.hostname);
         if (closed || request.destroyed) return;
         const headers: OutgoingHttpHeaders = { ...request.headers, host: target.host };
@@ -227,6 +352,7 @@ export async function createBrowserEgressProxy(): Promise<BrowserEgressProxy> {
       try {
         const target = assertSafeBrowserUrl("https://" + (request.url ?? "") + "/");
         if ((target.port ? Number(target.port) : 443) !== 443) throw new Error("Only standard HTTPS port 443 is allowed.");
+        assertBrowserHostAllowed(target.hostname, allowedHosts);
         const address = await resolvePublicHostAddress(target.hostname);
         if (closed || client.destroyed) return;
         const upstream = connectTcp({ host: address, family: isIP(address), port: 443 });
@@ -275,40 +401,58 @@ export async function createBrowserEgressProxy(): Promise<BrowserEgressProxy> {
   };
 }
 
+async function defaultLoadPlaywright(): Promise<PlaywrightModule> {
+  const load = new Function("return import('playwright')") as () => Promise<PlaywrightModule>;
+  return load();
+}
+
+function disconnectedError(): Error {
+  return new Error(BROWSER_DISCONNECTED_MESSAGE);
+}
+
+function closedSessionError(): Error {
+  return new Error(BROWSER_SESSION_CLOSED_MESSAGE);
+}
+
 export class PlaywrightBrowserRuntime implements BrowserRuntime {
-  constructor(private readonly headless = true) {}
+  private readonly headless: boolean;
+  private readonly allowedHosts: readonly string[];
+  private readonly loadPlaywright: () => Promise<PlaywrightModule>;
+
+  constructor(headlessOrOptions: boolean | PlaywrightBrowserRuntimeOptions = true) {
+    if (typeof headlessOrOptions === "boolean") {
+      this.headless = headlessOrOptions;
+      this.allowedHosts = [];
+      this.loadPlaywright = defaultLoadPlaywright;
+    } else {
+      this.headless = headlessOrOptions.headless ?? true;
+      this.allowedHosts = headlessOrOptions.allowedHosts ?? [];
+      this.loadPlaywright = headlessOrOptions.loadPlaywright ?? defaultLoadPlaywright;
+    }
+  }
 
   async launch(options: BrowserLaunchOptions = {}): Promise<BrowserSession> {
-    const load = new Function("return import('playwright')") as () => Promise<any>;
-    const playwright = await load();
-    const proxy = await createBrowserEgressProxy();
-    let browser: any;
-    let context: any;
+    const playwright = await this.loadPlaywright();
+    const proxy = await createBrowserEgressProxy(this.allowedHosts);
+    let browser: PlaywrightBrowserHandle | undefined;
+    let context: PlaywrightContextHandle | undefined;
     const persistentContext = Boolean(options.profileDirectory);
     try {
       const launchOptions = {
         headless: options.headless ?? this.headless,
         proxy: { server: proxy.url },
-        args: ["--disable-quic", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
+        args: chromiumContainerLaunchArgs(),
       };
       if (options.profileDirectory) {
         if (launchOptions.headless) throw new Error("Persistent browser login profiles require a visible local browser.");
         context = await playwright.chromium.launchPersistentContext(options.profileDirectory, launchOptions);
-        browser = context.browser();
+        browser = context.browser() ?? undefined;
       } else {
         browser = await playwright.chromium.launch(launchOptions);
         context = await browser.newContext();
       }
       // Apply the same URL policy to every request, including redirects and subresources.
-      await context.route("**/*", async (route: any) => {
-      try {
-        const requestUrl = assertSafeBrowserUrl(route.request().url());
-        await assertPublicResolvedHost(requestUrl.hostname);
-        await route.continue();
-      } catch {
-        await route.abort("blockedbyclient");
-      }
-      });
+      await context.route("**/*", createBrowserRouteHandler(this.allowedHosts));
     } catch (error) {
       await context?.close().catch(() => undefined);
       if (browser && !persistentContext) await browser.close().catch(() => undefined);
@@ -316,42 +460,105 @@ export class PlaywrightBrowserRuntime implements BrowserRuntime {
       throw error;
     }
 
+    if (!context) {
+      await proxy.close().catch(() => undefined);
+      throw new Error("Browser context failed to launch.");
+    }
+
+    let closed = false;
+    let disconnected = false;
+    const inflight = new Set<(error: Error) => void>();
+    const liveContext = context;
+    const liveBrowser = browser;
+
+    const rejectInflight = (error: Error): void => {
+      for (const reject of inflight) reject(error);
+      inflight.clear();
+    };
+
+    const cleanupHandles = async (): Promise<void> => {
+      await liveContext.close().catch(() => undefined);
+      if (liveBrowser && !persistentContext) await liveBrowser.close().catch(() => undefined);
+      await proxy.close().catch(() => undefined);
+    };
+
+    const markDead = (fromDisconnect: boolean): void => {
+      if (closed) return;
+      closed = true;
+      disconnected = fromDisconnect || disconnected;
+      rejectInflight(fromDisconnect ? disconnectedError() : closedSessionError());
+      void cleanupHandles();
+    };
+
+    if (liveBrowser && typeof liveBrowser.on === "function") {
+      liveBrowser.on("disconnected", () => markDead(true));
+    } else if (typeof liveContext.on === "function") {
+      liveContext.on("close", () => markDead(true));
+    }
+
+    const ensureOpen = (): void => {
+      if (disconnected) throw disconnectedError();
+      if (closed) throw closedSessionError();
+    };
+
+    const run = async <T>(operation: () => Promise<T>): Promise<T> => {
+      ensureOpen();
+      let rejectDisconnect: ((error: Error) => void) | undefined;
+      const interrupted = new Promise<never>((_, reject) => {
+        rejectDisconnect = reject;
+        inflight.add(reject);
+      });
+      try {
+        return await Promise.race([operation(), interrupted]);
+      } finally {
+        if (rejectDisconnect) inflight.delete(rejectDisconnect);
+      }
+    };
+
+    const wrapPage = (page: PlaywrightPageHandle, id: string): BrowserPage => {
+      page.setDefaultTimeout(PAGE_TIMEOUT_MS);
+      page.setDefaultNavigationTimeout(NAVIGATION_TIMEOUT_MS);
+      return {
+        id,
+        url: () => run(async () => page.url()),
+        title: () => run(() => page.title()),
+        content: () => run(() => page.content()),
+        goto: (url: string) => run(async () => {
+          const target = assertSafeBrowserUrl(url);
+          assertBrowserHostAllowed(target.hostname, this.allowedHosts);
+          await page.goto(target.toString(), { waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS });
+        }),
+        click: (selector: string) => run(() => page.locator(selector).click({ timeout: PAGE_TIMEOUT_MS })),
+        type: (selector: string, text: string) => run(() => page.locator(selector).fill(text, { timeout: PAGE_TIMEOUT_MS })),
+        select: (selector: string, value: string) => run(async () => { await page.locator(selector).selectOption(value, { timeout: PAGE_TIMEOUT_MS }); }),
+        scroll: (x: number, y: number) => run(() => page.mouse.wheel(x, y)),
+        wait: (ms: number) => run(() => page.waitForTimeout(Math.max(0, Math.min(ms, 30_000)))),
+        press: (selector: string, key: string) => run(() => page.locator(selector).press(key, { timeout: PAGE_TIMEOUT_MS })),
+        back: () => run(async () => { await page.goBack({ waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS }); }),
+        forward: () => run(async () => { await page.goForward({ waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS }); }),
+        reload: () => run(async () => { await page.reload({ waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS }); }),
+        screenshot: () => run(async () => (await page.screenshot({ type: "png", timeout: PAGE_TIMEOUT_MS })).toString("base64")),
+        close: () => run(() => page.close()),
+      } satisfies BrowserPage;
+    };
+
     return {
       id: crypto.randomUUID(),
-      newPage: async () => {
-        const page = await context.newPage();
-        const id = crypto.randomUUID();
-        page.setDefaultTimeout(15_000);
-        page.setDefaultNavigationTimeout(30_000);
-        return {
-          id,
-          url: () => page.url(),
-          title: () => page.title(),
-          content: () => page.content(),
-          goto: async (url: string) => {
-            const target = assertSafeBrowserUrl(url);
-            await page.goto(target.toString(), { waitUntil: "domcontentloaded", timeout: 30_000 });
-          },
-          click: async (selector: string) => { await page.locator(selector).click(); },
-          type: async (selector: string, text: string) => { await page.locator(selector).fill(text); },
-          select: async (selector: string, value: string) => { await page.locator(selector).selectOption(value); },
-          scroll: async (x: number, y: number) => { await page.mouse.wheel(x, y); },
-          wait: async (ms: number) => { await page.waitForTimeout(Math.max(0, Math.min(ms, 30_000))); },
-          press: async (selector: string, key: string) => { await page.locator(selector).press(key); },
-          back: async () => { await page.goBack({ waitUntil: "domcontentloaded", timeout: 30_000 }); },
-          forward: async () => { await page.goForward({ waitUntil: "domcontentloaded", timeout: 30_000 }); },
-          reload: async () => { await page.reload({ waitUntil: "domcontentloaded", timeout: 30_000 }); },
-          screenshot: async () => (await page.screenshot({ type: "png" })).toString("base64"),
-          close: async () => { await page.close(); },
-        } satisfies BrowserPage;
-      },
+      isClosed: () => closed,
+      newPage: () => run(async () => {
+        const page = await liveContext.newPage();
+        return wrapPage(page, crypto.randomUUID());
+      }),
       close: async () => {
+        if (closed) return;
+        closed = true;
+        rejectInflight(closedSessionError());
         const failures: unknown[] = [];
         // Close dependent resources in order: browser.close can invalidate the
         // context-close CDP command if both operations race.
-        try { await context.close(); } catch (error) { failures.push(error); }
-        if (browser && !persistentContext) {
-          try { await browser.close(); } catch (error) { failures.push(error); }
+        try { await liveContext.close(); } catch (error) { failures.push(error); }
+        if (liveBrowser && !persistentContext) {
+          try { await liveBrowser.close(); } catch (error) { failures.push(error); }
         }
         try { await proxy.close(); } catch (error) { failures.push(error); }
         if (failures.length > 0) {

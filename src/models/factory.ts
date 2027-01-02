@@ -85,7 +85,7 @@ function createBrainFactory(config:ReturnType<typeof loadModelConfigFromEnv>,pro
       Boolean(principalId);
     const runBrowserTools = dependencies.policy.allowBrowser
       ? createBrowserTools(
-          new PlaywrightBrowserRuntime(),
+          new PlaywrightBrowserRuntime({ allowedHosts: dependencies.policy.allowedHosts }),
           (cleanup) => browserCleanups.push(cleanup),
           loginEnabled ? { profileSessions: dependencies.profileSessions, ownerId: principalId!, allowLogin: true } : {},
         )
@@ -127,7 +127,7 @@ export function createSofiaAgentDependencies(workspace=process.cwd(),approval?:A
   const evolution=new EvolutionEngine(path.join(workspace, ".sofia", "evolution.json"));
   const profileSessions = process.env.SOFIA_BROWSER_LOGIN_ENABLED === "true" &&
     process.env.SOFIA_BROWSER_HEADLESS === "false" && process.env.SOFIA_BROWSER_PROFILE_DIR?.trim()
-      ? new BrowserProfileSessionManager(new BrowserProfileStore(process.env.SOFIA_BROWSER_PROFILE_DIR), () => new PlaywrightBrowserRuntime())
+      ? new BrowserProfileSessionManager(new BrowserProfileStore(process.env.SOFIA_BROWSER_PROFILE_DIR), () => new PlaywrightBrowserRuntime({ allowedHosts: policy.allowedHosts }))
       : undefined;
   const brainFactory=createBrainFactory(config,provider,workspace,evolution,{runtime,tools,policy,approval,security,audit,profileSessions});
   const jobRuntime=new DurableJobRuntime(brainFactory,new FileRunStore(workspace),workspace);

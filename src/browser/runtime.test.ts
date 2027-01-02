@@ -2,7 +2,17 @@ import assert from "node:assert/strict";
 import { request as httpRequest } from "node:http";
 import { connect as connectTcp } from "node:net";
 import test from "node:test";
-import { assertSafeBrowserUrl, createBrowserEgressProxy, resolvePublicHostAddress } from "./runtime.js";
+import {
+  assertSafeBrowserUrl,
+  BROWSER_DISCONNECTED_MESSAGE,
+  chromiumContainerLaunchArgs,
+  createBrowserEgressProxy,
+  createBrowserRouteHandler,
+  isBrowserHostAllowed,
+  PlaywrightBrowserRuntime,
+  resolvePublicHostAddress,
+  type PlaywrightModule,
+} from "./runtime.js";
 
 test("browser URL policy allows public HTTP(S) destinations", () => {
   assert.equal(assertSafeBrowserUrl("https://example.com/path").hostname, "example.com");
@@ -96,4 +106,231 @@ test("browser egress proxy blocks CONNECT requests to private IP literals", asyn
   } finally {
     await proxy.close();
   }
+});
+
+test("browser host allowlist matches exact hosts and subdomains only", () => {
+  assert.equal(isBrowserHostAllowed("example.com", []), true);
+  assert.equal(isBrowserHostAllowed("example.com", ["example.com"]), true);
+  assert.equal(isBrowserHostAllowed("www.example.com", ["example.com"]), true);
+  assert.equal(isBrowserHostAllowed("example.com", ["www.example.com"]), false);
+  assert.equal(isBrowserHostAllowed("notexample.com", ["example.com"]), false);
+  assert.equal(isBrowserHostAllowed("example.com.evil.test", ["example.com"]), false);
+  assert.equal(isBrowserHostAllowed("8.8.8.8", ["8.8.8.8"]), true);
+  assert.equal(isBrowserHostAllowed("1.8.8.8", ["8.8.8.8"]), false);
+});
+
+test("chromium container launch args avoid /dev/shm crashes and only drop sandbox as root", () => {
+  assert.deepEqual(chromiumContainerLaunchArgs(1000), [
+    "--disable-quic",
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+    "--disable-dev-shm-usage",
+  ]);
+  assert.equal(chromiumContainerLaunchArgs(0).includes("--no-sandbox"), true);
+  assert.equal(chromiumContainerLaunchArgs(1000).includes("--no-sandbox"), false);
+});
+
+async function proxyHttp(proxyUrl: string, targetUrl: string): Promise<{ status: number; body: string }> {
+  const address = new URL(proxyUrl);
+  return await new Promise((resolve, reject) => {
+    const request = httpRequest({
+      host: address.hostname,
+      port: Number(address.port),
+      method: "GET",
+      path: targetUrl,
+      headers: { host: new URL(targetUrl).host },
+    }, (response) => {
+      const chunks: Buffer[] = [];
+      response.on("data", (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+      response.once("end", () => resolve({ status: response.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }));
+    });
+    request.setTimeout(1500, () => request.destroy(new Error("Timed out waiting for HTTP proxy response.")));
+    request.once("error", reject);
+    request.end();
+  });
+}
+
+async function proxyConnect(proxyUrl: string, hostPort: string): Promise<string> {
+  const address = new URL(proxyUrl);
+  return await new Promise((resolve, reject) => {
+    const socket = connectTcp(Number(address.port), address.hostname);
+    let output = "";
+    const timer = setTimeout(() => {
+      socket.destroy();
+      if (output) resolve(output);
+      else reject(new Error("Timed out waiting for CONNECT proxy response."));
+    }, 4000);
+    socket.once("connect", () => socket.write("CONNECT " + hostPort + " HTTP/1.1\r\nHost: " + hostPort + "\r\n\r\n"));
+    socket.on("data", (chunk) => {
+      output += chunk.toString("utf8");
+      if (output.includes("\r\n\r\n")) {
+        clearTimeout(timer);
+        socket.destroy();
+        resolve(output);
+      }
+    });
+    socket.once("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+  });
+}
+
+test("browser egress proxy enforces allowedHosts on HTTP requests", async () => {
+  const proxy = await createBrowserEgressProxy(["example.com"]);
+  try {
+    const blocked = await proxyHttp(proxy.url, "http://8.8.8.8/");
+    assert.equal(blocked.status, 403);
+    assert.match(blocked.body, /not allowlisted/);
+  } finally {
+    await proxy.close();
+  }
+
+  const openProxy = await createBrowserEgressProxy(["8.8.8.8"]);
+  try {
+    const allowed = await proxyHttp(openProxy.url, "http://8.8.8.8/").catch((error: unknown) => ({
+      status: 0,
+      body: error instanceof Error ? error.message : String(error),
+    }));
+    assert.notEqual(allowed.status, 403);
+    assert.doesNotMatch(allowed.body, /not allowlisted/);
+  } finally {
+    await openProxy.close();
+  }
+
+  const privateProxy = await createBrowserEgressProxy(["127.0.0.1"]);
+  try {
+    const blockedPrivate = await proxyHttp(privateProxy.url, "http://127.0.0.1/");
+    assert.equal(blockedPrivate.status, 403);
+    assert.match(blockedPrivate.body, /local or internal|private or non-public/);
+  } finally {
+    await privateProxy.close();
+  }
+});
+
+test("browser egress proxy enforces allowedHosts on HTTPS CONNECT", async () => {
+  const proxy = await createBrowserEgressProxy(["example.com"]);
+  try {
+    const blocked = await proxyConnect(proxy.url, "8.8.8.8:443");
+    assert.match(blocked, /^HTTP\/1\.1 403 Forbidden/);
+  } finally {
+    await proxy.close();
+  }
+
+  const openProxy = await createBrowserEgressProxy(["8.8.8.8"]);
+  try {
+    const allowed = await proxyConnect(openProxy.url, "8.8.8.8:443").catch((error: unknown) => error instanceof Error ? error.message : String(error));
+    assert.doesNotMatch(allowed, /^HTTP\/1\.1 403 Forbidden/);
+  } finally {
+    await openProxy.close();
+  }
+
+  const privateProxy = await createBrowserEgressProxy(["127.0.0.1"]);
+  try {
+    const blockedPrivate = await proxyConnect(privateProxy.url, "127.0.0.1:443");
+    assert.match(blockedPrivate, /^HTTP\/1\.1 403 Forbidden/);
+  } finally {
+    await privateProxy.close();
+  }
+});
+
+test("browser context.route enforces allowedHosts and keeps SSRF blocking", async () => {
+  const invoke = async (allowedHosts: string[], url: string) => {
+    let continued = false;
+    let aborted = false;
+    await createBrowserRouteHandler(allowedHosts)({
+      request: () => ({ url: () => url }),
+      continue: async () => { continued = true; },
+      abort: async () => { aborted = true; },
+    });
+    return { continued, aborted };
+  };
+
+  assert.deepEqual(await invoke(["example.com"], "https://8.8.8.8/"), { continued: false, aborted: true });
+  assert.deepEqual(await invoke(["8.8.8.8"], "https://8.8.8.8/"), { continued: true, aborted: false });
+  assert.deepEqual(await invoke([], "https://8.8.8.8/"), { continued: true, aborted: false });
+  assert.deepEqual(await invoke(["127.0.0.1"], "http://127.0.0.1/"), { continued: false, aborted: true });
+});
+
+function createMockPlaywright(options: { hangGoto?: boolean } = {}) {
+  let launches = 0;
+  const disconnectListeners: Array<() => void> = [];
+  const page = {
+    setDefaultTimeout() {},
+    setDefaultNavigationTimeout() {},
+    url: () => "https://example.com/",
+    title: async () => "Example",
+    content: async () => "<html></html>",
+    goto: async () => {
+      if (options.hangGoto) await new Promise(() => undefined);
+    },
+    locator: () => ({
+      click: async () => {},
+      fill: async () => {},
+      selectOption: async () => [],
+      press: async () => {},
+    }),
+    mouse: { wheel: async () => {} },
+    waitForTimeout: async () => {},
+    goBack: async () => undefined,
+    goForward: async () => undefined,
+    reload: async () => undefined,
+    screenshot: async () => Buffer.from("png"),
+    close: async () => {},
+  };
+  const context = {
+    browser: () => browser,
+    newPage: async () => page,
+    route: async () => {},
+    close: async () => {},
+  };
+  const browser = {
+    on: (event: "disconnected", listener: () => void) => {
+      if (event === "disconnected") disconnectListeners.push(listener);
+    },
+    newContext: async () => context,
+    close: async () => {
+      for (const listener of disconnectListeners) listener();
+    },
+  };
+  const playwright: PlaywrightModule = {
+    chromium: {
+      launch: async () => {
+        launches++;
+        return browser;
+      },
+      launchPersistentContext: async () => context,
+    },
+  };
+  return {
+    playwright,
+    launches: () => launches,
+    disconnect: () => {
+      for (const listener of disconnectListeners) listener();
+    },
+  };
+}
+
+test("disconnected browser fails in-flight work and the next launch starts cleanly", async () => {
+  const first = createMockPlaywright({ hangGoto: true });
+  const runtime = new PlaywrightBrowserRuntime({
+    loadPlaywright: async () => first.playwright,
+  });
+  const session = await runtime.launch();
+  const page = await session.newPage();
+  const hanging = page.goto("https://example.com/");
+  first.disconnect();
+  await assert.rejects(hanging, new RegExp(BROWSER_DISCONNECTED_MESSAGE));
+  assert.equal(session.isClosed?.(), true);
+  await assert.rejects(session.newPage(), /disconnected unexpectedly|session is closed/);
+
+  const second = createMockPlaywright();
+  const relaunched = new PlaywrightBrowserRuntime({
+    loadPlaywright: async () => second.playwright,
+  });
+  const next = await relaunched.launch();
+  const nextPage = await next.newPage();
+  await nextPage.goto("https://example.com/");
+  assert.equal(await nextPage.url(), "https://example.com/");
+  await next.close();
+  assert.equal(second.launches(), 1);
 });

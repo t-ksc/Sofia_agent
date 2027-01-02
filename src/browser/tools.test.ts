@@ -75,6 +75,120 @@ test("browser.observe and other page tools accept snake-case page_id", async () 
   await harness.tool("browser.close").execute({ page_id: opened.pageId }, {} as never);
 });
 
+test("browser page tools accept page_id for click, type, action, screenshot, observe, goto and close", async () => {
+  const harness = setup();
+  const opened = await harness.tool("browser.open").execute({}, {} as never) as { pageId: string };
+  await harness.tool("browser.goto").execute({ page_id: opened.pageId, url: "https://example.com/" }, {} as never);
+  await harness.tool("browser.click").execute({ page_id: opened.pageId, selector: "button" }, {} as never);
+  await harness.tool("browser.type").execute({ page_id: opened.pageId, selector: "input", text: "hello" }, {} as never);
+  await harness.tool("browser.action").execute({ page_id: opened.pageId, action: "reload" }, {} as never);
+  const shot = await harness.tool("browser.screenshot").execute({ page_id: opened.pageId }, {} as never) as { imageBase64: string };
+  assert.equal(typeof shot.imageBase64, "string");
+  const observed = await harness.tool("browser.observe").execute({ page_id: opened.pageId }, {} as never) as { url: string };
+  assert.equal(observed.url, "https://example.com/");
+  const closed = await harness.tool("browser.close").execute({ page_id: opened.pageId }, {} as never);
+  assert.deepEqual(closed, { ok: true, closed: "page", pageId: opened.pageId });
+});
+
+test("browser tools report missing page, selector and closed session errors", async () => {
+  const harness = setup();
+  await assert.rejects(harness.tool("browser.click").execute({ selector: "button" }, {} as never), /requires pageId or page_id/);
+  const opened = await harness.tool("browser.open").execute({}, {} as never) as { pageId: string };
+  await assert.rejects(harness.tool("browser.click").execute({ pageId: opened.pageId }, {} as never), /non-empty selector/);
+  await assert.rejects(harness.tool("browser.observe").execute({ pageId: "missing-page" }, {} as never), /Unknown browser page/);
+  await harness.tool("browser.close").execute({}, {} as never);
+  await assert.rejects(harness.tool("browser.observe").execute({ pageId: opened.pageId }, {} as never), /session is closed/);
+});
+
+test("concurrent browser.open calls launch a single session", async () => {
+  let launchCount = 0;
+  let pageCounter = 0;
+  const runtime = {
+    launch: async () => {
+      launchCount++;
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      return {
+        id: "session-concurrent",
+        newPage: async () => ({
+          id: "page-" + (++pageCounter),
+          url: async () => "about:blank",
+          title: async () => "",
+          content: async () => "",
+          goto: async () => {},
+          click: async () => {},
+          type: async () => {},
+          select: async () => {},
+          scroll: async () => {},
+          wait: async () => {},
+          press: async () => {},
+          back: async () => {},
+          forward: async () => {},
+          reload: async () => {},
+          screenshot: async () => "",
+          close: async () => {},
+        } satisfies BrowserPage),
+        close: async () => {},
+      } satisfies BrowserSession;
+    },
+  } satisfies BrowserRuntime;
+  const tools = createBrowserTools(runtime);
+  const open = tools.find((item) => item.name === "browser.open")!;
+  const opened = await Promise.all([
+    open.execute({}, {} as never),
+    open.execute({}, {} as never),
+  ]) as Array<{ pageId: string }>;
+  const first = opened[0];
+  const second = opened[1];
+  assert.ok(first);
+  assert.ok(second);
+  assert.equal(launchCount, 1);
+  assert.notEqual(first.pageId, second.pageId);
+});
+
+test("browser.open relaunches after the previous session disconnects", async () => {
+  let launches = 0;
+  let closed = false;
+  const runtime = {
+    launch: async () => {
+      launches++;
+      closed = false;
+      const id = "session-" + launches;
+      return {
+        id,
+        isClosed: () => closed,
+        newPage: async () => ({
+          id: "page-" + launches,
+          url: async () => "about:blank",
+          title: async () => "",
+          content: async () => "",
+          goto: async () => {},
+          click: async () => {},
+          type: async () => {},
+          select: async () => {},
+          scroll: async () => {},
+          wait: async () => {},
+          press: async () => {},
+          back: async () => {},
+          forward: async () => {},
+          reload: async () => {},
+          screenshot: async () => "",
+          close: async () => {},
+        } satisfies BrowserPage),
+        close: async () => { closed = true; },
+      } satisfies BrowserSession;
+    },
+  } satisfies BrowserRuntime;
+  const tools = createBrowserTools(runtime);
+  const open = tools.find((item) => item.name === "browser.open")!;
+  const observe = tools.find((item) => item.name === "browser.observe")!;
+  const first = await open.execute({}, {} as never) as { pageId: string };
+  closed = true;
+  await assert.rejects(observe.execute({ pageId: first.pageId }, {} as never), /session is closed/);
+  const second = await open.execute({}, {} as never) as { pageId: string };
+  assert.equal(launches, 2);
+  assert.notEqual(second.pageId, first.pageId);
+});
+
 test("browser.close closes only the requested page when pageId is provided", async () => {
   const harness = setup();
   const opened = await harness.tool("browser.open").execute({}, {} as never) as { pageId: string };
