@@ -1729,6 +1729,24 @@ export class SofiaBrain {
 
       if (!understanding || !currentPlan) throw new Stop("Run state is incomplete");
 
+      // Browser sessions are disposed after each Brain.run. On resume, recreate
+      // the session before reconciliation observes an in-flight page action;
+      // otherwise browser.observe targets a stale pageId and recovery deadlocks.
+      if (resumed) {
+        const remainingBrowserPageWork = currentPlan.steps.some((step) =>
+          step.call.tool.startsWith("browser.") &&
+          step.call.tool !== "browser.open" &&
+          !completedStepIds.has(step.id),
+        );
+        if (remainingBrowserPageWork) {
+          for (const step of currentPlan.steps) {
+            if (isBrowserSessionSetupCall(step.call.tool) && completedStepIds.has(step.id)) {
+              completedStepIds.delete(step.id);
+            }
+          }
+        }
+      }
+
       // Reconcile persisted in-flight steps before executeGraph sees them.
       // A process restart can leave a durable intent even though the external
       // tool completed. Never blindly replay a stateful action.
@@ -1852,22 +1870,6 @@ export class SofiaBrain {
         }
       }
 
-      // Browser sessions are disposed after each Brain.run. If resume still has
-      // unfinished page work, replay session setup instead of addressing a dead page.
-      if (resumed) {
-        const remainingBrowserPageWork = currentPlan.steps.some((step) =>
-          step.call.tool.startsWith("browser.") &&
-          step.call.tool !== "browser.open" &&
-          !completedStepIds.has(step.id),
-        );
-        if (remainingBrowserPageWork) {
-          for (const step of currentPlan.steps) {
-            if (isBrowserSessionSetupCall(step.call.tool) && completedStepIds.has(step.id)) {
-              completedStepIds.delete(step.id);
-            }
-          }
-        }
-      }
       await checkpointState(currentPlan);
 
       let completed = false;
