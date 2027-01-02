@@ -1739,6 +1739,48 @@ test("Brain stops immediately on a policy not_started host block instead of exha
   assert.doesNotMatch(report.summary, /Replan budget exhausted/);
 });
 
+test("Brain clears the in-flight marker when a browser action is denied before execution", async () => {
+  const tools = makeTools();
+  tools.listTools = () => [
+    { name: "browser.click", description: "Click", effects: ["browser"] as const },
+  ];
+  tools.describe = (name) => name === "browser.click" ? { effects: ["browser"] } : undefined;
+  tools.execute = async () => ({
+    ok: false,
+    outcome: "not_started",
+    data: null,
+    evidenceId: "owner-denied-before-click",
+    error: { category: "permission_error", message: "Only the owner can run side-effecting tools." },
+  });
+  let latestSnapshot: BrainRunSnapshot | undefined;
+  const brain = createSofiaBrain({
+    dependencies: {
+      reasoner: makeReasoner(),
+      tools,
+      allowShell: false,
+      allowNetwork: false,
+      onRunSnapshot(snapshot) { latestSnapshot = snapshot; },
+    },
+    limits: { maxSteps: 4, maxToolCalls: 8, maxReplans: 1, maxModelCalls: 4, maxTokens: 1000, maxContextTokens: 500, maxOutputTokens: 100, timeoutMs: 5000 },
+  });
+  const report = await brain.run({
+    task: "Click the visible button",
+    plan: {
+      strategy: "initial",
+      reason: "Click the requested button.",
+      steps: [{
+        id: "click-button",
+        objective: "Click the visible button",
+        dependencies: [],
+        call: { tool: "browser.click", input: { pageId: "page-1", textTarget: "Continue" } },
+      }],
+    },
+  });
+  assert.equal(report.completed, false);
+  assert.deepEqual(latestSnapshot?.inFlightStepIds, [], "a denied action never started and must not leave a reconciliation marker");
+  assert.match(report.summary, /owner|เจ้าของ/i);
+});
+
 test("Brain reconciles an uncertain non-idempotent submit click instead of retrying it", async () => {
   const tools = makeTools();
   let clicks = 0;
