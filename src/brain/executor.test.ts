@@ -1992,3 +1992,55 @@ test("Brain emits a stopped recovery event and never replans across a permission
   assert.ok(events.some((event) => event.type === "brain.recovery.started" && event.recoveryOutcome === "started"));
   assert.ok(events.some((event) => event.type === "brain.recovery.stopped" && event.recoveryStrategy === "stop_permission_boundary"));
 });
+
+
+test("final browser evidence never invokes a screenshot tool classified as mutating", async () => {
+  const tools = makeTools();
+  const target = "https://example.com/";
+  let screenshotCalls = 0;
+  tools.describe = (name) => {
+    if (name === "browser.goto") return { effects: ["browser", "read"] };
+    if (name === "browser.observe") return { effects: ["read"] };
+    if (name === "browser.screenshot") return { effects: ["write"] };
+    if (name === "git.diff") return { effects: ["read"] };
+    return name === "workspace.write_file" || name === "workspace.list_files"
+      ? { effects: name === "workspace.write_file" ? ["write"] : ["read"] }
+      : undefined;
+  };
+  tools.execute = async (call) => {
+    if (call.tool === "browser.goto") {
+      return { ok: true, data: { url: target }, evidenceId: "goto-ok" };
+    }
+    if (call.tool === "browser.observe") {
+      return { ok: true, data: { url: target, title: "Example Domain" }, evidenceId: "observe-ok" };
+    }
+    if (call.tool === "browser.screenshot") {
+      screenshotCalls += 1;
+      return { ok: true, data: "image", evidenceId: "screenshot-should-not-run" };
+    }
+    if (call.tool === "git.diff") return { ok: true, data: {}, evidenceId: "diff" };
+    return { ok: false, data: null, evidenceId: "unknown", error: { category: "tool_error", message: "unknown" } };
+  };
+  const brain = createSofiaBrain({
+    dependencies: { reasoner: makeReasoner(), tools, allowShell: false, allowNetwork: true },
+    limits: { maxSteps: 4, maxToolCalls: 10, maxReplans: 0, maxModelCalls: 4, maxTokens: 1000, maxContextTokens: 500, maxOutputTokens: 100, timeoutMs: 5000 },
+  });
+  const report = await brain.run({
+    task: "Open the example website",
+    plan: {
+      strategy: "initial",
+      reason: "Navigate and verify the current page.",
+      steps: [{ id: "goto-example", objective: "Open example.com", dependencies: [], call: { tool: "browser.goto", input: { url: target } } }],
+    },
+    acceptanceCriteria: [{
+      id: "page-open",
+      description: "The browser is on example.com",
+      probe: { tool: "browser.observe", input: {} },
+      evaluate(data) {
+        return { passed: !!data && typeof data === "object" && (data as { url?: string }).url === target, detail: "Browser URL matches requested destination." };
+      },
+    }],
+  });
+  assert.equal(report.completed, true, report.summary);
+  assert.equal(screenshotCalls, 0, "a mutating screenshot adapter must not run during final evidence capture");
+});

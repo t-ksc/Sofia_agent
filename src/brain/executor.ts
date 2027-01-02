@@ -1287,7 +1287,19 @@ export class SofiaBrain {
 
   private async captureFinalBrowserEvidence(plan: ExecutionPlan | undefined, principalId?: string): Promise<void> {
     if (!this.browserWasUsed(plan)) return;
-    if (!this.dependencies.tools.describe("browser.observe") && !this.dependencies.tools.describe("browser.screenshot")) return;
+    const isExplicitlyReadOnly = (tool: string): boolean => {
+      const descriptor = this.dependencies.tools.describe(tool);
+      return Boolean(
+        descriptor &&
+        descriptor.effects.length > 0 &&
+        descriptor.effects.every((effect) => effect === "read"),
+      );
+    };
+    // Final evidence capture must never invoke an unclassified or mutating tool,
+    // even if it is registered under a familiar browser.observe/screenshot name.
+    const canObserve = isExplicitlyReadOnly("browser.observe");
+    const canScreenshot = isExplicitlyReadOnly("browser.screenshot");
+    if (!canObserve && !canScreenshot) return;
     const lastObserve = [...this.observations].reverse().find((item) => item.tool === "browser.observe" && item.ok);
     const observeHasContent = Boolean(lastObserve);
     const context = {
@@ -1297,7 +1309,7 @@ export class SofiaBrain {
       requireApproval: false,
       notifyApproval: () => {},
     };
-    if (!observeHasContent && this.dependencies.tools.describe("browser.observe")) {
+    if (!observeHasContent && canObserve) {
       try {
         const observed = await this.dependencies.tools.execute({ tool: "browser.observe", input: {} }, context);
         const rendered = preview(observed.data);
@@ -1314,7 +1326,7 @@ export class SofiaBrain {
       }
     }
     await this.recoverBlockedSearch(plan, principalId);
-    if (this.dependencies.tools.describe("browser.screenshot")) {
+    if (canScreenshot) {
       try {
         const shot = await this.dependencies.tools.execute({ tool: "browser.screenshot", input: {} }, context);
         const rendered = preview(shot.data);
