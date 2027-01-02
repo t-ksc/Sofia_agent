@@ -11,6 +11,7 @@ export interface ArmyRunMember {
   objective: string;
   capabilityLabels: string[];
   dependsOnAgentIds: string[];
+  isCommander: boolean;
   modelRouteId?: string;
 }
 
