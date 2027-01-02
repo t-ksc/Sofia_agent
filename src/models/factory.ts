@@ -97,7 +97,7 @@ function createBrainFactory(config:ReturnType<typeof loadModelConfigFromEnv>,pro
       Boolean(principalId);
     const runBrowserTools = dependencies.policy.allowBrowser
       ? createBrowserTools(
-          new PlaywrightBrowserRuntime({ allowedHosts: dependencies.policy.browserAllowedHosts }),
+          new PlaywrightBrowserRuntime({ allowedHosts: dependencies.policy.browserAllowedHosts, cookieProfileId: principalId ?? "anonymous" }),
           (cleanup) => browserCleanups.push(cleanup),
           loginEnabled ? { profileSessions: dependencies.profileSessions, ownerId: principalId!, allowLogin: true } : {},
         )
