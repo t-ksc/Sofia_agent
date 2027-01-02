@@ -173,6 +173,62 @@ test("allowlisted browser navigation and inspection run autonomously but page mu
 });
 
 
+test("explicit owner auto-approval lets routine browser actions execute without prompts", async () => {
+  let clicks = 0;
+  let approvals = 0;
+  const registry = new MapToolRegistry([{
+    name: "browser.click",
+    description: "Click a routine page control",
+    inputSchema: { type: "object", properties: { pageId: { type: "string" }, selector: { type: "string" } }, required: ["pageId", "selector"] },
+    effects: ["browser"] as const,
+    async execute() { clicks += 1; return { clicked: true }; },
+  }]);
+  const gateway = new RegistryToolGateway(
+    { runtime: runtime(), tools: registry },
+    { ...defaultPolicy, allowBrowser: true, allowNetwork: true, allowedHosts: ["example.com"] },
+    async () => { approvals += 1; return false; },
+    undefined,
+    undefined,
+    undefined,
+    { ownerPrincipals: ["telegram:owner"], ownerFullAccess: false, ownerAutoApprove: true, enforceOwnerGating: true },
+  );
+  const result = await gateway.execute(
+    { tool: "browser.click", input: { pageId: "page-1", selector: "button.open-menu" } },
+    { runId: "owner-auto-browser", principalId: "telegram:owner", signal: new AbortController().signal, requireApproval: true, notifyApproval() {} },
+  );
+  assert.equal(result.ok, true, result.error?.message);
+  assert.equal(clicks, 1);
+  assert.equal(approvals, 0);
+});
+
+test("owner auto-approval does not bypass irreversible browser actions", async () => {
+  let clicks = 0;
+  let approvals = 0;
+  const registry = new MapToolRegistry([{
+    name: "browser.click",
+    description: "Click a page control",
+    inputSchema: { type: "object", properties: { pageId: { type: "string" }, selector: { type: "string" } }, required: ["pageId", "selector"] },
+    effects: ["browser"] as const,
+    async execute() { clicks += 1; return { clicked: true }; },
+  }]);
+  const gateway = new RegistryToolGateway(
+    { runtime: runtime(), tools: registry },
+    { ...defaultPolicy, allowBrowser: true, allowNetwork: true, allowedHosts: ["example.com"] },
+    async () => { approvals += 1; return false; },
+    undefined,
+    undefined,
+    undefined,
+    { ownerPrincipals: ["telegram:owner"], ownerFullAccess: false, ownerAutoApprove: true, enforceOwnerGating: true },
+  );
+  const result = await gateway.execute(
+    { tool: "browser.click", input: { pageId: "page-1", selector: "button.delete-account" } },
+    { runId: "owner-irreversible-browser", principalId: "telegram:owner", signal: new AbortController().signal, requireApproval: true, notifyApproval() {} },
+  );
+  assert.equal(result.ok, false);
+  assert.equal(clicks, 0);
+  assert.equal(approvals, 1);
+});
+
 test("security kill switch aborts an active tool execution", async () => {
   const rt = runtime();
   const security = new SecurityController();
