@@ -1,11 +1,11 @@
 import {
   createHash,
+  createPublicKey,
   generateKeyPairSync,
   randomBytes,
   sign as cryptoSign,
   verify as cryptoVerify,
   type KeyObject,
-  createPublicKey,
 } from "node:crypto";
 
 export interface AgentIdentity {
@@ -33,7 +33,7 @@ export interface AgentIdentityProof {
   signature: string;
 }
 
-function stable(value: object): string {
+function canonical(value: object): string {
   return JSON.stringify(value);
 }
 
@@ -44,9 +44,6 @@ function fingerprint(publicKey: string): string {
 function publicKeyObject(value: string): KeyObject {
   return createPublicKey(value);
 }
-
-// Kept as a direct import alias so all key parsing is centralized.
-import { createPublicKey as awaitlessCreatePublicKey } from "node:crypto";
 
 export function generateAgentIdentityKeyPair(): AgentIdentityKeyPair {
   const pair = generateKeyPairSync("ed25519");
@@ -64,8 +61,9 @@ export function createAgentIdentity(input: {
   now?: number;
 }): AgentIdentity {
   const agentId = input.agentId.trim();
-  if (!agentId || !input.privateKey || !input.publicKey) {
-    throw new Error("Agent identity requires an agent ID and a key pair.");
+  const ttlMs = input.ttlMs ?? 365 * 24 * 60 * 60 * 1000;
+  if (!agentId || !input.privateKey || !input.publicKey || !Number.isSafeInteger(ttlMs) || ttlMs <= 0) {
+    throw new Error("Agent identity requires an agent ID, a key pair, and a positive lifetime.");
   }
   const now = input.now ?? Date.now();
   const unsigned = {
@@ -74,9 +72,9 @@ export function createAgentIdentity(input: {
     keyId: fingerprint(input.publicKey),
     publicKey: input.publicKey,
     issuedAt: now,
-    expiresAt: now + (input.ttlMs ?? 365 * 24 * 60 * 60 * 1000),
+    expiresAt: now + ttlMs,
   };
-  const signature = cryptoSign(null, Buffer.from(stable(unsigned)), input.privateKey).toString("base64");
+  const signature = cryptoSign(null, Buffer.from(canonical(unsigned)), input.privateKey).toString("base64");
   return { ...unsigned, signature };
 }
 
@@ -92,7 +90,7 @@ export function verifyAgentIdentity(
         identity.issuedAt > now + 30_000 || identity.expiresAt <= now ||
         identity.expiresAt <= identity.issuedAt) return false;
     const { signature, ...unsigned } = identity;
-    return cryptoVerify(null, Buffer.from(stable(unsigned)), publicKeyObject(trustedPublicKey),
+    return cryptoVerify(null, Buffer.from(canonical(unsigned)), publicKeyObject(trustedPublicKey),
       Buffer.from(signature, "base64"));
   } catch {
     return false;
@@ -119,18 +117,25 @@ export function proveAgentIdentity(input: {
   };
   return {
     ...unsigned,
-    signature: cryptoSign(null, Buffer.from(stable(unsigned)), input.privateKey).toString("base64"),
+    signature: cryptoSign(null, Buffer.from(canonical(unsigned)), input.privateKey).toString("base64"),
   };
 }
 
 export class AgentIdentityChallengeStore {
   private readonly challenges = new Map<string, number>();
 
+  constructor(private readonly maxPending = 10_000) {}
+
   issue(ttlMs = 60_000, now = Date.now()): string {
-    const { randomBytes } = requireCrypto();
+    if (!Number.isSafeInteger(ttlMs) || ttlMs <= 0) throw new Error("Challenge lifetime must be positive.");
     const challenge = randomBytes(32).toString("base64url");
     this.challenges.set(challenge, now + ttlMs);
     this.prune(now);
+    while (this.challenges.size > this.maxPending) {
+      const oldest = this.challenges.keys().next().value;
+      if (oldest === undefined) break;
+      this.challenges.delete(oldest);
+    }
     return challenge;
   }
 
@@ -145,11 +150,6 @@ export class AgentIdentityChallengeStore {
       if (expiresAt <= now) this.challenges.delete(challenge);
     }
   }
-}
-
-import { randomBytes as cryptoRandomBytes } from "node:crypto";
-function requireCrypto() {
-  return { randomBytes: cryptoRandomBytes };
 }
 
 export function verifyAgentIdentityProof(input: {
@@ -167,7 +167,7 @@ export function verifyAgentIdentityProof(input: {
         proof.keyId !== identity.keyId || proof.audience !== input.audience ||
         Math.abs(now - proof.issuedAt) > (input.maxAgeMs ?? 60_000)) return false;
     const { signature, ...unsigned } = proof;
-    if (!cryptoVerify(null, Buffer.from(stable(unsigned)), publicKeyObject(identity.publicKey),
+    if (!cryptoVerify(null, Buffer.from(canonical(unsigned)), publicKeyObject(identity.publicKey),
       Buffer.from(signature, "base64"))) return false;
     return input.challengeStore.consume(proof.challenge, now);
   } catch {
