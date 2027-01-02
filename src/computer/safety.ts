@@ -17,7 +17,7 @@ export function detectCaptcha(text: string): boolean {
   return CAPTCHA_PATTERN.test(text);
 }
 
-const BOT_WALL_PATTERN = /(?:just a moment|checking your browser|attention required|cloudflare|cf-browser-verification|enable javascript and cookies|unusual traffic|automated queries)/i;
+const BOT_WALL_PATTERN = /(?:just a moment|checking your browser|attention required|cf-browser-verification|enable javascript and cookies|unusual traffic|automated queries|cloudflare.{0,160}(?:security|checking|verification|challenge|ตรวจสอบ|ความปลอดภัย)|(?:security|checking|verification|challenge|ตรวจสอบ|ความปลอดภัย).{0,160}cloudflare)/i;
 
 export function detectBotWall(text: string): boolean {
   return BOT_WALL_PATTERN.test(text);
