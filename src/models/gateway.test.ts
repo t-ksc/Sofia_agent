@@ -337,6 +337,130 @@ for (const protocol of ["openai-compatible", "anthropic-messages"] as const) {
   });
 }
 
+test("OpenAI-compatible requests omit max_tokens unless an explicit cap is provided", async () => {
+  const originalFetch = globalThis.fetch;
+  const bodies: Array<Record<string, unknown>> = [];
+  globalThis.fetch = async (_input, init) => {
+    bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+    return new Response(JSON.stringify({
+      choices: [{ message: { content: "ok" } }],
+      usage: { prompt_tokens: 1, completion_tokens: 1 },
+    }), { status: 200 });
+  };
+  try {
+    const gateway = new SofiaModelGateway({
+      coding: { baseUrl: "https://api.deepseek.com", apiKey: "test", model: "test-model" },
+    });
+    await gateway.generate({ task: "hello", kind: "analysis", step: 1 }, route);
+    await gateway.generate({ task: "hello", kind: "analysis", step: 1 }, route, { maxOutputTokens: 256 });
+    assert.equal("max_tokens" in bodies[0]!, false);
+    assert.equal("max_completion_tokens" in bodies[0]!, false);
+    assert.equal(bodies[1]?.max_tokens, 256);
+    assert.equal("reasoning_effort" in bodies[0]!, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Anthropic-compatible requests send a high default max_tokens when uncapped", async () => {
+  const originalFetch = globalThis.fetch;
+  let requestedBody: Record<string, unknown> = {};
+  globalThis.fetch = async (_input, init) => {
+    requestedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    return new Response(JSON.stringify({
+      content: [{ type: "text", text: "ok" }],
+      usage: { input_tokens: 1, output_tokens: 1 },
+    }), { status: 200 });
+  };
+  try {
+    const gateway = new SofiaModelGateway({
+      coding: {
+        baseUrl: "https://api.anthropic.com/v1",
+        apiKey: "test",
+        model: "claude-test-model",
+        protocol: "anthropic-messages",
+      },
+    });
+    await gateway.generate({ task: "hello", kind: "analysis", step: 1 }, route);
+    assert.equal(requestedBody.max_tokens, 64_000);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("empty length responses retry without a token cap and can recover", async () => {
+  const originalFetch = globalThis.fetch;
+  const bodies: Array<Record<string, unknown>> = [];
+  globalThis.fetch = async (_input, init) => {
+    bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+    const payload = bodies.length === 1
+      ? { choices: [{ finish_reason: "length", message: { content: "" } }], usage: { prompt_tokens: 4, completion_tokens: 8 } }
+      : { choices: [{ finish_reason: "stop", message: { content: "{\"ok\":true}" } }], usage: { prompt_tokens: 4, completion_tokens: 3 } };
+    return new Response(JSON.stringify(payload), { status: 200 });
+  };
+  try {
+    const gateway = new SofiaModelGateway({
+      coding: { baseUrl: "https://api.deepseek.com", apiKey: "test", model: "test-model" },
+    });
+    const result = await gateway.generate({ task: "plan", kind: "analysis", step: 1 }, route, { maxOutputTokens: 128 });
+    assert.equal(result.text, "{\"ok\":true}");
+    assert.equal(bodies.length, 2);
+    assert.equal(bodies[0]?.max_tokens, 128);
+    assert.equal("max_tokens" in bodies[1]!, false);
+    const retryMessages = bodies[1]?.messages as Array<{ content: string }>;
+    assert.match(retryMessages.map((message) => message.content).join("\n"), /Answer directly now/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("provider reasoning_content is used only when it contains a valid JSON answer", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    choices: [{
+      finish_reason: "stop",
+      message: { content: "", reasoning_content: "{\"ok\":true,\"source\":\"final\"}" },
+    }],
+    usage: { prompt_tokens: 3, completion_tokens: 9 },
+  }), { status: 200 });
+  try {
+    const gateway = new SofiaModelGateway({
+      coding: { baseUrl: "https://api.deepseek.com", apiKey: "test", model: "test-model" },
+    });
+    const result = await gateway.generate({ task: "plan", kind: "analysis", step: 1 }, route);
+    assert.equal(result.text, "{\"ok\":true,\"source\":\"final\"}");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("raw reasoning_content is never returned when it is not a JSON answer", async () => {
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    return new Response(JSON.stringify({
+      choices: [{
+        finish_reason: "stop",
+        message: { content: "", reasoning_content: "private chain of thought" },
+      }],
+      usage: { prompt_tokens: 3, completion_tokens: 9 },
+    }), { status: 200 });
+  };
+  try {
+    const gateway = new SofiaModelGateway({
+      coding: { baseUrl: "https://api.deepseek.com", apiKey: "test", model: "test-model" },
+    });
+    await assert.rejects(
+      gateway.generate({ task: "plan", kind: "analysis", step: 1 }, route),
+      /no usable content|empty response/,
+    );
+    assert.equal(calls, 3);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("OpenAI-compatible gateway preserves length finish reason for Brain fallback", async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => new Response(JSON.stringify({

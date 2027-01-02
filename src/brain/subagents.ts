@@ -1,4 +1,5 @@
 import type { BrainReasoner, ToolCall, ToolGateway } from "./types.js";
+import { brainContextTokens, subagentOutputCap } from "./inference-limits.js";
 
 export type SubagentRole =
   | "explorer"
@@ -150,12 +151,12 @@ export class InProcessSubagentRuntime implements SubagentRuntime {
 
     const prepared = await this.reasoner.prepare(prompt, {
       signal: request.signal,
-      maxContextTokens: 12_000,
+      maxContextTokens: brainContextTokens(),
     });
 
     const result = await prepared.invoke({
       signal: request.signal,
-      maxOutputTokens: 1_200,
+      maxOutputTokens: subagentOutputCap() ?? 0,
     });
 
     const value = result.value;

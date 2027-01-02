@@ -1,3 +1,11 @@
+import {
+  DEFAULT_PROVIDER_TIMEOUT_MS,
+  DIRECT_ANSWER_RECOVERY_INSTRUCTION,
+  anthropicMaxTokens,
+  emptyOutputRetryLimit,
+  isLengthFinishReason,
+  reasoningEffort,
+} from "../brain/inference-limits.js";
 import { SOFIA_PERSONA_INSTRUCTIONS } from "../persona/sofia-persona.js";
 import type {
   ChatMessage,
@@ -27,6 +35,8 @@ interface ChatResponse {
     finish_reason?: string | null;
     message?: {
       content?: string | Array<{ type?: string; text?: string }> | null;
+      reasoning_content?: string | null;
+      reasoning?: string | null;
       refusal?: string | null;
       tool_calls?: Array<{
         id?: string;
@@ -73,6 +83,39 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown>
     : undefined;
+}
+
+export class ModelGatewayResponseError extends Error {
+  constructor(
+    message: string,
+    readonly usage?: { inputTokens: number; outputTokens: number },
+  ) {
+    super(message);
+    this.name = "ModelGatewayResponseError";
+  }
+}
+
+function usableReasoningJson(value: string | null | undefined): string | undefined {
+  const text = value?.trim();
+  if (!text) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (parsed && typeof parsed === "object") return text;
+  } catch {
+    const start = text.indexOf("{");
+    const end = text.lastIndexOf("}");
+    if (start >= 0 && end > start) {
+      try {
+        const parsed: unknown = JSON.parse(text.slice(start, end + 1));
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          return text.slice(start, end + 1);
+        }
+      } catch {
+        return undefined;
+      }
+    }
+  }
+  return undefined;
 }
 
 function anthropicMessages(messages: ChatMessage[], brainStructuredOutput: boolean): {
@@ -244,7 +287,7 @@ export class SofiaModelGateway implements ModelProvider {
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > 256) {
         throw new Error("Invalid maxConcurrent for model provider " + id + ".");
       }
-      const timeout = config.requestTimeoutMs ?? 45_000;
+      const timeout = config.requestTimeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS;
       if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 2_147_483_647) {
         throw new Error("Invalid requestTimeoutMs for model provider " + id + ".");
       }
@@ -255,7 +298,7 @@ export class SofiaModelGateway implements ModelProvider {
   async generate(
     request: ModelRequest,
     route: ModelRoute,
-    options: { signal?: AbortSignal; maxOutputTokens?: number } = {},
+    options: { signal?: AbortSignal; maxOutputTokens?: number; recoverTruncated?: boolean; emptyRetryCount?: number } = {},
   ): Promise<ModelResponse> {
     const config = this.providers[route.providerId ?? route.id];
     if (!config) {
@@ -306,16 +349,21 @@ export class SofiaModelGateway implements ModelProvider {
     }
 
     const protocol = config.protocol ?? "openai-compatible";
+    const recoveryInstruction = options.recoverTruncated
+      ? DIRECT_ANSWER_RECOVERY_INSTRUCTION
+      : undefined;
     const outboundMessages: ChatMessage[] = brainStructuredOutput
       ? [
           {
             role: "system",
             content: "For this structured Brain request, respond with exactly one valid JSON object. JSON only: no Markdown fences, comments, or surrounding prose.",
           },
+          ...(recoveryInstruction ? [{ role: "system" as const, content: recoveryInstruction }] : []),
           ...messages,
         ]
       : [
           { role: "system", content: SOFIA_PERSONA_INSTRUCTIONS },
+          ...(recoveryInstruction ? [{ role: "system" as const, content: recoveryInstruction }] : []),
           ...messages,
         ];
     let endpoint: string;
@@ -323,7 +371,9 @@ export class SofiaModelGateway implements ModelProvider {
     let body: Record<string, unknown>;
     if (protocol === "anthropic-messages") {
       const converted = anthropicMessages(
-        brainStructuredOutput ? messages : outboundMessages,
+        brainStructuredOutput
+          ? [...(recoveryInstruction ? [{ role: "system" as const, content: recoveryInstruction }] : []), ...messages]
+          : outboundMessages,
         brainStructuredOutput,
       );
       endpoint = config.baseUrl.replace(/\/+$/, "") + "/messages";
@@ -335,7 +385,7 @@ export class SofiaModelGateway implements ModelProvider {
       };
       body = {
         model: config.model,
-        max_tokens: options.maxOutputTokens ?? 2_048,
+        max_tokens: anthropicMaxTokens(options.maxOutputTokens),
         ...(converted.system ? { system: converted.system } : {}),
         ...(config.thinkingMode ? { thinking: { type: config.thinkingMode } } : {}),
         messages: converted.messages,
@@ -365,15 +415,16 @@ export class SofiaModelGateway implements ModelProvider {
         // tool call with no JSON content, which the Brain adapter cannot parse.
         ...(!brainStructuredOutput && tools ? { tools, tool_choice: "auto" } : {}),
         ...(brainStructuredOutput ? { response_format: { type: "json_object" as const } } : {}),
-        ...(options.maxOutputTokens
+        ...(options.maxOutputTokens && options.maxOutputTokens > 0 && !options.recoverTruncated
           ? { max_tokens: options.maxOutputTokens }
           : {}),
+        ...(reasoningEffort() ? { reasoning_effort: reasoningEffort() } : {}),
         ...(config.thinkingMode ? { thinking: { type: config.thinkingMode } } : {}),
       };
     }
 
     const providerId = route.providerId ?? route.id;
-    const timeoutMs = config.requestTimeoutMs ?? 45_000;
+    const timeoutMs = config.requestTimeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS;
     const requestSignal = options.signal
       ? AbortSignal.any([options.signal, AbortSignal.timeout(timeoutMs)])
       : AbortSignal.timeout(timeoutMs);
@@ -451,7 +502,7 @@ export class SofiaModelGateway implements ModelProvider {
       throw new Error(`Model gateway request failed (${response.status})${diagnostic ? `: ${diagnostic}` : ""}`);
     }
 
-    const failResponse = (message: string): never => {
+    const failResponse = (message: string, usage?: { inputTokens: number; outputTokens: number }): never => {
       circuit.probeInFlight = false;
       route.healthy = false;
       circuit.failures++;
@@ -459,7 +510,7 @@ export class SofiaModelGateway implements ModelProvider {
         circuit.openedAt = Date.now();
         route.healthy = false;
       }
-      throw new Error(message);
+      throw new ModelGatewayResponseError(message, usage);
     };
 
     let data: ChatResponse;
@@ -539,7 +590,7 @@ export class SofiaModelGateway implements ModelProvider {
     // Gemini's OpenAI-compatible endpoint can return content as typed parts,
     // not only a plain string. Normalize text parts without logging provider
     // payloads (which may contain user data or secrets).
-    const text = typeof message.content === "string"
+    let text = typeof message.content === "string"
       ? message.content.trim()
       : Array.isArray(message.content)
         ? message.content
@@ -550,14 +601,36 @@ export class SofiaModelGateway implements ModelProvider {
         : "";
 
     if (!text && !calls.length) {
+      const reasoningJson = usableReasoningJson(message.reasoning_content) ?? usableReasoningJson(message.reasoning);
+      if (reasoningJson) text = reasoningJson;
+    }
+
+    if (!text && !calls.length) {
       if (message.refusal?.trim()) {
         return failResponse("Model gateway returned a refusal response.");
       }
       const finishReason = data.choices?.[0]?.finish_reason;
+      const retryCount = options.emptyRetryCount ?? 0;
+      const inputTokens = data.usage?.prompt_tokens;
+      const outputTokens = data.usage?.completion_tokens;
+      const emptyUsage =
+        typeof inputTokens === "number" && typeof outputTokens === "number" &&
+        Number.isSafeInteger(inputTokens) && inputTokens >= 0 &&
+        Number.isSafeInteger(outputTokens) && outputTokens >= 0
+          ? { inputTokens, outputTokens }
+          : undefined;
+      if (retryCount < emptyOutputRetryLimit() && (isLengthFinishReason(finishReason) || !text)) {
+        return this.generate(request, route, {
+          ...(options.signal ? { signal: options.signal } : {}),
+          recoverTruncated: true,
+          emptyRetryCount: retryCount + 1,
+        });
+      }
       return failResponse(
         finishReason
           ? `Model gateway returned no usable content (finish_reason=${finishReason}).`
           : "Model gateway returned an empty response.",
+        emptyUsage,
       );
     }
     circuit.failures = 0;

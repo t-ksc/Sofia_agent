@@ -11,6 +11,6 @@ export interface ModelProvider {
   generate(
     request: ModelRequest,
     route: ModelRoute,
-    options?: { signal?: AbortSignal; maxOutputTokens?: number },
+    options?: { signal?: AbortSignal; maxOutputTokens?: number; recoverTruncated?: boolean },
   ): Promise<ModelResponse>;
 }

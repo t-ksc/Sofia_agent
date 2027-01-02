@@ -6,6 +6,7 @@ import type { BrainRunInput, SofiaBrain } from "./executor.js";
 import type { BrainRunSnapshot } from "./run-state.js";
 import type { RunStore } from "./run-store.js";
 import { sofiaStateDirectory } from "../platform/state-directory.js";
+import { jobLeaseMs } from "./inference-limits.js";
 import { redactSecrets } from "../security/guard.js";
 
 export type JobStatus = "queued" | "running" | "reconciling" | "completed" | "failed" | "cancelled";
@@ -577,7 +578,7 @@ export class DurableJobRuntime implements JobRuntime {
   ): Promise<void> {
     if (record.status === "cancelled" || record.status === "completed") return;
     const leaseToken = randomUUID();
-    const leaseMs = 15_000;
+    const leaseMs = jobLeaseMs();
     this.starting.add(record.id);
     let claimed: JobRecord | undefined;
     try {
@@ -601,7 +602,7 @@ export class DurableJobRuntime implements JobRuntime {
       }).catch(() => {
         // A transient store error is not proof of lease loss; a later heartbeat retries.
       });
-    }, Math.floor(leaseMs / 3));
+    }, Math.max(1_000, Math.min(5_000, Math.floor(leaseMs / 3))));
     heartbeat.unref?.();
     let onExternalAbort: (() => void) | undefined;
     if (externalSignal) {

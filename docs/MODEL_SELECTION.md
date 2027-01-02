@@ -37,3 +37,5 @@ An explicitly selected route is not silently replaced by another route. If the r
 - Route-specific environment variables can assign different model IDs to fast, coding, reasoning, and vision routes.
 
 Custom endpoints use the OpenAI Chat Completions-compatible protocol by default. Set `SOFIA_MODEL_PROTOCOL=anthropic-messages` only when the configured custom endpoint implements the Anthropic Messages API. Built-in OpenRouter and Gemini use OpenAI-compatible requests; Anthropic uses its native Messages request/response format. Other native protocols still need a dedicated adapter; Sofia does not claim every model API is protocol-identical.
+
+By default Sofia does not send `max_tokens` on OpenAI-compatible requests, so reasoning models can finish thinking. Anthropic-compatible requests send a high `max_tokens` value (`SOFIA_ANTHROPIC_MAX_TOKENS`, default 64000) because that protocol requires the field. Optional caps can be restored with `SOFIA_BRAIN_MAX_OUTPUT_TOKENS`, route `SOFIA_<ROUTE>_MAX_OUTPUT`, or `SOFIA_SUBAGENT_MAX_OUTPUT_TOKENS`. The run token budget is unlimited unless `SOFIA_BRAIN_MAX_TOKENS` is set.

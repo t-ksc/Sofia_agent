@@ -1,4 +1,5 @@
 import type { ModelProvider, ModelRequest, ModelResponse, ModelRoute, TaskKind } from "../models/types.js";
+import { routeContextWindow, routeOutputCap } from "./inference-limits.js";
 import { MeteredProviderError, type InternalRoute, type PackedPrompt, type PreparedCall, type ProviderReply } from "./token-aware-gateway.js";
 
 /**
@@ -179,8 +180,8 @@ export function createInternalRoute(
     budgetKey: route.providerId ?? route.id,
     qualityTier: Math.max(1, Math.round(route.qualityWeight)),
     capabilities: route.capabilities,
-    contextWindow: Number(process.env["SOFIA_" + route.id.toUpperCase() + "_CONTEXT"] ?? 32_000),
-    maxOutputTokens: Number(process.env["SOFIA_" + route.id.toUpperCase() + "_MAX_OUTPUT"] ?? 4_096),
+    contextWindow: routeContextWindow(route.id),
+    maxOutputTokens: routeOutputCap(route.id) ?? 0,
     hardOutputCap: true,
 
     prepare(prompt: PackedPrompt): PreparedCall {
@@ -202,10 +203,11 @@ export function createInternalRoute(
 
       return {
         inputTokensUpperBound: estimatePromptTokensUpperBound(request),
-        invoke: async ({ signal, maxOutputTokens }): Promise<ProviderReply> => {
+        invoke: async ({ signal, maxOutputTokens, recoverTruncated }): Promise<ProviderReply> => {
           const response = await modelProvider.generate(request, route, {
             signal,
-            maxOutputTokens,
+            ...(maxOutputTokens > 0 ? { maxOutputTokens } : {}),
+            ...(recoverTruncated ? { recoverTruncated: true } : {}),
           });
 
           if (!response.usage) {
