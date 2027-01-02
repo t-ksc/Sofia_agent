@@ -49,6 +49,7 @@ export interface DiscordVoiceRuntime {
   enabled: boolean;
   handleMessage(message: VerifiedDiscordMessage): Promise<boolean>;
   isSessionActive(guildId: string): boolean;
+  listActiveVoiceChannelIds(): string[];
   stop(): Promise<void>;
 }
 
@@ -337,6 +338,9 @@ export async function createDiscordVoiceRuntime(options: DiscordVoiceRuntimeOpti
     isSessionActive(guildId) {
       return sessions.has(guildId);
     },
+    listActiveVoiceChannelIds() {
+      return [...sessions.values()].map((session) => session.voiceChannelId);
+    },
     async handleMessage(message) {
       const command = parseDiscordVoiceCommand(message.content);
       if (command === "join") {
@@ -368,6 +372,7 @@ function disabledRuntime(): DiscordVoiceRuntime {
     enabled: false,
     async handleMessage() { return false; },
     isSessionActive() { return false; },
+    listActiveVoiceChannelIds() { return []; },
     async stop() {},
   };
 }

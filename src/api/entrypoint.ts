@@ -10,7 +10,9 @@ import { DISCORD_ADDITIONAL_COMMAND_NAMES } from "../integrations/messaging/disc
 import { FileChatMessageDeduplicator } from "../integrations/file-chat-deduplicator.js";
 import { parseDiscordIdAllowlist } from "../integrations/messaging/discord-allowlist.js";
 import type { VerifiedDiscordMessage } from "../integrations/messaging/discord.js";
-import { createDiscordMessageHandler, isDiscordPrincipalAllowed } from "./discord-message-handler.js";
+import { createDiscordMessageHandler } from "./discord-message-handler.js";
+import { discordAccessDenial, discordAccessDenialThai, logDiscordAccessDenied } from "../integrations/messaging/discord-access.js";
+import { isDiscordVoiceCommand } from "../voice/commands.js";
 import { createTelegramMessagingRuntime } from "../integrations/messaging/telegram-runtime.js";
 import { ChatApprovalBroker } from "../integrations/messaging/chat-approval.js";
 import { createDiscordApprovalAdapter } from "../integrations/messaging/discord-approval-adapter.js";
@@ -163,6 +165,7 @@ if (discordConfigured) {
     additionalCommandNames: [...DISCORD_ADDITIONAL_COMMAND_NAMES],
     allowedUserIds: discordUserIds,
     allowedChannelIds: discordChannelIds,
+    getActiveVoiceChannelIds: () => discordVoiceRuntime?.listActiveVoiceChannelIds() ?? [],
     onError: (event, status) => console.error("Discord transport error:", event, status ?? ""),
   });
   const discordDeduplicator = new FileChatMessageDeduplicator(
@@ -189,6 +192,7 @@ if (discordConfigured) {
     deduplicator: discordDeduplicator,
     allowedUserIds: discordAllowedUserIds,
     allowedChannelIds: discordAllowedChannelIds,
+    activeVoiceChannelIds: () => new Set(discordVoiceRuntime?.listActiveVoiceChannelIds() ?? []),
     signal: discordAbort.signal,
     approvalBroker: chatApprovals,
     liveComputer,
@@ -203,11 +207,21 @@ if (discordConfigured) {
   const handleDiscordMessage = async (message: VerifiedDiscordMessage): Promise<void> => {
     // Gateway intake does not apply the Interactions allowlist, so reject
     // unauthorized users/channels before /status, /cancel, /resume, or chat.
-    if (!isDiscordPrincipalAllowed(message, discordAllowedUserIds, discordAllowedChannelIds)) {
-      if (message.fromInteraction) {
+    const denial = discordAccessDenial({
+      userId: message.author.id,
+      channelId: message.channelId,
+      guildId: message.guildId,
+      content: message.content,
+      allowedUserIds: discordAllowedUserIds,
+      allowedChannelIds: discordAllowedChannelIds,
+      activeVoiceChannelIds: new Set(discordVoiceRuntime?.listActiveVoiceChannelIds() ?? []),
+    });
+    if (denial) {
+      logDiscordAccessDenied(denial);
+      if (message.fromInteraction || isDiscordVoiceCommand(message.content)) {
         await discordSender.sendMessage(
           message.channelId,
-          "บัญชีนี้ยังใช้โซเฟียในห้องนี้ไม่ได้ค่ะ",
+          discordAccessDenialThai(denial),
           undefined,
           message.id,
         );

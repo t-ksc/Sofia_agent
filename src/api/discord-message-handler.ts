@@ -25,6 +25,7 @@ import {
 } from "../persona/i18n.js";
 import { presentSofiaReply } from "../persona/sofia-persona.js";
 import type { LiveComputerRuntime } from "../computer/runtime.js";
+import { discordAccessDenial } from "../integrations/messaging/discord-access.js";
 
 export interface DiscordMessageHandlerOptions {
   jobRuntime: JobRuntime;
@@ -32,6 +33,7 @@ export interface DiscordMessageHandlerOptions {
   deduplicator: ChatMessageDeduplicator;
   allowedUserIds: ReadonlySet<string>;
   allowedChannelIds: ReadonlySet<string>;
+  activeVoiceChannelIds?: () => ReadonlySet<string>;
   signal: AbortSignal;
   securityController?: { assertRunning(): void };
   approvalBroker?: DiscordApprovalBroker;
@@ -47,8 +49,17 @@ export function isDiscordPrincipalAllowed(
   message: VerifiedDiscordMessage,
   allowedUserIds: ReadonlySet<string>,
   allowedChannelIds: ReadonlySet<string>,
+  activeVoiceChannelIds?: ReadonlySet<string>,
 ): boolean {
-  return allowedUserIds.has(message.author.id) && allowedChannelIds.has(message.channelId);
+  return discordAccessDenial({
+    userId: message.author.id,
+    channelId: message.channelId,
+    guildId: message.guildId,
+    content: message.content,
+    allowedUserIds,
+    allowedChannelIds,
+    activeVoiceChannelIds,
+  }) === undefined;
 }
 
 /**
@@ -58,7 +69,12 @@ export function isDiscordPrincipalAllowed(
  */
 export function createDiscordMessageHandler(options: DiscordMessageHandlerOptions) {
   return async (message: VerifiedDiscordMessage): Promise<void> => {
-    if (!isDiscordPrincipalAllowed(message, options.allowedUserIds, options.allowedChannelIds)) {
+    if (!isDiscordPrincipalAllowed(
+      message,
+      options.allowedUserIds,
+      options.allowedChannelIds,
+      options.activeVoiceChannelIds?.(),
+    )) {
       return;
     }
     try {
