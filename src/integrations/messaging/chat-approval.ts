@@ -240,7 +240,7 @@ export class ChatApprovalBroker {
     allowedChannelIds: ReadonlySet<string>;
   }): void {
     this.jobRuntime = options.jobRuntime;
-    for (const userId of options.allowedUserIds) this.owners.add("discord:" + userId);
+    // Allowed Discord users are not owners; owner principals must be provisioned separately.
     this.registerAdapter({
       platform: "discord",
       supportsButtons: true,
