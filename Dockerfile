@@ -1,9 +1,21 @@
 FROM mcr.microsoft.com/playwright:v1.64.0-noble
 
+ARG INSTALL_HEAVY_APPS=false
+
 WORKDIR /app
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ffmpeg \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    xvfb \
+    xdotool \
+    fluxbox \
+    ffmpeg \
+    x11-utils \
+    xfce4-terminal \
+    thunar \
+ && if [ "$INSTALL_HEAVY_APPS" = "true" ]; then \
+      DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libreoffice-writer libreoffice-calc; \
+    fi \
  && rm -rf /var/lib/apt/lists/*
 
 COPY package.json package-lock.json ./
@@ -17,6 +29,9 @@ RUN npm run build \
 ENV NODE_ENV=production
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 ENV PORT=8080
+ENV SOFIA_LIVE_CU=true
+ENV SOFIA_CU_DESKTOP=false
+ENV SOFIA_CU_SPEED=normal
 
 EXPOSE 8080
 

@@ -114,6 +114,10 @@ export function isInteractiveBrowserTool(toolName: string): boolean {
   return toolName.startsWith("browser.") && !READ_ONLY_BROWSER_TOOLS.has(toolName);
 }
 
+export function isComputerSafetyTool(toolName: string): boolean {
+  return toolName === "computer.send" || toolName === "computer.purchase" || toolName === "computer.delete";
+}
+
 export function parseChatApprovalText(content: string): { decision: "approve" | "deny"; approvalId: string } | undefined {
   const trimmed = content.trim();
   const match = /^(?:\/)?(approve|deny)(?:\s+|:)([a-f0-9]{16,32})$/i.exec(trimmed);
@@ -330,7 +334,7 @@ export class ChatApprovalBroker {
 
   async requestApproval(request: ApprovalRequest): Promise<boolean> {
     if (this.closed) return false;
-    if (!isInteractiveBrowserTool(request.toolName) && !request.toolName.startsWith("browser.") && !isIrreversibleAction(request.toolName, request.input)) return false;
+    if (!isInteractiveBrowserTool(request.toolName) && !request.toolName.startsWith("browser.") && !isIrreversibleAction(request.toolName, request.input) && !isComputerSafetyTool(request.toolName)) return false;
     if (!isInteractiveBrowserTool(request.toolName) && request.toolName.startsWith("browser.")) {
       // Read-only browser tools should not reach approval; if they do, owners may proceed.
     }
@@ -472,6 +476,7 @@ export class ChatApprovalBroker {
   }
 
   private canAutoApprove(request: ApprovalRequest, target: ChatRunTarget): boolean {
+    if (isComputerSafetyTool(request.toolName)) return false;
     if (!this.autoApproveOwner) return false;
     if (isIrreversibleAction(request.toolName, request.input)) return false;
     if (isSensitiveBrowserAction(request) && !this.allowSensitiveAutoApprove && !ownerFullAccessEnabled()) return false;

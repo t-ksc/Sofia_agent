@@ -121,6 +121,20 @@ Browser navigation is independent of `SOFIA_ALLOWED_HOSTS`. By default the isola
 
 Browser traffic is routed through a local egress proxy that validates DNS answers and connects to the selected numeric IP, blocks private/internal destinations, and limits web traffic to HTTP port 80 and HTTPS port 443. Chromium QUIC and non-proxied WebRTC UDP are disabled to reduce direct-network bypasses. Sites that require non-standard ports may not work. Keep host/container egress controls enabled for defense in depth.
 
+### Live computer use
+
+Sofia can run a faster computer-use loop inspired by streaming screen perception: CDP screencast or periodic desktop frames, changed-frame updates, batched actions with local verification, mid-task steering, `/stop`, `/takeover`, and guide mode (`สอนฉันทำ …`). Desktop and input control stay owner-only. Live-view links are tokenized, expire, and are announced only to the owner. Sending messages, purchases, and permanent deletes pause for the existing chat approval broker. CAPTCHAs are never solved.
+
+```bash
+# Owner chat examples
+/live open https://example.com and download the invoice
+สอนฉันทำ export a PDF
+/stop
+/takeover
+```
+
+Set `SOFIA_CU_SPEED=fastest` for larger batches and lower-resolution frames. Set `SOFIA_CU_DESKTOP=true` to start the optional Xvfb desktop. Compare loop overhead with `npm run bench:computer`.
+
 ## `> API — reconnectable runs`
 
 Sofia supports long-running work for desktop and mobile browser clients:

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Register Sofia /run, /status, /cancel, /resume, /approve, /deny, /join, and /leave commands in one Discord guild.
+ * Register Sofia /run, /status, /cancel, /resume, /approve, /deny, /join, /leave, /schedules, /unschedule, /pause, /unpause, /monitors, /stop, /takeover, /live, and /guide commands in one Discord guild.
  * Required environment variables: DISCORD_APPLICATION_ID, DISCORD_GUILD_ID,
  * DISCORD_BOT_TOKEN. This deliberately uses the single-command endpoint (POST),
  * never the bulk-overwrite endpoint, so other guild commands are preserved.
@@ -135,6 +135,36 @@ const commands = [
   {
     name: "leave",
     description: "Leave the current Discord voice channel",
+  },
+  {
+    name: "stop",
+    description: "Pause live computer use and get a watch-only live view link",
+  },
+  {
+    name: "takeover",
+    description: "Pause Sofia and take over the live computer-use session",
+  },
+  {
+    name: "live",
+    description: "Start live computer use",
+    options: [{
+      name: "task",
+      description: "What Sofia should do on the computer",
+      type: 3,
+      required: true,
+      max_length: 4000,
+    }],
+  },
+  {
+    name: "guide",
+    description: "Ask Sofia to teach a task with annotated screenshots",
+    options: [{
+      name: "task",
+      description: "What you want to learn",
+      type: 3,
+      required: true,
+      max_length: 4000,
+    }],
   },
 ];
 

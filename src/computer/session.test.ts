@@ -1,0 +1,99 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { loadComputerUseConfig } from "./config.js";
+import { MemoryComputerSurface } from "./memory-surface.js";
+import { ComputerOwnerGate } from "./owner.js";
+import { ScriptedComputerPlanner } from "./planner.js";
+import { LiveComputerRuntime } from "./runtime.js";
+import { LiveComputerSession } from "./session.js";
+
+function testConfig() {
+  return {
+    ...loadComputerUseConfig({ SOFIA_LIVE_CU: "true", SOFIA_CU_SPEED: "normal", PORT: "3000" }),
+    maxSteps: 8,
+    publicBaseUrl: "http://127.0.0.1:3000",
+  };
+}
+
+test("steering is injected into the next planner call without restarting the session", async () => {
+  const surface = new MemoryComputerSurface();
+  const seen: string[][] = [];
+  const session = new LiveComputerSession({
+    principalId: "discord:owner",
+    channelKey: "discord:1",
+    task: "open the fixture",
+    mode: "act",
+    surface,
+    planner: new ScriptedComputerPlanner(async (input) => {
+      seen.push([...input.steering]);
+      if (seen.length === 1) {
+        session.steer("instead click the settings button");
+        return { actions: [{ type: "click", x: 3, y: 3 }] };
+      }
+      return { actions: [], done: true, say: "steered" };
+    }),
+    config: testConfig(),
+    owners: new ComputerOwnerGate(["discord:owner"]),
+  });
+  session.start();
+  const info = await session.waitUntilSettled();
+  assert.equal(info.status, "completed");
+  assert.equal(seen.length >= 2, true);
+  assert.deepEqual(seen[1], ["instead click the settings button"]);
+  assert.equal(surface.state.clicks.length, 1);
+});
+
+test("a new owner task on an active channel steers instead of creating a second session", async () => {
+  const surfaces: MemoryComputerSurface[] = [];
+  const runtime = new LiveComputerRuntime({
+    config: testConfig(),
+    owners: new ComputerOwnerGate(["discord:owner"]),
+    surfaceFactory: () => {
+      const surface = new MemoryComputerSurface();
+      surfaces.push(surface);
+      return surface;
+    },
+    planner: new ScriptedComputerPlanner([
+      { actions: [{ type: "wait", ms: 20 }] },
+      { actions: [], done: true, say: "done" },
+    ]),
+  });
+  const first = await runtime.startSession({
+    principalId: "discord:owner",
+    channelKey: "discord:chan",
+    task: "first task",
+    mode: "act",
+  });
+  const second = await runtime.startSession({
+    principalId: "discord:owner",
+    channelKey: "discord:chan",
+    task: "change course now",
+    mode: "act",
+  });
+  assert.equal(first.id, second.id);
+  assert.equal(surfaces.length, 1);
+  await first.waitUntilSettled();
+});
+
+test("live computer use starts the first obvious navigation step before later planning", async () => {
+  const surface = new MemoryComputerSurface();
+  let planned = false;
+  const session = new LiveComputerSession({
+    principalId: "discord:owner",
+    channelKey: "discord:1",
+    task: "open https://example.test/docs and summarize",
+    mode: "act",
+    surface,
+    planner: new ScriptedComputerPlanner(() => {
+      planned = true;
+      assert.equal(surface.state.url, "https://example.test/docs");
+      return { actions: [], done: true, say: "opened" };
+    }),
+    config: testConfig(),
+    owners: new ComputerOwnerGate(["discord:owner"]),
+  });
+  session.start();
+  await session.waitUntilSettled();
+  assert.equal(planned, true);
+  assert.equal(surface.state.url, "https://example.test/docs");
+});

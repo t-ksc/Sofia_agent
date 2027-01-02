@@ -1,0 +1,90 @@
+import type { ModelProvider, ModelRoute } from "../models/types.js";
+import { extractJsonObject, parseActionBatch } from "./actions.js";
+import type { ComputerBatchPlan, ComputerPlanner, ComputerSpeed } from "./types.js";
+
+const SYSTEM_PROMPT = [
+  "You are Sofia live computer-use. Return JSON only.",
+  "Schema: {\"actions\":[...],\"done\":boolean,\"say\":string,\"guide\":[{\"instruction\":string,\"x\":number,\"y\":number,\"kind\":\"circle\"|\"arrow\"}]}",
+  "Action types: click {x,y}|{selector}|{role,name}, type {text,selector?}, key {key}, scroll {dy}, drag {fromX,fromY,toX,toY}, wait {ms|selector|text}, goto {url}, launch {applicationId}.",
+  "Emit a batch of actions. Prefer selectors/roles when present, otherwise coordinates from the screenshot.",
+  "Never solve CAPTCHAs. Never invent credentials.",
+  "In guide mode, do not act; fill guide with circles/arrows and instructions.",
+].join(" ");
+
+export class ModelComputerPlanner implements ComputerPlanner {
+  constructor(
+    private readonly provider: ModelProvider,
+    private readonly route: ModelRoute,
+    private readonly batchSizeFor: (speed: ComputerSpeed) => number,
+  ) {}
+
+  async plan(input: Parameters<ComputerPlanner["plan"]>[0]): Promise<ComputerBatchPlan> {
+    const frame = input.observation.frame;
+    const response = await this.provider.generate({
+      task: input.task,
+      kind: "vision",
+      step: 1,
+      messages: [
+        { role: "system", content: SYSTEM_PROMPT },
+        {
+          role: "user",
+          content: [
+            "Mode: " + input.mode,
+            "Speed: " + input.speed,
+            "Task: " + input.task,
+            input.steering.length ? "Steering:\n" + input.steering.join("\n") : "",
+            "URL: " + (input.observation.url ?? ""),
+            "Title: " + (input.observation.title ?? ""),
+            "Accessibility/DOM delta:\n" + (input.observation.treeDelta || input.observation.tree).slice(0, 6_000),
+            input.observation.frameChanged ? "A new screen frame is attached." : "The screen frame is unchanged.",
+          ].filter(Boolean).join("\n"),
+          ...(frame && input.observation.frameChanged
+            ? { images: [{ mediaType: frame.mimeType, base64: Buffer.from(frame.bytes).toString("base64") }] }
+            : {}),
+        },
+      ],
+    }, this.route, input.signal ? { signal: input.signal } : undefined);
+
+    const parsed = extractJsonObject(response.text || "{}");
+    const record = parsed && typeof parsed === "object" ? parsed as Record<string, unknown> : {};
+    const actions = parseActionBatch(parsed, input.speed, this.batchSizeFor(input.speed));
+    const guide = Array.isArray(record.guide)
+      ? record.guide.flatMap((item) => {
+          if (!item || typeof item !== "object") return [];
+          const row = item as Record<string, unknown>;
+          if (typeof row.instruction !== "string" || typeof row.x !== "number" || typeof row.y !== "number") return [];
+          return [{
+            instruction: row.instruction,
+            x: row.x,
+            y: row.y,
+            kind: row.kind === "arrow" ? "arrow" as const : "circle" as const,
+          }];
+        })
+      : undefined;
+    return {
+      actions: input.mode === "guide" ? [] : actions,
+      done: record.done === true,
+      ...(typeof record.say === "string" ? { say: record.say } : {}),
+      ...(guide ? { guide } : {}),
+    };
+  }
+}
+
+export class ScriptedComputerPlanner implements ComputerPlanner {
+  constructor(private readonly script: ComputerBatchPlan[] | ((input: Parameters<ComputerPlanner["plan"]>[0]) => ComputerBatchPlan | Promise<ComputerBatchPlan>)) {}
+
+  async plan(input: Parameters<ComputerPlanner["plan"]>[0]): Promise<ComputerBatchPlan> {
+    if (typeof this.script === "function") return this.script(input);
+    const next = this.script.shift();
+    return next ?? { actions: [], done: true, say: "No more scripted actions." };
+  }
+}
+
+export function planFromUnknown(value: unknown, speed: ComputerSpeed, batchSize: number): ComputerBatchPlan {
+  const record = value && typeof value === "object" ? value as Record<string, unknown> : {};
+  return {
+    actions: parseActionBatch(value, speed, batchSize),
+    done: record.done === true,
+    ...(typeof record.say === "string" ? { say: record.say } : {}),
+  };
+}

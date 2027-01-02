@@ -362,6 +362,11 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
         return res.end();
       }
 
+      if (config.liveComputer && req.url?.startsWith("/live/")) {
+        const handled = await config.liveComputer.handleHttp(req, res);
+        if (handled) return;
+      }
+
       if (req.method === "GET" && req.url === "/health") {
         const runtime = await currentRuntimeHealth();
         return json(res, 200, {

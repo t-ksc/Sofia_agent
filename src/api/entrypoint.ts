@@ -16,7 +16,7 @@ import { createHash } from "node:crypto";
 import { installProcessErrorHandlers } from "../platform/socket-guard.js";
 import { restartRecoveryNotice } from "../brain/job-recovery-notice.js";
 import { setOwnerReplyWaiter } from "../integrations/messaging/owner-reply.js";
-import { ownerFullAccessEnabled } from "../security/owner-access.js";
+import { loadOwnerPrincipals, ownerFullAccessEnabled } from "../security/owner-access.js";
 import { createDiscordVoiceRuntime, type DiscordVoiceRuntime } from "../voice/runtime.js";
 import { parseDiscordVoiceCommand } from "../voice/commands.js";
 import { registerDiscordVoiceCommands } from "../voice/register-commands.js";
@@ -26,6 +26,9 @@ import type { DiscordGatewayTransport } from "../integrations/messaging/discord-
 import { startAssistantScheduler, stopAssistantScheduler } from "../scheduler/runtime.js";
 import type { AssistantDestination } from "../scheduler/store.js";
 import { RuntimeWatchdog, setRuntimeWatchdog } from "../watchdog/runtime-watchdog.js";
+import { LiveComputerRuntime } from "../computer/runtime.js";
+import { ComputerOwnerGate, ownerPrincipalsFromEnv } from "../computer/owner.js";
+import { loadComputerUseConfig } from "../computer/config.js";
 
 installProcessErrorHandlers();
 
@@ -105,6 +108,25 @@ const watchdog = new RuntimeWatchdog({
 setRuntimeWatchdog(watchdog);
 watchdog.start();
 
+const liveComputerConfig = loadComputerUseConfig();
+const liveComputerOwners = new ComputerOwnerGate([...ownerPrincipalsFromEnv(), ...loadOwnerPrincipals()]);
+if (process.env.SOFIA_BROWSER_AUTO_APPROVE?.trim().toLowerCase() === "owner" || ownerFullAccessEnabled()) {
+  liveComputerOwners.add(apiPrincipalId);
+}
+let visionRoute: ReturnType<typeof deps.router.select> | undefined;
+try {
+  visionRoute = deps.router.listRoutes?.().find((route) => route.id === "vision") ?? deps.router.select("vision");
+} catch {
+  visionRoute = undefined;
+}
+const liveComputer = new LiveComputerRuntime({
+  config: liveComputerConfig,
+  owners: liveComputerOwners,
+  chatApprovals,
+  provider: deps.provider,
+  ...(visionRoute ? { route: visionRoute } : {}),
+});
+
 // Telegram is an optional, explicitly enabled bridge into the existing Sofia API/Core.
 telegramRuntime = createTelegramMessagingRuntime(process.env, workspace, undefined, chatApprovals, deps.conversationMemory);
 
@@ -136,7 +158,7 @@ if (discordConfigured) {
     publicKeyHex: discordPublicKey,
     botToken: discordBotToken,
     commandName: process.env.DISCORD_COMMAND_NAME?.trim() || "run",
-    additionalCommandNames: ["status", "cancel", "resume", "approve", "deny", "join", "leave", "schedules", "unschedule", "pause", "unpause", "monitors"],
+    additionalCommandNames: ["status", "cancel", "resume", "approve", "deny", "join", "leave", "schedules", "unschedule", "pause", "unpause", "monitors", "stop", "takeover", "live", "guide"],
     allowedUserIds: discordUserIds,
     allowedChannelIds: discordChannelIds,
     onError: (event, status) => console.error("Discord transport error:", event, status ?? ""),
@@ -147,7 +169,10 @@ if (discordConfigured) {
   if (!deps.jobRuntime) throw new Error("Durable job runtime is unavailable.");
   const discordAllowedUserIds = new Set(discordUserIds);
   const discordAllowedChannelIds = new Set(discordChannelIds);
-  for (const userId of discordAllowedUserIds) chatApprovals.addOwnerPrincipal("discord:" + userId);
+  for (const userId of discordAllowedUserIds) {
+    chatApprovals.addOwnerPrincipal("discord:" + userId);
+    liveComputerOwners.add("discord:" + userId);
+  }
   chatApprovals.registerAdapter(createDiscordApprovalAdapter(discordTransport));
   chatApprovals.setJobRuntime(deps.jobRuntime);
   const dispatchDiscordMessage = createDiscordMessageHandler({
@@ -158,6 +183,7 @@ if (discordConfigured) {
     allowedChannelIds: discordAllowedChannelIds,
     signal: discordAbort.signal,
     approvalBroker: chatApprovals,
+    liveComputer,
     ...(deps.conversationMemory ? { conversationMemory: deps.conversationMemory } : {}),
     ...(deps.securityController ? { securityController: deps.securityController } : {}),
     onHandlerError: (error) => {
@@ -286,6 +312,7 @@ const server = createSofiaApi(deps, {
   maxBodyBytes: 28_000_000,
   ...(discordTransport ? { discordInteractionRoute: { transport: discordTransport } } : {}),
   chatApprovals,
+  liveComputer,
 });
 const port = Number(process.env.PORT ?? 3000);
 if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error("Invalid PORT.");

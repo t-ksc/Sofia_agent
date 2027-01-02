@@ -24,6 +24,7 @@ import {
   resumeNeedsCheckNotice,
 } from "../persona/i18n.js";
 import { presentSofiaReply } from "../persona/sofia-persona.js";
+import type { LiveComputerRuntime } from "../computer/runtime.js";
 
 export interface DiscordMessageHandlerOptions {
   jobRuntime: JobRuntime;
@@ -36,6 +37,7 @@ export interface DiscordMessageHandlerOptions {
   approvalBroker?: DiscordApprovalBroker;
   conversationMemory?: ConversationMemoryService;
   assistantScheduler?: AssistantScheduler;
+  liveComputer?: LiveComputerRuntime;
   pollIntervalMs?: number;
   onHandlerError?: (error: unknown) => void;
   onChatError?: (kind: "completion_delivery_failed" | "completion_wait_failed" | "screenshot_delivery_failed") => void;
@@ -150,6 +152,29 @@ export function createDiscordMessageHandler(options: DiscordMessageHandlerOption
           await options.sender.sendMessage(message.channelId, assistantReply, undefined, message.id);
           return;
         }
+      }
+      if (options.liveComputer?.enabled()) {
+        const handled = await options.liveComputer.handleChat({
+          text: message.content,
+          principalId,
+          channelKey: "discord:" + message.channelId,
+          userId: message.author.id,
+          platform: "discord",
+          announce: async (text) => {
+            await options.sender.sendMessage(message.channelId, text, undefined, message.id);
+          },
+          announceImage: async (caption, bytes) => {
+            if (options.sender.sendPayload) {
+              await options.sender.sendPayload(message.channelId, {
+                content: caption,
+                files: [{ filename: "sofia-guide.png", contentType: "image/png", bytes }],
+              });
+              return;
+            }
+            await options.sender.sendMessage(message.channelId, caption, undefined, message.id);
+          },
+        });
+        if (handled) return;
       }
       if (command === "/status" || command === "/cancel" || command === "/resume") {
         if (!/^([0-9a-f]{8}-[0-9a-f-]{27,})$/i.test(argument)) {
