@@ -18,6 +18,7 @@ import { ArmyService } from "../army/army-service.js";
 import { FileArmyRepository } from "../army/file-army-repository.js";
 import { ArmyRunService } from "../army/army-run-service.js";
 import { FileArmyRunRepository } from "../army/file-army-run-repository.js";
+import { sofiaStateDirectory } from "../platform/state-directory.js";
 import { ChatApprovalBroker } from "../integrations/messaging/chat-approval.js";
 import { createDiscordApprovalAdapter } from "../integrations/messaging/discord-approval-adapter.js";
 import { createHash } from "node:crypto";
@@ -61,13 +62,13 @@ const chatApprovals = new ChatApprovalBroker({
 });
 const deps = await createSofiaAgentDependenciesWithSessions(workspace, chatApprovals.handler);
 const armyService = new ArmyService(new FileArmyRepository(path.resolve(
-  process.env.SOFIA_ARMY_STORE_DIR ?? path.join(workspace, ".sofia", "armies"),
+  process.env.SOFIA_ARMY_STORE_DIR ?? sofiaStateDirectory("armies"),
 )));
 const armyRunService = deps.jobRuntime
   ? new ArmyRunService(
       armyService,
       new FileArmyRunRepository(path.resolve(
-        process.env.SOFIA_ARMY_RUN_STORE_DIR ?? path.join(workspace, ".sofia", "army-runs"),
+        process.env.SOFIA_ARMY_RUN_STORE_DIR ?? sofiaStateDirectory("army-runs"),
       )),
       deps.jobRuntime,
     )
