@@ -1,15 +1,64 @@
-import type { SofiaTool } from "../tools/types.js";
-import type { BrowserRuntime } from "./runtime.js";
+import type { SofiaTool, ToolContext } from "../tools/types.js";
+import type { BrowserRuntime, BrowserSession } from "./runtime.js";
+import { BROWSER_SESSION_CLOSED_MESSAGE } from "./runtime.js";
 import type { BrowserProfileSessionManager } from "./profile-sessions.js";
 
 export interface BrowserToolOptions { profileSessions?: BrowserProfileSessionManager; ownerId?: string; allowLogin?: boolean; }
 
-export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (cleanup: () => Promise<void>) => void, options: BrowserToolOptions = {}): SofiaTool[] {
-  let session: Awaited<ReturnType<BrowserRuntime["launch"]>> | undefined;
-  let activeProfileId: string | undefined;
-  const pages = new Map<string, Awaited<ReturnType<NonNullable<typeof session>["newPage"]>>>();
+const TOOL_TIMEOUT_MS = 30_000;
 
-  const dispose = async (): Promise<void> => {
+function createMutex() {
+  let tail: Promise<void> = Promise.resolve();
+  return async function withLock<T>(operation: () => Promise<T>): Promise<T> {
+    let release: () => void = () => undefined;
+    const previous = tail;
+    tail = new Promise<void>((resolve) => { release = resolve; });
+    await previous;
+    try {
+      return await operation();
+    } finally {
+      release();
+    }
+  };
+}
+
+async function withTimeout<T>(operation: Promise<T>, timeoutMs: number, label: string, signal?: AbortSignal): Promise<T> {
+  if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : new Error(label + " aborted.");
+  let timer: NodeJS.Timeout | undefined;
+  let onAbort: (() => void) | undefined;
+  try {
+    return await Promise.race([
+      operation,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(label + " timed out after " + timeoutMs + "ms.")), timeoutMs);
+        if (signal) {
+          onAbort = () => reject(signal.reason instanceof Error ? signal.reason : new Error(label + " aborted."));
+          signal.addEventListener("abort", onAbort, { once: true });
+        }
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+  }
+}
+
+export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (cleanup: () => Promise<void>) => void, options: BrowserToolOptions = {}): SofiaTool[] {
+  let session: BrowserSession | undefined;
+  let activeProfileId: string | undefined;
+  const pages = new Map<string, Awaited<ReturnType<BrowserSession["newPage"]>>>();
+  const withLock = createMutex();
+
+  const sessionClosed = (): boolean => Boolean(session?.isClosed?.());
+
+  const dropDeadSession = (): void => {
+    if (!sessionClosed()) return;
+    session = undefined;
+    activeProfileId = undefined;
+    pages.clear();
+  };
+
+  const disposeUnlocked = async (): Promise<void> => {
     const closing = session;
     const managedProfileSession = activeProfileId !== undefined;
     session = undefined;
@@ -17,9 +66,18 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
     pages.clear();
     if (closing && !managedProfileSession) await closing.close();
   };
+
+  const dispose = async (): Promise<void> => withLock(disposeUnlocked);
   registerCleanup?.(dispose);
 
+  const requireSession = (): BrowserSession => {
+    dropDeadSession();
+    if (!session) throw new Error(BROWSER_SESSION_CLOSED_MESSAGE);
+    return session;
+  };
+
   const page = (id: string) => {
+    requireSession();
     const value = pages.get(id);
     if (!value) throw new Error("Unknown browser page: " + id);
     return value;
@@ -35,102 +93,176 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
     return pageId;
   };
 
+  const readSelector = (input: Record<string, unknown>, tool: string, required: boolean): string | undefined => {
+    if (input.selector === undefined || input.selector === "") {
+      if (required) throw new Error(tool + " requires a non-empty selector");
+      return undefined;
+    }
+    if (typeof input.selector !== "string" || !input.selector.trim()) {
+      throw new Error(tool + " requires a non-empty selector");
+    }
+    return input.selector;
+  };
+
+  const executePageTool = async <T>(
+    tool: string,
+    context: ToolContext,
+    operation: () => Promise<T>,
+  ): Promise<T> => withTimeout(operation(), TOOL_TIMEOUT_MS, tool, context.signal);
+
   const tools: SofiaTool[] = [
     {
       name: "browser.open",
       description: "Launch an isolated browser page. Optionally use this user's saved profileId.",
       inputSchema: { type: "object", properties: { profileId: { type: "string" } }, additionalProperties: false },
-      async execute(input) {
-        if (typeof input.profileId === "string") {
-          if (!options.profileSessions || !options.ownerId) throw new Error("Saved browser profiles are unavailable on this host.");
-          if (session && activeProfileId !== input.profileId) await dispose();
-          if (!session) {
-            session = await options.profileSessions.acquire(options.ownerId, input.profileId);
-            activeProfileId = input.profileId;
+      async execute(input, context) {
+        return executePageTool("browser.open", context, () => withLock(async () => {
+          dropDeadSession();
+          if (typeof input.profileId === "string") {
+            if (!options.profileSessions || !options.ownerId) throw new Error("Saved browser profiles are unavailable on this host.");
+            if (session && activeProfileId !== input.profileId) await disposeUnlocked();
+            if (!session) {
+              session = await options.profileSessions.acquire(options.ownerId, input.profileId);
+              activeProfileId = input.profileId;
+            }
+          } else {
+            if (session && activeProfileId) await disposeUnlocked();
+            session ??= await runtime.launch();
           }
-        } else {
-          if (session && activeProfileId) await dispose();
-          session ??= await runtime.launch();
-        }
-        const value = await session.newPage();
-        pages.set(value.id, value);
-        return { pageId: value.id, url: await value.url() };
+          const current = session;
+          if (!current) throw new Error("Browser session failed to launch.");
+          const value = await current.newPage();
+          pages.set(value.id, value);
+          return { pageId: value.id, url: await value.url() };
+        }));
       },
     },
     {
       name: "browser.goto",
       description: "Navigate an existing browser page.",
       inputSchema: { type: "object", properties: { pageId: { type: "string" }, page_id: { type: "string" }, url: { type: "string" } }, required: ["url"], additionalProperties: false },
-      async execute(input) { const pageId = readPageId(input, "browser.goto", true)!; const p = page(pageId); await p.goto(String(input.url)); return { url: await p.url(), title: await p.title() }; },
+      async execute(input, context) {
+        return executePageTool("browser.goto", context, async () => {
+          if (typeof input.url !== "string" || !input.url) throw new Error("browser.goto requires a url");
+          const pageId = readPageId(input, "browser.goto", true)!;
+          const p = page(pageId);
+          await p.goto(input.url);
+          return { url: await p.url(), title: await p.title() };
+        });
+      },
     },
     {
       name: "browser.navigate",
       description: "Compatibility alias for browser.goto: navigate an existing browser page.",
       inputSchema: { type: "object", properties: { pageId: { type: "string" }, page_id: { type: "string" }, url: { type: "string" } }, required: ["url"], additionalProperties: false },
-      async execute(input) { const pageId = readPageId(input, "browser.navigate", true)!; const p = page(pageId); await p.goto(String(input.url)); return { url: await p.url(), title: await p.title() }; },
+      async execute(input, context) {
+        return executePageTool("browser.navigate", context, async () => {
+          if (typeof input.url !== "string" || !input.url) throw new Error("browser.navigate requires a url");
+          const pageId = readPageId(input, "browser.navigate", true)!;
+          const p = page(pageId);
+          await p.goto(input.url);
+          return { url: await p.url(), title: await p.title() };
+        });
+      },
     },
     {
       name: "browser.click",
       description: "Click a page selector.",
       inputSchema: { type: "object", properties: { pageId: { type: "string" }, page_id: { type: "string" }, selector: { type: "string" } }, required: ["selector"], additionalProperties: false },
-      async execute(input) { await page(readPageId(input, "browser.click", true)!).click(String(input.selector)); return { ok: true }; },
+      async execute(input, context) {
+        return executePageTool("browser.click", context, async () => {
+          const selector = readSelector(input, "browser.click", true)!;
+          await page(readPageId(input, "browser.click", true)!).click(selector);
+          return { ok: true };
+        });
+      },
     },
     {
       name: "browser.type",
       description: "Fill a page input.",
       inputSchema: { type: "object", properties: { pageId: { type: "string" }, page_id: { type: "string" }, selector: { type: "string" }, text: { type: "string" } }, required: ["selector", "text"], additionalProperties: false },
-      async execute(input) { await page(readPageId(input, "browser.type", true)!).type(String(input.selector), String(input.text)); return { ok: true }; },
+      async execute(input, context) {
+        return executePageTool("browser.type", context, async () => {
+          const selector = readSelector(input, "browser.type", true)!;
+          if (typeof input.text !== "string") throw new Error("browser.type requires text");
+          await page(readPageId(input, "browser.type", true)!).type(selector, input.text);
+          return { ok: true };
+        });
+      },
     },
     {
       name: "browser.observe",
       description: "Read URL, title and current HTML for evidence.",
       inputSchema: { type: "object", properties: { pageId: { type: "string" }, page_id: { type: "string" } }, additionalProperties: false },
-      async execute(input) { const p=page(readPageId(input, "browser.observe", true)!); return { url: await p.url(), title: await p.title(), content: (await p.content()).slice(0, 50_000) }; },
+      async execute(input, context) {
+        return executePageTool("browser.observe", context, async () => {
+          const p = page(readPageId(input, "browser.observe", true)!);
+          return { url: await p.url(), title: await p.title(), content: (await p.content()).slice(0, 50_000) };
+        });
+      },
     },
     {
       name: "browser.action",
       description: "Perform select, scroll, wait, press, back or forward.",
       inputSchema: { type: "object", properties: { pageId:{type:"string"}, page_id:{type:"string"}, action:{type:"string",enum:["select","scroll","wait","press","back","forward","reload"]}, selector:{type:"string"}, value:{type:"string"}, x:{type:"number"}, y:{type:"number"}, ms:{type:"number"} }, required:["action"], additionalProperties:false },
-      async execute(input) {
-        const p=page(readPageId(input, "browser.action", true)!); const action=String(input.action);
-        if(action==="select") await p.select(String(input.selector),String(input.value));
-        else if(action==="scroll") await p.scroll(Number(input.x??0),Number(input.y??500));
-        else if(action==="wait") await p.wait(Number(input.ms??500));
-        else if(action==="press") await p.press(String(input.selector??"body"),String(input.value));
-        else if(action==="back") await p.back();
-        else if(action==="forward") await p.forward();
-        else await p.reload();
-        return { url: await p.url() };
+      async execute(input, context) {
+        return executePageTool("browser.action", context, async () => {
+          const p = page(readPageId(input, "browser.action", true)!);
+          const action = String(input.action);
+          if (action === "select") {
+            const selector = readSelector(input, "browser.action", true)!;
+            if (typeof input.value !== "string") throw new Error("browser.action select requires a value");
+            await p.select(selector, input.value);
+          } else if (action === "scroll") await p.scroll(Number(input.x ?? 0), Number(input.y ?? 500));
+          else if (action === "wait") await p.wait(Number(input.ms ?? 500));
+          else if (action === "press") {
+            const selector = readSelector(input, "browser.action", false) ?? "body";
+            if (typeof input.value !== "string" || !input.value) throw new Error("browser.action press requires a key value");
+            await p.press(selector, input.value);
+          } else if (action === "back") await p.back();
+          else if (action === "forward") await p.forward();
+          else if (action === "reload") await p.reload();
+          else throw new Error("browser.action requires a supported action");
+          return { url: await p.url() };
+        });
       },
     },
     {
       name: "browser.screenshot",
       description: "Capture the current browser page.",
       inputSchema: { type:"object", properties:{pageId:{type:"string"}, page_id:{type:"string"}}, additionalProperties:false },
-      async execute(input){ return { imageBase64: await page(readPageId(input, "browser.screenshot", true)!).screenshot() }; },
+      async execute(input, context) {
+        return executePageTool("browser.screenshot", context, async () => {
+          return { imageBase64: await page(readPageId(input, "browser.screenshot", true)!).screenshot() };
+        });
+      },
     },
     {
       name: "browser.close",
       description: "Close a browser page or the entire session.",
       inputSchema: { type:"object", properties:{pageId:{type:"string"}, page_id:{type:"string"}}, additionalProperties:false },
-      async execute(input){
-        const requestedPageId = readPageId(input, "browser.close", false);
-        if (requestedPageId) {
-          const id = requestedPageId;
-          const value = page(id);
-          try {
-            await value.close();
-          } finally {
-            // Never leave a closed or partially-closed page addressable by later actions.
-            pages.delete(id);
+      async execute(input, context) {
+        return executePageTool("browser.close", context, () => withLock(async () => {
+          dropDeadSession();
+          const requestedPageId = readPageId(input, "browser.close", false);
+          if (requestedPageId) {
+            const id = requestedPageId;
+            const value = page(id);
+            try {
+              await value.close();
+            } finally {
+              // Never leave a closed or partially-closed page addressable by later actions.
+              pages.delete(id);
+            }
+            return { ok: true, closed: "page", pageId: id };
           }
-          return { ok: true, closed: "page", pageId: id };
-        }
-        const managedProfileSession = activeProfileId !== undefined;
-        await dispose();
-        return managedProfileSession
-          ? { ok: true, closed: "run-attachment", profileStillOpen: true }
-          : { ok: true, closed: "session" };
+          if (!session) return { ok: true, closed: "session" };
+          const managedProfileSession = activeProfileId !== undefined;
+          await disposeUnlocked();
+          return managedProfileSession
+            ? { ok: true, closed: "run-attachment", profileStillOpen: true }
+            : { ok: true, closed: "session" };
+        }));
       },
     },
   ];
@@ -139,21 +271,24 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
       name: "browser.login",
       description: "Open a visible local browser with a new private profile. The user completes sign-in directly in that browser; never request passwords, OTPs, cookies, or tokens in chat.",
       inputSchema: { type: "object", properties: { url: { type: "string" } }, required: ["url"], additionalProperties: false },
-      async execute(input) {
-        if (session) await dispose();
-        const { profile, session: persistentSession } = await options.profileSessions!.create(options.ownerId!);
-        try {
-          session = persistentSession;
-          activeProfileId = profile.id;
-          const value = await session.newPage();
-          pages.set(value.id, value);
-          await value.goto(String(input.url));
-          return { profileId: profile.id, pageId: value.id, url: await value.url(), loginHandoff: "Complete sign-in in the visible browser window. Do not paste credentials into Sofia chat." };
-        } catch (error) {
-          await dispose().catch(() => undefined);
-          await options.profileSessions!.revoke(options.ownerId!, profile.id).catch(() => undefined);
-          throw error;
-        }
+      async execute(input, context) {
+        return executePageTool("browser.login", context, () => withLock(async () => {
+          if (typeof input.url !== "string" || !input.url) throw new Error("browser.login requires a url");
+          if (session) await disposeUnlocked();
+          const { profile, session: persistentSession } = await options.profileSessions!.create(options.ownerId!);
+          try {
+            session = persistentSession;
+            activeProfileId = profile.id;
+            const value = await session.newPage();
+            pages.set(value.id, value);
+            await value.goto(String(input.url));
+            return { profileId: profile.id, pageId: value.id, url: await value.url(), loginHandoff: "Complete sign-in in the visible browser window. Do not paste credentials into Sofia chat." };
+          } catch (error) {
+            await disposeUnlocked().catch(() => undefined);
+            await options.profileSessions!.revoke(options.ownerId!, profile.id).catch(() => undefined);
+            throw error;
+          }
+        }));
       },
     });
     tools.unshift({
@@ -169,10 +304,12 @@ export function createBrowserTools(runtime: BrowserRuntime, registerCleanup?: (c
       name: "browser.profile.revoke",
       description: "Close the current browser session and permanently revoke one of this user's saved browser profiles.",
       inputSchema: { type: "object", properties: { profileId: { type: "string" } }, required: ["profileId"], additionalProperties: false },
-      async execute(input) {
-        if (activeProfileId === String(input.profileId)) await dispose();
-        await options.profileSessions!.revoke(options.ownerId!, String(input.profileId));
-        return { ok: true, revoked: true };
+      async execute(input, context) {
+        return executePageTool("browser.profile.revoke", context, () => withLock(async () => {
+          if (activeProfileId === String(input.profileId)) await disposeUnlocked();
+          await options.profileSessions!.revoke(options.ownerId!, String(input.profileId));
+          return { ok: true, revoked: true };
+        }));
       },
     });
   }

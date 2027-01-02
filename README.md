@@ -113,7 +113,9 @@ Sofia creates separate store directories under that root and restricts local sta
 
 ### Browser automation (ready by default)
 
-Browser capability is enabled by the server policy by default; users do not need to add `SOFIA_ALLOW_BROWSER` or enable unrestricted network access. The official Playwright container image includes Chromium. Set `SOFIA_ALLOW_BROWSER=false` only when an operator intentionally wants to disable browser capability.
+Browser capability is enabled by the server policy by default; users do not need to add `SOFIA_ALLOW_BROWSER` or enable unrestricted network access. The official Playwright container image includes Chromium. Set `SOFIA_ALLOW_BROWSER=false` only when an operator intentionally wants to disable browser capability. Browser tools do not require `SOFIA_ALLOW_NETWORK=true`.
+
+When `SOFIA_ALLOWED_HOSTS` is empty, browser navigation may reach any public HTTP(S) host that passes the SSRF checks. When it is set, the egress proxy and request interceptor allow only those hostnames and their subdomains. Private, local, and metadata destinations stay blocked in both modes.
 
 Browser traffic is routed through a local egress proxy that validates DNS answers and connects to the selected numeric IP, blocks private/internal destinations, and limits web traffic to HTTP port 80 and HTTPS port 443. Chromium QUIC and non-proxied WebRTC UDP are disabled to reduce direct-network bypasses. Sites that require non-standard ports may not work. Keep host/container egress controls enabled for defense in depth.
 
