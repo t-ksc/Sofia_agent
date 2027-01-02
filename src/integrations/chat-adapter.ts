@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { chatConversationSessionId } from "../memory/conversation-key.js";
 
 /**
  * Transport-neutral, security-gated command dispatcher for chat integrations.
@@ -95,9 +96,7 @@ export function createChatCommandHandler(options: ChatCommandHandlerOptions) {
       const idempotencyKey = "chat_" + createHash("sha256")
         .update(JSON.stringify([command.platform, command.conversationId, command.messageId]))
         .digest("hex");
-      const sessionId = "chat_" + createHash("sha256")
-        .update(JSON.stringify([command.platform, command.senderId, command.conversationId]))
-        .digest("hex");
+      const sessionId = chatConversationSessionId(command.platform, command.senderId, command.conversationId);
       const run = await options.client.start({
         task,
         sessionId,

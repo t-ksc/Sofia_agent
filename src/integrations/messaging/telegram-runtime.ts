@@ -12,6 +12,8 @@ import type { ChatApprovalBroker } from "./chat-approval.js";
 import { parseChatApprovalButton, parseChatApprovalText } from "./chat-approval.js";
 import { createTelegramApprovalAdapter } from "./telegram-approval-adapter.js";
 import { browserScreenshotStore } from "../../browser/screenshot-store.js";
+import type { ConversationMemoryService } from "../../memory/service.js";
+import { chatConversationSessionId } from "../../memory/conversation-key.js";
 
 export interface TelegramMessagingRuntime {
   start(): Promise<void>;
@@ -144,6 +146,7 @@ export function createTelegramMessagingRuntime(
   workspace = process.cwd(),
   onWarning: (message: string) => void = (message) => console.error(message),
   approvals?: ChatApprovalBroker,
+  conversationMemory?: ConversationMemoryService,
 ): TelegramMessagingRuntime | undefined {
   const requested = env.SOFIA_MESSAGING_ENABLED === "true";
   if (!requested) return undefined;
@@ -302,6 +305,18 @@ export function createTelegramMessagingRuntime(
             ? (decision.decision === "approve" ? "Approved. Sofia will continue." : "Denied. Sofia will not perform that action.")
             : "This approval cannot be accepted.");
           return;
+        }
+        if (conversationMemory) {
+          const memoryReply = await conversationMemory.handleCommand({
+            text: message.text,
+            conversationKey: apiPrincipalId + ":" + chatConversationSessionId("telegram", message.identity.userId, message.identity.conversationId),
+            principalId: apiPrincipalId,
+            platform: "telegram",
+          });
+          if (memoryReply) {
+            await telegramTransport.sendMessage(message.identity.conversationId, memoryReply);
+            return;
+          }
         }
         return handler(message);
       },
