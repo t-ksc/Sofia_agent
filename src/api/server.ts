@@ -11,6 +11,10 @@ import { validateAgentRunInput } from "./validation.js";
 import type { RunRecord } from "./run-record-store.js";
 import { CronScheduler, type CronScheduleInput } from "../brain/cron-scheduler.js";
 import { createUserMemoryEntry, type UserMemoryKind } from "../brain/user-memory.js";
+import { ArmyService, ArmyConflictError, ArmyValidationError } from "../army/army-service.js";
+import type { ArmyCreateInput, ArmyUpdateInput } from "../army/types.js";
+import type { ArmyRunService } from "../army/army-run-service.js";
+import type { ArmyCollaborationService } from "../army/army-collaboration.js";
 import { browserScreenshotStore } from "../browser/screenshot-store.js";
 import { createApiApprovalAdapter } from "../integrations/messaging/api-approval-adapter.js";
 import { brainTimeoutMs } from "../brain/inference-limits.js";
@@ -92,7 +96,7 @@ function headers(origin: string | undefined, config: SofiaApiConfig) {
     "cache-control": "no-store",
     ...(allowOrigin ? { "access-control-allow-origin": allowOrigin } : {}),
     "access-control-allow-headers": "authorization, content-type, idempotency-key",
-    "access-control-allow-methods": "GET, POST, DELETE, OPTIONS",
+    "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
     "access-control-expose-headers": "retry-after",
     vary: "Origin",
   };
@@ -172,7 +176,11 @@ function pathId(url: string): string | null {
   return match?.[1] ?? null;
 }
 
-export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) {
+export function createSofiaApi(
+  deps: AgentDependencies,
+  config: SofiaApiConfig,
+  armyApi?: { service: ArmyService; runs?: ArmyRunService; collaboration?: ArmyCollaborationService },
+) {
   const agent = new SofiaAgent(deps);
   const chatApprovals = config.chatApprovals;
   if (chatApprovals) chatApprovals.registerAdapter(createApiApprovalAdapter());
@@ -427,6 +435,194 @@ export function createSofiaApi(deps: AgentDependencies, config: SofiaApiConfig) 
       }
 
       const requestUrl = new URL(req.url ?? "/", "http://sofia.local");
+      const isArmyRequest =
+        requestUrl.pathname === "/v1/armies" ||
+        requestUrl.pathname.startsWith("/v1/armies/") ||
+        requestUrl.pathname === "/v1/army-runs" ||
+        requestUrl.pathname.startsWith("/v1/army-runs/");
+      if (isArmyRequest) {
+        if (!armyApi) return json(res, 503, { error: "army_service_unavailable" }, origin, config);
+        const collaborationMatch = requestUrl.pathname.match(new RegExp("^/v1/armies/([^/]+)/(messages|memory)(?:/([^/]+)/(ack))?$"));
+        if (collaborationMatch) {
+          if (!armyApi.collaboration) return json(res, 503, { error: "army_collaboration_unavailable" }, origin, config);
+          let armyId: string;
+          try { armyId = decodeURIComponent(collaborationMatch[1]!); }
+          catch { return json(res, 400, { error: "invalid_army_id" }, origin, config); }
+          const resource = collaborationMatch[2];
+          try {
+            if (resource === "messages" && collaborationMatch[4] === "ack" && req.method === "POST") {
+              if (!auth.scopes.includes("army:write")) return json(res, 403, { error: "forbidden", requiredScope: "army:write" }, origin, config);
+              const messageId = decodeURIComponent(collaborationMatch[3]!);
+              const rawValue = await body(req, maxBytes);
+              if (!rawValue || typeof rawValue !== "object" || Array.isArray(rawValue)) return json(res, 400, { error: "invalid_acknowledgement" }, origin, config);
+              const raw = rawValue as Record<string, unknown>;
+              if (typeof raw.agentId !== "string") return json(res, 400, { error: "agent_id_required" }, origin, config);
+              const message = await armyApi.collaboration.acknowledge(auth.keyId, armyId, messageId, raw.agentId);
+              return message ? json(res, 200, { message }, origin, config) : json(res, 404, { error: "message_not_found" }, origin, config);
+            }
+            if (resource === "messages" && req.method === "GET") {
+              if (!auth.scopes.includes("army:read")) return json(res, 403, { error: "forbidden", requiredScope: "army:read" }, origin, config);
+              const agentId = requestUrl.searchParams.get("agentId") ?? undefined;
+              return json(res, 200, { messages: await armyApi.collaboration.listMessages(auth.keyId, armyId, agentId) }, origin, config);
+            }
+            if (resource === "messages" && req.method === "POST") {
+              if (!auth.scopes.includes("army:write")) return json(res, 403, { error: "forbidden", requiredScope: "army:write" }, origin, config);
+              const rawValue = await body(req, maxBytes);
+              if (!rawValue || typeof rawValue !== "object" || Array.isArray(rawValue)) return json(res, 400, { error: "invalid_army_message" }, origin, config);
+              const raw = rawValue as Record<string, unknown>;
+              if (typeof raw.senderAgentId !== "string" || typeof raw.body !== "string" ||
+                  (raw.recipientAgentId !== undefined && typeof raw.recipientAgentId !== "string")) {
+                return json(res, 400, { error: "invalid_army_message" }, origin, config);
+              }
+              const message = await armyApi.collaboration.sendMessage(auth.keyId, armyId, raw.senderAgentId,
+                raw.recipientAgentId as string | undefined, raw.body);
+              return json(res, 201, { message }, origin, config);
+            }
+            if (resource === "memory" && req.method === "GET") {
+              if (!auth.scopes.includes("army:read")) return json(res, 403, { error: "forbidden", requiredScope: "army:read" }, origin, config);
+              return json(res, 200, { memory: await armyApi.collaboration.getMemory(auth.keyId, armyId) }, origin, config);
+            }
+            if (resource === "memory" && req.method === "PUT") {
+              if (!auth.scopes.includes("army:write")) return json(res, 403, { error: "forbidden", requiredScope: "army:write" }, origin, config);
+              const rawValue = await body(req, maxBytes);
+              if (!rawValue || typeof rawValue !== "object" || Array.isArray(rawValue)) return json(res, 400, { error: "invalid_army_memory" }, origin, config);
+              const raw = rawValue as Record<string, unknown>;
+              if (typeof raw.key !== "string" || typeof raw.value !== "string" || typeof raw.authorAgentId !== "string") {
+                return json(res, 400, { error: "invalid_army_memory" }, origin, config);
+              }
+              const entry = await armyApi.collaboration.putMemory(auth.keyId, armyId, raw.key, raw.value, raw.authorAgentId);
+              return json(res, 200, { entry }, origin, config);
+            }
+            return json(res, 405, { error: "method_not_allowed" }, origin, config);
+          } catch (error) {
+            const message = error instanceof Error ? error.message : "Army collaboration request failed.";
+            const status = message === "Army not found." ? 404 : 400;
+            return json(res, status, { error: status === 404 ? "army_not_found" : "invalid_army_collaboration_request", message }, origin, config);
+          }
+        }
+        const runMatch = requestUrl.pathname.match(/^\/v1\/army-runs\/([^/]+)$/);
+        if (requestUrl.pathname === "/v1/army-runs") {
+          if (req.method !== "GET") return json(res, 405, { error: "method_not_allowed" }, origin, config);
+          if (!auth.scopes.includes("army:read")) return json(res, 403, { error: "forbidden", requiredScope: "army:read" }, origin, config);
+          if (!armyApi.runs) return json(res, 503, { error: "army_execution_unavailable" }, origin, config);
+          return json(res, 200, { runs: await armyApi.runs.list(auth.keyId) }, origin, config);
+        }
+        if (runMatch) {
+          if (!armyApi.runs) return json(res, 503, { error: "army_execution_unavailable" }, origin, config);
+          let runId: string;
+          try { runId = decodeURIComponent(runMatch[1]!); }
+          catch { return json(res, 400, { error: "invalid_army_run_id" }, origin, config); }
+          if (req.method === "GET") {
+            if (!auth.scopes.includes("army:read")) return json(res, 403, { error: "forbidden", requiredScope: "army:read" }, origin, config);
+            const run = await armyApi.runs.get(auth.keyId, runId);
+            return run
+              ? json(res, 200, { run }, origin, config)
+              : json(res, 404, { error: "army_run_not_found" }, origin, config);
+          }
+          if (req.method === "DELETE") {
+            if (!auth.scopes.includes("army:execute")) return json(res, 403, { error: "forbidden", requiredScope: "army:execute" }, origin, config);
+            const cancelled = await armyApi.runs.cancel(auth.keyId, runId);
+            return cancelled
+              ? json(res, 202, { id: runId, status: "cancelled" }, origin, config)
+              : json(res, 409, { error: "army_run_not_running" }, origin, config);
+          }
+          return json(res, 405, { error: "method_not_allowed" }, origin, config);
+        }
+
+        const executeMatch = requestUrl.pathname.match(/^\/v1\/armies\/([^/]+)\/execute$/);
+        if (executeMatch && req.method === "POST") {
+          if (!auth.scopes.includes("army:execute")) return json(res, 403, { error: "forbidden", requiredScope: "army:execute" }, origin, config);
+          if (!armyApi.runs) return json(res, 503, { error: "army_execution_unavailable" }, origin, config);
+          let armyId: string;
+          try { armyId = decodeURIComponent(executeMatch[1]!); }
+          catch { return json(res, 400, { error: "invalid_army_id" }, origin, config); }
+          const raw = await body(req, maxBytes);
+          if (!raw || typeof raw !== "object" || Array.isArray(raw) || typeof (raw as Record<string, unknown>).task !== "string") {
+            return json(res, 400, { error: "task_required" }, origin, config);
+          }
+          const task = (raw as Record<string, unknown>).task as string;
+          if (!task.trim() || task.length > 20_000) return json(res, 400, { error: "invalid_task" }, origin, config);
+          if (!(await armyApi.service.get(auth.keyId, armyId))) {
+            return json(res, 404, { error: "army_not_found" }, origin, config);
+          }
+          try { usage.consume(auth.keyId); }
+          catch { return json(res, 429, { error: "quota_exceeded" }, origin, config); }
+          try {
+            const run = await armyApi.runs.start(auth.keyId, armyId, task);
+            return json(res, 202, { run }, origin, config);
+          } catch (error) {
+            const message = error instanceof Error ? error.message : "Army execution failed.";
+            const status = message === "Army not found." ? 404
+              : message.includes("execution limit") || message.includes("must be a non-empty") ? 400 : 502;
+            return json(res, status, {
+              error: status === 404 ? "army_not_found" : status === 400 ? "invalid_army_execution" : "army_execution_failed",
+              message,
+            }, origin, config);
+          }
+        }
+
+        const itemMatch = requestUrl.pathname.match(/^\/v1\/armies\/([^/]+)$/);
+        if (requestUrl.pathname !== "/v1/armies" && !itemMatch) {
+          return json(res, 404, { error: "army_not_found" }, origin, config);
+        }
+        if (req.method === "GET") {
+          if (!auth.scopes.includes("army:read")) return json(res, 403, { error: "forbidden", requiredScope: "army:read" }, origin, config);
+          if (!itemMatch) return json(res, 200, { armies: await armyApi.service.list(auth.keyId) }, origin, config);
+          let armyId: string;
+          try { armyId = decodeURIComponent(itemMatch[1]!); }
+          catch { return json(res, 400, { error: "invalid_army_id" }, origin, config); }
+          const army = await armyApi.service.get(auth.keyId, armyId);
+          return army
+            ? json(res, 200, { army }, origin, config)
+            : json(res, 404, { error: "army_not_found" }, origin, config);
+        }
+        if (req.method === "POST" && !itemMatch) {
+          if (!auth.scopes.includes("army:write")) return json(res, 403, { error: "forbidden", requiredScope: "army:write" }, origin, config);
+          const raw = await body(req, maxBytes);
+          if (!raw || typeof raw !== "object" || Array.isArray(raw)) return json(res, 400, { error: "invalid_army" }, origin, config);
+          try {
+            return json(res, 201, { army: await armyApi.service.create(auth.keyId, raw as ArmyCreateInput) }, origin, config);
+          } catch (error) {
+            const message = error instanceof Error ? error.message : "Army creation failed.";
+            const status = error instanceof ArmyConflictError || message.includes("already exists") ? 409
+              : error instanceof ArmyValidationError ? 400 : 500;
+            return json(res, status, {
+              error: status === 409 ? "army_conflict" : status === 400 ? "invalid_army" : "army_storage_failed",
+              message,
+            }, origin, config);
+          }
+        }
+        if (itemMatch && (req.method === "PATCH" || req.method === "DELETE")) {
+          if (!auth.scopes.includes("army:write")) return json(res, 403, { error: "forbidden", requiredScope: "army:write" }, origin, config);
+          let armyId: string;
+          try { armyId = decodeURIComponent(itemMatch[1]!); }
+          catch { return json(res, 400, { error: "invalid_army_id" }, origin, config); }
+          const raw = await body(req, maxBytes);
+          if (!raw || typeof raw !== "object" || Array.isArray(raw)) return json(res, 400, { error: "invalid_army_request" }, origin, config);
+          const input = raw as Record<string, unknown>;
+          if (!Number.isSafeInteger(input.expectedVersion) || (input.expectedVersion as number) < 1) {
+            return json(res, 400, { error: "expected_version_required" }, origin, config);
+          }
+          try {
+            if (req.method === "PATCH") {
+              return json(res, 200, {
+                army: await armyApi.service.update(auth.keyId, armyId, input as unknown as ArmyUpdateInput),
+              }, origin, config);
+            }
+            await armyApi.service.archive(auth.keyId, armyId, input.expectedVersion as number);
+            return json(res, 200, { id: armyId, status: "archived" }, origin, config);
+          } catch (error) {
+            const message = error instanceof Error ? error.message : "Army operation failed.";
+            const status = error instanceof ArmyConflictError ? 409
+              : error instanceof ArmyValidationError ? (message === "Army not found." ? 404 : 400) : 500;
+            return json(res, status, {
+              error: status === 409 ? "army_conflict" : status === 404 ? "army_not_found" : status === 400 ? "invalid_army" : "army_storage_failed",
+              message,
+            }, origin, config);
+          }
+        }
+        return json(res, 405, { error: "method_not_allowed" }, origin, config);
+      }
       const isMemoryRequest = requestUrl.pathname === "/v1/memory" || requestUrl.pathname.startsWith("/v1/memory/");
       if (isMemoryRequest) {
         if (!deps.userMemoryStore) return json(res, 503, { error: "user_memory_unavailable" }, origin, config);

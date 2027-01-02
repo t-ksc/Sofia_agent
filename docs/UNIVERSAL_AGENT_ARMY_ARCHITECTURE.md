@@ -1,6 +1,6 @@
 # Sofia Universal Agent Army — Rattle + Rust Hybrid
 
-Status: architecture and additive foundation; not a production-ready army platform.
+Status: owner-scoped API, persistent Army registry, nested execution planning, and a bounded dependency-aware parallel TypeScript coordinator are implemented on the integration branch. The full Rattle + Rust production runtime is not yet complete or deployed.
 
 ## Goals
 
@@ -55,8 +55,32 @@ Rattle is currently a research preview. The upstream project says it is not secu
 
 - `rust/sofia_army_runtime`: first deterministic domain-validation crate.
 - `rattle/army_contracts`: Rattle source workstream for identity and limit primitives.
-- `src/universal-army` (future integration): API/application services that connect the existing Brain and Tool Gateway.
+- `src/army`: owner-scoped Army definitions, hierarchy/dependency validation, filesystem persistence, nested execution-plan generation, and durable parent-run coordination.
+- `src/api/server.ts` and `src/api/entrypoint.ts`: authenticated Army CRUD/run endpoints and startup recovery through the existing Job Runtime.
+- `python/sofia_runtime`: parallel research implementation of Army graph planning, allocation, durable worker checkpoints, provider usage and budgets; it is not the Railway TypeScript production entrypoint.
+- `rust/sofia_army_runtime`: deterministic domain validation, dependency-aware plan generation, and a thread-safe bounded admission primitive; authoritative production scheduling/execution integration remains unfinished.
 - Existing durable jobs, security, tools, and audit modules remain authoritative.
+
+## Current implementation status
+
+- [x] Owner-scoped Army CRUD API with explicit read/write/execute scopes.
+- [x] Persistent filesystem Army registry with hashed owner paths, atomic publication, optimistic versions, and soft archive.
+- [x] Owner-scoped durable parent runs with immutable snapshots, child Job Runtime IDs, cancellation, and startup recovery.
+- [x] Nested child Army expansion into an immutable execution plan.
+- [x] Commander-first, stable dependency-aware member ordering.
+- [x] Per-member execution through the existing Sofia Job Runtime, Brain, Tool Gateway, approvals, and audit path.
+- [x] API and domain regression tests added; PR CI is being enabled for TypeScript, Python, Rust, and CodeQL.
+- [x] Bounded dependency-aware parallel scheduling in the TypeScript coordinator, with up to four active child jobs per Army run, durable per-member checkpoints, restart reconciliation, and parent cancellation fan-out.
+- [ ] Rust-owned production worker pool, per-agent isolation, and resource scheduling.
+- [x] Owner/Army-scoped durable Agent Message Bus and shared-memory API with live membership validation and bounded payload/storage.
+- [ ] Delivery leases, per-recipient acknowledgement tracking, and cross-process message recovery.
+- [ ] Rust runtime integration as the authoritative scheduler/contract enforcement boundary.
+- [ ] Versioned TypeScript/Rust Contract Gateway and fail-closed compatibility checks.
+- [ ] Reproducible Rattle toolchain and archived real proof outputs; current Rattle files are not proofs.
+- [ ] Shared transactional persistence and worker fencing before multiple Railway replicas.
+- [ ] Full load, failure-injection, tenant-isolation, and production acceptance tests.
+
+The TypeScript coordinator runs up to four independent members concurrently within the earliest unfinished Army, while enforcing commander-first execution, same-Army dependency barriers, and nested-Army phase barriers. Completion reports and member checkpoints are committed atomically to avoid duplicate reports after a process interruption. The initial collaboration slice provides durable owner/Army-isolated messages and shared-memory entries with live membership checks; it is not yet a leased delivery queue or a cross-replica message bus. It is bounded to 1,000 expanded members per run and four parent runs per process. This remains single-process filesystem coordination; it is not horizontally scalable and is not yet the authoritative Rust runtime.
 
 ## Delivery phases
 
@@ -64,7 +88,7 @@ Rattle is currently a research preview. The upstream project says it is not secu
 2. API schemas and persistence migrations, integrated with existing owner-scoped storage.
 3. Army builder and template lifecycle.
 4. Bounded Rust scheduler integrated with existing durable jobs.
-5. Agent messaging and shared memory with tenant/army scopes.
+5. Agent messaging and shared memory with tenant/army scopes (initial single-process filesystem/API slice implemented; delivery leases and per-recipient acknowledgements remain).
 6. Model/tool routing and marketplace with explicit capability grants.
 7. Stress, isolation, recovery, and adversarial tests.
 8. Rattle contracts/proofs for selected invariants after the toolchain is reproducibly available.

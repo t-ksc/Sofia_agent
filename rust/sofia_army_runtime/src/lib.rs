@@ -16,6 +16,7 @@ pub struct AgentSpec {
     pub objective: String,
     /// User-defined capability labels. Actual grants are resolved by policy at runtime.
     pub capabilities: Vec<String>,
+    pub depends_on_agent_ids: Vec<String>,
     pub model_profile: String,
 }
 
@@ -47,6 +48,9 @@ pub enum ValidationError {
     HierarchyCycle(String),
     ZeroConcurrency(String),
     ZeroBudget(String),
+    MissingDependency { agent_id: String, dependency_id: String },
+    DependencyCycle(String),
+    CommanderHasDependencies(String),
 }
 
 fn non_empty(value: &str, field: &'static str) -> Result<(), ValidationError> {
@@ -67,6 +71,13 @@ pub fn validate_agent(agent: &AgentSpec) -> Result<(), ValidationError> {
     non_empty(&agent.model_profile, "agent.model_profile")?;
     for capability in &agent.capabilities {
         non_empty(capability, "agent.capabilities[]")?;
+    }
+    let mut dependencies = HashSet::new();
+    for dependency in &agent.depends_on_agent_ids {
+        non_empty(dependency, "agent.depends_on_agent_ids[]")?;
+        if dependency == &agent.id || !dependencies.insert(dependency) {
+            return Err(ValidationError::DependencyCycle(agent.id.clone()));
+        }
     }
     Ok(())
 }
@@ -125,11 +136,20 @@ pub fn validate_army_agents(
         }
     }
 
+    let member_ids: HashSet<&str> = army.agent_ids.iter().map(String::as_str).collect();
     for id in &army.agent_ids {
         let agent = by_id.get(id.as_str()).ok_or_else(|| {
             ValidationError::EmptyField("army references an unknown agent")
         })?;
         validate_agent(agent)?;
+        for dependency_id in &agent.depends_on_agent_ids {
+            if !member_ids.contains(dependency_id.as_str()) {
+                return Err(ValidationError::MissingDependency {
+                    agent_id: agent.id.clone(),
+                    dependency_id: dependency_id.clone(),
+                });
+            }
+        }
         if agent.army_id != army.id {
             return Err(ValidationError::AgentArmyMismatch {
                 agent_id: agent.id.clone(),
@@ -144,6 +164,93 @@ pub fn validate_army_agents(
         }
     }
     Ok(())
+}
+
+/// Build a stable commander-first plan that honors same-Army dependencies.
+pub fn build_execution_plan(
+    army: &ArmySpec,
+    agents: &[AgentSpec],
+) -> Result<Vec<String>, ValidationError> {
+    validate_army_agents(army, agents)?;
+    let by_id: HashMap<&str, &AgentSpec> =
+        agents.iter().map(|agent| (agent.id.as_str(), agent)).collect();
+    let commander = by_id.get(army.commander_id.as_str()).ok_or_else(|| {
+        ValidationError::CommanderNotMember {
+            army_id: army.id.clone(),
+            commander_id: army.commander_id.clone(),
+        }
+    })?;
+    if !commander.depends_on_agent_ids.is_empty() {
+        return Err(ValidationError::CommanderHasDependencies(army.commander_id.clone()));
+    }
+
+    let mut completed = HashSet::new();
+    let mut plan = Vec::with_capacity(army.agent_ids.len());
+    while plan.len() < army.agent_ids.len() {
+        let next = army.agent_ids.iter().find(|agent_id| {
+            !completed.contains(agent_id.as_str())
+                && by_id.get(agent_id.as_str()).is_some_and(|agent| {
+                    agent.depends_on_agent_ids.iter().all(|dependency| completed.contains(dependency))
+                })
+        });
+        let Some(agent_id) = next else {
+            return Err(ValidationError::DependencyCycle(army.id.clone()));
+        };
+        completed.insert(agent_id.clone());
+        plan.push(agent_id.clone());
+    }
+    Ok(plan)
+}
+
+/// Thread-safe bounded admission gate. Dropping a permit releases one slot.
+pub struct BoundedScheduler {
+    max_concurrency: u32,
+    active: std::sync::atomic::AtomicU32,
+}
+
+pub struct ExecutionPermit<'a> {
+    scheduler: &'a BoundedScheduler,
+}
+
+impl BoundedScheduler {
+    pub fn new(max_concurrency: u32) -> Result<Self, ValidationError> {
+        if max_concurrency == 0 {
+            return Err(ValidationError::ZeroConcurrency("scheduler".into()));
+        }
+        Ok(Self {
+            max_concurrency,
+            active: std::sync::atomic::AtomicU32::new(0),
+        })
+    }
+
+    pub fn try_acquire(&self) -> Option<ExecutionPermit<'_>> {
+        use std::sync::atomic::Ordering;
+        let mut current = self.active.load(Ordering::Acquire);
+        loop {
+            if current >= self.max_concurrency {
+                return None;
+            }
+            match self.active.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(ExecutionPermit { scheduler: self }),
+                Err(observed) => current = observed,
+            }
+        }
+    }
+
+    pub fn active(&self) -> u32 {
+        self.active.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+impl Drop for ExecutionPermit<'_> {
+    fn drop(&mut self) {
+        self.scheduler.active.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
 }
 
 /// Validate all army IDs, child references, tenant boundaries, and acyclicity.
@@ -234,6 +341,7 @@ mod tests {
             role: "any-user-defined-role".into(),
             objective: "Complete assigned work".into(),
             capabilities: vec!["custom.capability".into()],
+            depends_on_agent_ids: vec![],
             model_profile: "default".into(),
         }
     }
@@ -301,6 +409,56 @@ mod tests {
             ]),
             Err(ValidationError::HierarchyCycle(_))
         ));
+    }
+
+    #[test]
+    fn builds_commander_first_dependency_aware_execution_plan() {
+        let mut value = army("army-a", vec![]);
+        let mut lead = agent("army-a");
+        lead.id = "lead".into();
+        lead.name = "Lead".into();
+        let mut specialist = agent("army-a");
+        specialist.id = "specialist".into();
+        specialist.depends_on_agent_ids = vec!["lead".into()];
+        let mut reviewer = agent("army-a");
+        reviewer.id = "reviewer".into();
+        reviewer.depends_on_agent_ids = vec!["specialist".into()];
+        value.commander_id = "lead".into();
+        value.agent_ids = vec!["reviewer".into(), "specialist".into(), "lead".into()];
+        let plan = build_execution_plan(&value, &[reviewer, specialist, lead]).unwrap();
+        assert_eq!(plan, vec!["lead", "specialist", "reviewer"]);
+    }
+
+    #[test]
+    fn rejects_agent_dependency_cycles() {
+        let mut value = army("army-a", vec![]);
+        value.commander_id = "lead".into();
+        value.agent_ids = vec!["lead".into(), "a".into(), "b".into()];
+        let mut lead = agent("army-a");
+        lead.id = "lead".into();
+        let mut a = agent("army-a");
+        a.id = "a".into();
+        a.depends_on_agent_ids = vec!["b".into()];
+        let mut b = agent("army-a");
+        b.id = "b".into();
+        b.depends_on_agent_ids = vec!["a".into()];
+        assert!(matches!(
+            build_execution_plan(&value, &[lead, a, b]),
+            Err(ValidationError::DependencyCycle(_))
+        ));
+    }
+
+    #[test]
+    fn bounded_scheduler_never_exceeds_its_limit() {
+        let scheduler = BoundedScheduler::new(2).unwrap();
+        let first = scheduler.try_acquire().unwrap();
+        let second = scheduler.try_acquire().unwrap();
+        assert_eq!(scheduler.active(), 2);
+        assert!(scheduler.try_acquire().is_none());
+        drop(first);
+        assert_eq!(scheduler.active(), 1);
+        assert!(scheduler.try_acquire().is_some());
+        drop(second);
     }
 
     #[test]

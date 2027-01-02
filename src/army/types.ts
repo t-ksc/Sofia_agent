@@ -8,6 +8,8 @@ export interface ArmyAgentDefinition {
   name: string;
   objective: string;
   capabilityLabels: string[];
+  /** Agent IDs in this same Army that must complete before this member starts. */
+  dependsOnAgentIds?: AgentId[];
   modelRouteId?: string;
 }
 
