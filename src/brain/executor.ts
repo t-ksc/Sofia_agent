@@ -663,20 +663,49 @@ export class SofiaBrain {
       throw new Stop("Model-call budget exhausted");
     }
 
-    this.usage.modelCalls += 1;
-    const role = roleForTask(task, failureCategory);
-    const result = await this.wait(() =>
-      runtime.run({
+    const firstRole = roleForTask(task, failureCategory);
+    const availableTools = subagentToolCatalog(this.dependencies.tools);
+    const runRole = async (role: ReturnType<typeof roleForTask>, delegatedTask: string) => {
+      if (this.usage.modelCalls >= this.limits.maxModelCalls) {
+        throw new Stop("Model-call budget exhausted during subagent recovery");
+      }
+      this.usage.modelCalls += 1;
+      return await this.wait(() => runtime.run({
         role,
-        task,
+        task: delegatedTask,
         context,
-        availableTools: subagentToolCatalog(this.dependencies.tools),
+        availableTools,
         signal: this.signal,
-      }),
-    );
+      }));
+    };
+
+    let result: SubagentResult;
+    try {
+      result = await runRole(firstRole, task);
+    } catch (firstError) {
+      // A specialist failure gets one bounded fallback to a different role.
+      // Do not retry the same failed subagent prompt or silently grant tools.
+      const fallbackRole = firstRole === "debugger" ? "explorer" : "debugger";
+      const failure = errorMessage(firstError).slice(0, 1_000);
+      try {
+        result = await runRole(
+          fallbackRole,
+          task + "\\n\\nRECOVERY CONTEXT: The " + firstRole +
+            " subagent failed: " + failure +
+            ". Reassess the supplied evidence independently. Do not assume the previous attempt succeeded.",
+        );
+      } catch (fallbackError) {
+        throw new RecoverableFailure(
+          "tool_error",
+          "Subagent " + firstRole + " failed and fallback " + fallbackRole +
+            " also failed: " + errorMessage(fallbackError).slice(0, 1_000),
+          false,
+          "failed",
+        );
+      }
+    }
 
     this.emit({ type: "brain.subagent.completed" });
-
     return result;
   }
 
