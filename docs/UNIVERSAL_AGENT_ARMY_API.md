@@ -23,6 +23,11 @@ The owner identity is derived from the authenticated API key. Clients must not s
 - `GET /v1/army-runs` — list the caller's Army runs.
 - `GET /v1/army-runs/:id` — read run status and completed member reports.
 - `DELETE /v1/army-runs/:id` — cancel the parent run and request cancellation of all active child jobs.
+- `GET /v1/armies/:id/messages?agentId=:agentId` — list messages visible to a selected member (omit `agentId` for the Army transcript).
+- `POST /v1/armies/:id/messages` — send a member-to-member or Army broadcast message. Body: `{ "senderAgentId": "...", "recipientAgentId": "...", "body": "..." }`; omit `recipientAgentId` for broadcast.
+- `POST /v1/armies/:id/messages/:messageId/ack` — acknowledge a delivered message. Body: `{ "agentId": "..." }`.
+- `GET /v1/armies/:id/memory` — read Army-scoped shared memory.
+- `PUT /v1/armies/:id/memory` — create or replace a shared-memory key. Body: `{ "key": "...", "value": "...", "authorAgentId": "..." }`.
 
 Create body:
 
@@ -59,6 +64,8 @@ The parent run stores an immutable Army-definition snapshot, completed member in
 ## Persistence and deployment
 
 The entrypoint uses `SOFIA_ARMY_STORE_DIR` and `SOFIA_ARMY_RUN_STORE_DIR` when set; otherwise it stores both under `sofiaStateDirectory()` (derived from `SOFIA_STATE_DIR`). Set `SOFIA_STATE_DIR` to the Railway persistent-volume mount so Army definitions and run checkpoints survive container replacement. Definitions support up to 10,000 agents and 10,000 child references per Army, subject to the request and record byte limits.
+
+The collaboration store uses `SOFIA_ARMY_COLLABORATION_STORE_DIR` when set; otherwise it is stored under `sofiaStateDirectory("army-collaboration")`. Message bodies and memory values are limited to 8,000 characters; each Army is limited to 20,000 messages and 1,000 shared-memory keys. Sender, recipient, memory author, and acknowledgement actor must be current members of that owner's Army. `army:read` is required to read messages/memory; `army:write` is required to send, acknowledge, or update memory. Broadcast messages omit `recipientAgentId`.
 
 The current filesystem adapters are intended for a single API process on one host. They use hashed owner/run path segments, private file permissions, atomic file publication/replacement, and version checks. Do not share these adapters between multiple API replicas; use a transactional database repository with cross-process compare-and-swap and worker leases before scaling horizontally.
 
