@@ -1447,6 +1447,86 @@ test("Brain reconciles a persisted in-flight browser navigation before resuming 
   assert.deepEqual(latestSnapshot?.inFlightStepIds, []);
 });
 
+test("Brain reconciles a persisted in-flight browser click from fresh page evidence without replay", async () => {
+  const tools = makeTools();
+  let clicks = 0;
+  let observations = 0;
+  let latestSnapshot: BrainRunSnapshot | undefined;
+  tools.listTools = () => [
+    { name: "browser.click", description: "Click", effects: ["browser"] as const },
+    { name: "browser.observe", description: "Observe", effects: ["read"] as const },
+  ];
+  tools.describe = (name) => name === "browser.click"
+    ? { effects: ["browser"] }
+    : name === "browser.observe" ? { effects: ["read"] } : undefined;
+  tools.execute = async (call) => {
+    if (call.tool === "browser.click") {
+      clicks += 1;
+      throw new Error("Persisted click must never be replayed.");
+    }
+    if (call.tool === "browser.observe") {
+      observations += 1;
+      return {
+        ok: true, outcome: "completed", evidenceId: `resume-click-observe-${observations}`,
+        data: { url: "https://docs.google.com/forms/d/e/example/viewform", title: "Form", content: "Your response has been recorded." },
+      };
+    }
+    return { ok: true, outcome: "completed", evidenceId: "post-verify", data: {} };
+  };
+
+  const resumedSnapshot: BrainRunSnapshot = {
+    version: 1,
+    runId: "resume-browser-click",
+    task: "Submit the form and verify the response",
+    understanding: {
+      objective: "Submit the form and verify the response", constraints: [], assumptions: [],
+      requiredCapabilities: ["browser"], requiredTools: ["browser.click"],
+      risk: "medium", successCriteria: ["The form confirms the response was recorded"], ambiguities: [],
+    },
+    plan: {
+      strategy: "initial", reason: "Submit the form",
+      steps: [{
+        id: "submit-form", objective: "Submit the form", dependencies: [],
+        call: { tool: "browser.click", input: { pageId: "page-1", textTarget: "ส่ง" } },
+      }],
+    },
+    acceptanceCriteria: [],
+    completedStepIds: [],
+    inFlightStepIds: ["submit-form"],
+    checkpointId: "checkpoint-form",
+    baselineSnapshotId: "baseline-form",
+    usage: { steps: 1, toolCalls: 1, modelCalls: 0, reservedOrUsedTokens: 0, replans: 0 },
+    observations: [], diagnoses: [], decisions: [], recoveryRounds: 0, trace: [],
+  };
+
+  const brain = createSofiaBrain({
+    dependencies: {
+      reasoner: makeReasoner(), tools,
+      allowShell: false, allowNetwork: true,
+      onRunSnapshot(snapshot) { latestSnapshot = snapshot; },
+    },
+    limits: { maxSteps: 4, maxToolCalls: 10, maxReplans: 1, maxModelCalls: 4, maxTokens: 1000, maxContextTokens: 500, maxOutputTokens: 100, timeoutMs: 5000 },
+  });
+  const report = await brain.run({
+    task: resumedSnapshot.task,
+    resume: resumedSnapshot,
+    acceptanceCriteria: [{
+      id: "form-submitted", description: "The form confirms the response was recorded.",
+      probe: { tool: "browser.observe", input: { pageId: "page-1" } },
+      evaluate(data) {
+        const content = data && typeof data === "object" ? String((data as { content?: string }).content ?? "") : "";
+        return { passed: content.includes("Your response has been recorded"), detail: "Fresh page evidence confirms the form response." };
+      },
+    }],
+  });
+
+  assert.equal(clicks, 0, "the uncertain submit must never be replayed");
+  assert.equal(report.completed, true, report.summary);
+  assert.equal(observations, 2, "fresh page evidence reconciles the in-flight click and independently verifies the goal");
+  assert.ok(latestSnapshot?.completedStepIds.includes("submit-form"));
+  assert.deepEqual(latestSnapshot?.inFlightStepIds, []);
+});
+
 test("Brain never replays a persisted uncertain write during resume", async () => {
   const tools = makeTools();
   let executions = 0;
