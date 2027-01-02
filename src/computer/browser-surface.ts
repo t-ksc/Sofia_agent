@@ -56,6 +56,17 @@ interface CdpLike {
   detach(): Promise<void>;
 }
 
+/** Only persist selectors anchored to stable, explicit DOM attributes. */
+export function isStableClickSelector(selector: string): boolean {
+  const value = selector.trim();
+  if (!value || value.length > 2048) return false;
+  return /^#[A-Za-z_][\\w-]*$/.test(value)
+    || /^\\[data-testid=(?:"[^"]+"|'[^']+')\\]$/.test(value)
+    || /^\\[name=(?:"[^"]+"|'[^']+')\\]$/.test(value)
+    || /^\\[role=(?:"[^"]+"|'[^']+')\\]\\[aria-label=(?:"[^"]+"|'[^']+')\\]$/.test(value)
+    || /^\\[aria-label=(?:"[^"]+"|'[^']+')\\]$/.test(value);
+}
+
 export function scaleComputerCoordinates(
   x: number,
   y: number,
@@ -270,7 +281,7 @@ export class BrowserComputerSurface implements ComputerSurface {
     if (action.type !== "click") return;
     const key = this.actionTargetKey(action);
     const selector = this.pendingTargets.get(key) ?? action.selector;
-    if (selector) {
+    if (selector && isStableClickSelector(selector)) {
       this.learnedTargets.set(key, selector);
       const origin = this.currentOrigin();
       if (origin) await this.clickMemory?.remember({ key, origin, selector });
@@ -313,11 +324,9 @@ export class BrowserComputerSurface implements ComputerSurface {
       const role = target.getAttribute('role');
       if (aria && role) return '[role="' + CSS.escape(role) + '"][aria-label="' + CSS.escape(aria) + '"]';
       const tag = target.tagName.toLowerCase();
-      const siblings = target.parentElement
-        ? Array.from(target.parentElement.children).filter((item) => item.tagName === target.tagName)
-        : [];
-      const index = siblings.indexOf(target) + 1;
-      return index > 0 ? tag + ':nth-of-type(' + index + ')' : undefined;
+      // Do not persist positional selectors: a responsive layout or inserted
+      // banner can make nth-of-type point at a different control next time.
+      return undefined;
     })()`).catch(() => undefined);
   }
 
